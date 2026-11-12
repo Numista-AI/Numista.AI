@@ -439,33 +439,117 @@ def check_and_increment_daily_usage(user_identifier: str, feature_type: str) -> 
     return True
 
 
-def lock_overflow_coins(user_id: str, limit: int):
-    try:
-        coins_ref = db.collection("users").document(user_id).collection("coins").order_by("created_at")
-        docs = list(coins_ref.stream())
-        if len(docs) <= limit:
-            return
-        batch = db.batch()
-        for idx, doc in enumerate(docs):
-            is_locked = idx >= limit
-            batch.update(doc.reference, {"locked_pending_upgrade": is_locked})
-        batch.commit()
-    except Exception as e:
-        print(f"[Tier Gatekeeper] Error locking overflow coins for {user_id}: {e}")
+_COIN_CHUNK = 200          # copies per transaction (2 writes each, under the 500-write limit)
+_FLAG_CHUNK = 400
 
 
-def unlock_user_coins(user_id: str):
-    try:
-        coins_ref = db.collection("users").document(user_id).collection("coins").where("locked_pending_upgrade", "==", True)
-        docs = list(coins_ref.stream())
-        if not docs:
-            return
-        batch = db.batch()
-        for doc in docs:
-            batch.update(doc.reference, {"locked_pending_upgrade": False})
-        batch.commit()
-    except Exception as e:
-        print(f"[Tier Gatekeeper] Error unlocking coins for {user_id}: {e}")
+def _coin_epoch(data) -> float:
+    """Sort time: to_epoch(created_at), else to_epoch(added_at), else 0 (oldest, kept visible)."""
+    for field in ("created_at", "added_at"):
+        e = to_epoch((data or {}).get(field))
+        if e:                                   # None (missing) or 0.0 (unparseable) -> next
+            return e
+    return 0.0
+
+
+def lock_overflow_coins(db, uid, email, limit, reason, now) -> int:
+    """_validate_relock_uid(uid, 'lock_overflow_coins') first (P1 L328). limit None -> 0.
+    v1.11 L616-621 steps 1-5: group copies by id; sort time = to_epoch(created_at), else
+    to_epoch(added_at), else 0; ties by id; a coin's time = its earliest copy; keep the first
+    `limit`, move the rest: per <=200-copy chunk, one _run_txn that re-reads each source;
+    if gone, skip; else set locked_coins/{owner_key}/coins/{coin_id} =
+    {coin_id, source_path, data, locked_at: now, lock_reason: reason, sort_epoch}
+    and delete the source. Returns copies moved. Errors raise."""
+    _validate_relock_uid(uid, "lock_overflow_coins")
+    if limit is None:
+        return 0
+    copies: Dict[str, list] = {}
+    for k in _owner_keys(uid, email):
+        for snap in db.collection("users").document(k).collection("coins").stream():
+            copies.setdefault(snap.id, []).append((k, snap.reference, snap.to_dict() or {}))
+    if len(copies) <= limit:
+        return 0
+    coin_time = {cid: min(_coin_epoch(d) for _k, _r, d in cs) for cid, cs in copies.items()}
+    ordered = sorted(copies, key=lambda cid: (coin_time[cid], cid))
+    to_move = [(cid, k, ref) for cid in ordered[limit:] for k, ref, _d in copies[cid]]
+    moved = 0
+    for start in range(0, len(to_move), _COIN_CHUNK):
+        chunk = to_move[start:start + _COIN_CHUNK]
+
+        def _txn(t, chunk=chunk):
+            fresh = [(cid, k, ref, ref.get(transaction=t)) for cid, k, ref in chunk]   # reads first
+            n = 0
+            for cid, k, ref, snap in fresh:
+                if not snap.exists:             # already moved or deleted by the user
+                    continue
+                locked_ref = db.collection("locked_coins").document(k).collection("coins").document(cid)
+                t.set(locked_ref, {"coin_id": cid, "source_path": ref.path, "data": snap.to_dict() or {},
+                                   "locked_at": now, "lock_reason": reason, "sort_epoch": coin_time[cid]})
+                t.delete(ref)
+                n += 1
+            return n
+
+        moved += _run_txn(db, _txn)
+    return moved
+
+
+def unlock_user_coins(db, uid, email, limit) -> int:
+    """v1.11 L622-627 steps 1-5: room = unlimited if limit is None else limit - visible;
+    restore whole coins oldest-first by sort_epoch; <=200-copy chunks; if the target path
+    exists -> set restore_conflict: True on the locked copy and count it; else set source =
+    data and delete the locked copy; then clear legacy locked_pending_upgrade == True flags
+    on visible coins in <=400 chunks. Returns restore_conflicts. Errors raise."""
+    keys = _owner_keys(uid, email)
+    visible_ids = set()
+    for k in keys:
+        for snap in db.collection("users").document(k).collection("coins").stream():
+            visible_ids.add(snap.id)
+    locked: Dict[str, list] = {}
+    for k in keys:
+        for snap in db.collection("locked_coins").document(k).collection("coins").stream():
+            locked.setdefault(snap.id, []).append((k, snap.reference, snap.to_dict() or {}))
+    ordered = sorted(locked, key=lambda cid: (min(float(d.get("sort_epoch") or 0.0) for _k, _r, d in locked[cid]), cid))
+    if limit is not None:
+        ordered = ordered[:max(0, limit - len(visible_ids))]
+    to_restore = [(cid, ref, d) for cid in ordered for _k, ref, d in locked[cid]]
+    conflicts = 0
+    for start in range(0, len(to_restore), _COIN_CHUNK):
+        chunk = to_restore[start:start + _COIN_CHUNK]
+
+        def _txn(t, chunk=chunk):
+            reads = []
+            for cid, lref, d in chunk:          # reads first
+                target = db.document(d.get("source_path"))
+                reads.append((lref, lref.get(transaction=t), target, target.get(transaction=t)))
+            n = 0
+            for lref, lsnap, target, tsnap in reads:
+                if not lsnap.exists:
+                    continue
+                if tsnap.exists:                # never overwrite a coin that is back in place
+                    t.set(lref, {"restore_conflict": True}, merge=True)
+                    logger.warning("restore_conflict path=%s", target.path)
+                    n += 1
+                    continue
+                t.set(target, (lsnap.to_dict() or {}).get("data") or {})
+                t.delete(lref)
+            return n
+
+        conflicts += _run_txn(db, _txn)
+    flagged = []
+    for k in keys:
+        q = db.collection("users").document(k).collection("coins").where(
+            filter=FieldFilter("locked_pending_upgrade", "==", True))
+        flagged.extend(snap.reference for snap in q.stream())
+    for start in range(0, len(flagged), _FLAG_CHUNK):
+        refs = flagged[start:start + _FLAG_CHUNK]
+
+        def _flags(t, refs=refs):
+            for ref in refs:
+                t.update(ref, {"locked_pending_upgrade": False})
+            return len(refs)
+
+        _run_txn(db, _flags)
+    return conflicts
 
 
 # ==============================================================================
@@ -577,6 +661,45 @@ def load_entitlement_profile(
     if with_auth_facts and has_valid_uid:     # never pass an email key (server plan A5)
         profile.update(auth_beta_facts(uid, sign_in_provider))   # raises AuthFactsUnavailable
     return profile, ent
+
+
+def enforce_entitlement(
+    db,
+    uid: str,
+    email: Optional[str],
+    now: float,
+    sign_in_provider: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Reconcile visible and locked coins for one account.
+    P1 contract: uid MUST be a resolved Firebase uid (non-empty string without '@').
+    Never reconciles or locks on an email-only key or without Firebase Auth facts.
+    Raises ValueError if uid is missing/email-like; raises AuthFactsUnavailable if
+    Firebase Auth lookup fails or lacks creation_timestamp.
+    """
+    if not uid or not isinstance(uid, str) or "@" in uid:
+        raise ValueError("enforce_entitlement requires a resolved Firebase uid (never an email-only key)")
+    profile, ent = load_entitlement_profile(
+        db, uid, email, sign_in_provider=sign_in_provider, with_auth_facts=True
+    )
+    limit = effective_limit(profile, ent, now, item="coins")
+    visible = count_unique_coins(db, uid, email, include_locked=False)
+    locked_moved = 0
+    if limit is not None and visible > limit:
+        locked_moved = lock_overflow_coins(db, uid, email, limit, reason="entitlement_reconcile", now=now)
+        visible = count_unique_coins(db, uid, email, include_locked=False)
+    restore_conflicts = 0
+    if limit is None or visible < limit:
+        restore_conflicts = unlock_user_coins(db, uid, email, limit)
+        visible = count_unique_coins(db, uid, email, include_locked=False)
+    total_with_locked = count_unique_coins(db, uid, email, include_locked=True)
+    locked_count = max(0, total_with_locked - visible)
+    return {
+        "limit": limit,
+        "visible": visible,
+        "locked": locked_count,
+        "locked_moved": locked_moved,
+        "restore_conflicts": restore_conflicts,
+    }
 
 
 def _validate_relock_uid(uid: str, caller: str) -> None:

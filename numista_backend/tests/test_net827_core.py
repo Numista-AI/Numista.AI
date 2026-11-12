@@ -505,3 +505,881 @@ def test_to_epoch_and_entitlement_ok():
     assert to_epoch(1_700_000_000_000) == 1_700_000_000.0
     assert to_epoch("garbage") == 0.0
     assert entitlement_ok(None, 10**9) is True and entitlement_ok(10, 11) is False
+
+# ═════════════════════════════════════════════════════════════════════════════
+# C2 — lock / unlock / enforce_entitlement and the webhook rewrite (§5, §9.4 C2)
+# ═════════════════════════════════════════════════════════════════════════════
+
+import uuid
+from routes import payment_routes
+from tier_gatekeeper import enforce_entitlement, lock_overflow_coins, unlock_user_coins, get_user_profile
+from routes.subaccount_routes import _get_parent_tier
+
+
+class _Clock:
+    def __init__(self, now):
+        self.now = now
+
+    def time(self):
+        return self.now
+
+
+@pytest.fixture
+def spies():
+    """Every Stripe call the webhook could make is a spy; unexpected calls fail loudly."""
+    with patch("routes.payment_routes.stripe.Refund.create") as refund, \
+         patch("routes.payment_routes.stripe.Subscription.cancel") as cancel, \
+         patch("routes.payment_routes.stripe.Subscription.delete") as delete, \
+         patch("routes.payment_routes.stripe.Subscription.modify") as modify, \
+         patch("routes.payment_routes.stripe.Subscription.retrieve",
+               side_effect=AssertionError("Subscription.retrieve not expected")) as retrieve, \
+         patch("routes.payment_routes.stripe.InvoicePayment.list",
+               side_effect=AssertionError("InvoicePayment.list not expected")) as ip_list, \
+         patch("routes.payment_routes.stripe.Charge.retrieve",
+               side_effect=AssertionError("Charge.retrieve not expected")) as charge:
+        yield MagicMock(refund=refund, cancel=cancel, delete=delete, modify=modify,
+                        retrieve=retrieve, ip_list=ip_list, charge=charge)
+
+
+def _never_cancel_or_refund(spies):
+    spies.refund.assert_not_called()
+    spies.cancel.assert_not_called()
+    spies.delete.assert_not_called()
+    spies.modify.assert_not_called()
+
+
+def post_event(etype, obj, eid=None, now=NOW, payload=None):
+    eid = eid or f"evt_{uuid.uuid4().hex[:16]}"
+    body = payload if payload is not None else {"id": eid, "object": "event", "type": etype,
+                                                "data": {"object": obj}}
+    ev = stripe.Event.construct_from(body, "sk_test_dummy")   # a real StripeObject (no .get)
+    with patch.dict(os.environ, {"STRIPE_WEBHOOK_SECRET": "whsec_dummy"}), \
+         patch("routes.payment_routes.stripe.Webhook.construct_event", return_value=ev), \
+         patch("routes.payment_routes.time", _Clock(now)):
+        client = TestClient(app, raise_server_exceptions=False)
+        r = client.post("/api/stripe/webhook", content=b"{}", headers={"stripe-signature": "t=1,v1=dummy"})
+    return r, eid
+
+
+def ev_doc(fdb, eid):
+    return fdb.doc(f"stripe_events/{eid}") or {}
+
+
+def session(uid="uid_P", kind="subscription", tier="estate", mode="subscription", paid="paid",
+            sub="sub_1", cus="cus_1", email="p@x.com", pi=None, **extra):
+    md = {"user_uid": uid, "user_email": email, "target_tier": tier}
+    if kind is not None:
+        md["purchase_kind"] = kind
+    obj = {"id": "cs_test_1", "object": "checkout.session", "client_reference_id": uid, "metadata": md,
+           "mode": mode, "payment_status": paid, "subscription": sub, "customer": cus,
+           "customer_email": email, "payment_intent": pi}
+    obj.update(extra)
+    return obj
+
+
+def lifetime_session(uid="uid_P", pi="pi_L", cus="cus_L", email="p@x.com", amount=50000, currency="usd",
+                     mode="payment", paid="paid", tier="family_estate", **extra):
+    md = {"user_uid": uid, "user_email": email, "target_tier": tier, "purchase_kind": "lifetime"}
+    obj = {"id": "cs_test_L", "object": "checkout.session", "client_reference_id": uid, "metadata": md,
+           "mode": mode, "payment_status": paid, "amount_total": amount, "currency": currency,
+           "payment_intent": pi, "customer": cus, "customer_email": email, "subscription": None}
+    obj.update(extra)
+    return obj
+
+
+def invoice(inv="in_1", cus="cus_1", sub="sub_1", pi="pi_1", created=NOW - 100, **extra):
+    obj = {"id": inv, "object": "invoice", "customer": cus, "subscription": sub, "payment_intent": pi,
+           "created": created, "status": "paid"}
+    obj.update(extra)
+    return obj
+
+
+def subscription(sid="sub_1", cus="cus_1", status="active", metadata=None):
+    return {"id": sid, "object": "subscription", "customer": cus, "status": status, "metadata": metadata or {}}
+
+
+def charge(pi="pi_1", cus="cus_1", refunded=True, cid="ch_1"):
+    return {"id": cid, "object": "charge", "payment_intent": pi, "customer": cus, "refunded": refunded}
+
+
+def dispute(pi="pi_1", status="lost", ch="ch_1"):
+    return {"id": "dp_1", "object": "dispute", "payment_intent": pi, "status": status, "charge": ch}
+
+
+def grant_gold(fdb, recs, uid="uid_P", email="p@x.com", rec=None, cus="cus_1", sub="sub_1"):
+    recs.setdefault(uid, rec or POST(email))
+    r, eid = post_event("checkout.session.completed", session(uid=uid, email=email, cus=cus, sub=sub))
+    assert r.status_code == 200, r.text
+    assert ev_doc(fdb, eid)["status"] == "done", ev_doc(fdb, eid)
+    return eid
+
+
+def grant_lifetime(fdb, recs, uid="uid_P", email="p@x.com", pi="pi_L", cus="cus_L"):
+    recs.setdefault(uid, POST(email))
+    r, eid = post_event("checkout.session.completed", lifetime_session(uid=uid, email=email, pi=pi, cus=cus))
+    assert r.status_code == 200, r.text
+    return eid
+
+
+def _app_reader(fdb, auth_email):
+    """Emulates estate_planning_screen.dart:130-131,141-148,162-169 on users/{auth email}."""
+    data = fdb.doc(f"users/{auth_email}") or {}
+    tier = data.get("stripe_tier") or data.get("tier") or "free"
+    access = (tier in ("family_estate", "estate", "pro") or data.get("is_lifetime_family_estate") is True
+              or data.get("is_ai_qc_account") is True or data.get("beta_tester") is True
+              or auth_email.endswith("@numista.ai"))
+    return tier, access
+
+
+def test_T1_single_definitions_c2():
+    assert _git_grep_count("def enforce_entitlement", "tier_gatekeeper.py") == 1
+
+
+def test_T2_real_sdk_event_object(fdb, recs, spies):
+    fdb.seed("stripe_customers/cus_1", {"uid": "uid_P"})
+    fdb.seed("entitlements/uid_P", {"stripe_subscription_id": "sub_1", "email": "p@x.com"})
+    fdb.seed("users/uid_P", {"stripe_tier": "estate"})
+    recs["uid_P"] = POST("p@x.com")
+    r, eid = post_event("invoice.paid", invoice())
+    assert r.status_code == 200, r.text
+    assert ev_doc(fdb, eid)["status"] == "done"
+
+
+def test_T3_event_without_id(fdb, spies):
+    r, _ = post_event("invoice.paid", {}, payload={"object": "event", "type": "invoice.paid",
+                                                   "data": {"object": {}}})
+    assert r.status_code == 400
+    assert fdb.writes("stripe_events") == []
+
+
+@pytest.mark.parametrize("snap,expected", [
+    (None, "claim"), ({"status": "done"}, "skip_done"),
+    ({"status": "processing", "ts": NOW - 10}, "lease_active"),
+    ({"status": "processing", "ts": NOW - 61}, "claim"),
+    ({"status": "retry"}, "claim"), ({"status": "failed"}, "claim")])
+def test_T4_claim(snap, expected):
+    assert payment_routes.claim_event(snap, NOW) == expected
+
+
+def test_T5_legacy_event_doc(fdb, spies):
+    fdb.seed("stripe_events/evt_legacy1", {"processed_at": "2026-11-01T00:00:00+00:00", "type": "x"})
+    handler = MagicMock()
+    with patch.dict(payment_routes._HANDLERS, {"invoice.paid": handler}):
+        r, _ = post_event("invoice.paid", invoice(), eid="evt_legacy1")
+    assert r.status_code == 200 and r.json()["status"] == "skipped_duplicate"
+    handler.assert_not_called()
+
+
+def test_T6_duplicate(fdb, recs, spies):
+    recs["uid_P"] = POST("p@x.com")
+    r1, eid = post_event("checkout.session.completed", session())
+    r2, _ = post_event("checkout.session.completed", session(), eid=eid)
+    assert r1.status_code == 200 and r2.json()["status"] == "skipped_duplicate"
+    assert fdb.ops.count(("set", "users/uid_P")) == 1
+
+
+def test_T7_grant_ok(fdb, recs, spies):
+    recs["uid_P"] = POST("p@x.com")
+    with patch("routes.payment_routes.enforce_entitlement", wraps=enforce_entitlement) as enf:
+        r, eid = post_event("checkout.session.completed", session())
+    assert r.status_code == 200
+    assert fdb.doc("users/uid_P")["stripe_tier"] == "estate"
+    assert fdb.doc("entitlements/uid_P")["stripe_subscription_id"] == "sub_1"
+    assert fdb.doc("stripe_customers/cus_1")["uid"] == "uid_P"
+    enf.assert_called_once()
+    assert enf.call_args.args[1] == "uid_P"
+    assert ev_doc(fdb, eid)["status"] == "done"
+
+
+def test_T8_no_email_fallback(fdb, recs, spies):
+    obj = session(uid=None)
+    obj["metadata"].pop("user_uid")
+    r, eid = post_event("checkout.session.completed", obj)
+    d = ev_doc(fdb, eid)
+    assert d["status"] == "failed" and d["reason"] == "grant_uid_missing" and d["review_required"] is True
+    assert fdb.doc("users/p@x.com") is None
+
+
+@pytest.mark.parametrize("tier,reason", [(None, "tier_not_purchasable"), ("sovereign", "tier_not_purchasable"),
+                                         ("founding_beta", "tier_not_purchasable"),
+                                         ("family_estate", "tier_mode_mismatch")])
+def test_T9_no_tier_default(fdb, recs, spies, tier, reason):
+    recs["uid_P"] = POST("p@x.com")
+    obj = session(tier=tier)
+    if tier is None:
+        obj["metadata"].pop("target_tier")
+    r, eid = post_event("checkout.session.completed", obj)
+    assert ev_doc(fdb, eid)["reason"] == reason and ev_doc(fdb, eid)["status"] == "failed"
+    assert fdb.writes("users") == [] and fdb.writes("entitlements") == []
+
+
+@pytest.mark.parametrize("kind", [None, "beta"])
+def test_T10_purchase_kind(fdb, recs, spies, kind):
+    recs["uid_P"] = POST("p@x.com")
+    r, eid = post_event("checkout.session.completed", session(kind=kind))
+    assert ev_doc(fdb, eid)["reason"] == "purchase_kind_unsupported"
+    assert fdb.writes("users") == [] and fdb.writes("entitlements") == []
+
+
+@pytest.mark.parametrize("paid", ["no_payment_required", "unpaid"])
+def test_T11_not_paid(fdb, recs, spies, paid):
+    r, eid = post_event("checkout.session.completed", session(paid=paid))
+    assert ev_doc(fdb, eid)["reason"] == "not_paid"
+
+
+def test_T12_guest_backstop(fdb, recs, spies):
+    recs["uid_P"] = GUEST("p@x.com")
+    r, eid = post_event("checkout.session.completed", session())
+    assert ev_doc(fdb, eid)["reason"] == "grant_anonymous_uid"
+    assert fdb.writes("users") == [] and fdb.writes("entitlements") == []
+
+
+def test_T13_auth_outage_at_grant(fdb, recs, spies):
+    recs["uid_P"] = Exception("auth down")
+    r, eid = post_event("checkout.session.completed", session())
+    assert r.status_code == 500
+    assert ev_doc(fdb, eid)["status"] == "retry"
+    assert fdb.writes("users") == [] and fdb.writes("entitlements") == []
+
+
+def test_T14_customer_conflict(fdb, recs, spies):
+    recs["uid_P"] = POST("p@x.com")
+    fdb.seed("stripe_customers/cus_1", {"uid": "other"})
+    r, eid = post_event("checkout.session.completed", session())
+    assert ev_doc(fdb, eid)["reason"] == "customer_uid_conflict"
+    assert fdb.writes("users") == [] and fdb.writes("entitlements") == []
+
+
+def test_T15_renewal_keeps_tier(fdb, recs, spies):
+    recs["uid_P"] = POST("p@x.com")
+    fdb.seed("users/uid_P", {"stripe_tier": "estate"})
+    fdb.seed("stripe_customers/cus_1", {"uid": "uid_P"})
+    fdb.seed("entitlements/uid_P", {"stripe_subscription_id": "sub_1", "email": "p@x.com"})
+    r, eid = post_event("invoice.paid", invoice())
+    assert ev_doc(fdb, eid)["status"] == "done"
+    u = fdb.doc("users/uid_P")
+    assert u["stripe_tier"] == "estate" and u["subscription_status"] == "active"
+    row = fdb.doc("stripe_payments/pi_1")
+    assert row["kind"] == "subscription" and row["tier"] == "estate" and row["granted"] is True
+
+
+def test_T16_renewal_uid_unknown(fdb, recs, spies):
+    r, eid = post_event("invoice.paid", invoice())
+    assert ev_doc(fdb, eid)["reason"] == "renewal_uid_unknown"
+    assert fdb.writes("users") == []
+
+
+@pytest.mark.parametrize("shape", ["a", "b", "c", "d"])
+def test_T17_ledger_shapes(fdb, recs, spies, shape):
+    recs["uid_P"] = POST("p@x.com")
+    fdb.seed("users/uid_P", {"stripe_tier": "estate"})
+    fdb.seed("stripe_customers/cus_1", {"uid": "uid_P"})
+    fdb.seed("entitlements/uid_P", {"stripe_subscription_id": "sub_1", "email": "p@x.com"})
+    if shape == "a":
+        obj, pi = invoice(pi="pi_1"), "pi_1"
+    elif shape == "b":
+        obj = invoice(pi=None, payments={"object": "list", "data": [{"payment": {"payment_intent": "pi_2"}}]})
+        pi = "pi_2"
+    else:
+        obj, pi = invoice(pi=None), "pi_3"
+        data = [{"payment": {"type": "payment_intent", "payment_intent": "pi_3"}}] if shape == "c" else []
+        spies.ip_list.side_effect = None
+        spies.ip_list.return_value = stripe.ListObject.construct_from({"object": "list", "data": data}, "sk_test_dummy")
+    r, eid = post_event("invoice.paid", obj)
+    d = ev_doc(fdb, eid)
+    assert d["status"] == "done"
+    if shape == "d":
+        assert d["reason"] == "ledger_pi_missing"
+        assert fdb.writes("stripe_payments") == []
+        return
+    row = fdb.doc(f"stripe_payments/{pi}")
+    assert {k: row[k] for k in ("uid", "kind", "tier", "subscription_id", "invoice_id", "granted")} == \
+        {"uid": "uid_P", "kind": "subscription", "tier": "estate", "subscription_id": "sub_1",
+         "invoice_id": "in_1", "granted": True}
+    assert "created_at" in row
+
+
+def test_T18_payment_failed(fdb, recs, spies):
+    recs["uid_P"] = POST("p@x.com")
+    fdb.seed("stripe_customers/cus_1", {"uid": "uid_P"})
+    r, eid = post_event("invoice.payment_failed", invoice())
+    u = fdb.doc("users/uid_P")
+    assert u["subscription_status"] == "past_due"
+    grace = datetime.fromisoformat(u["grace_period_until"]).timestamp()
+    assert abs(grace - (NOW + 3 * 86400)) < 5
+    r, eid = post_event("invoice.payment_failed", invoice(cus="cus_unknown"))
+    assert ev_doc(fdb, eid)["status"] == "failed"
+
+
+@pytest.mark.parametrize("status", ["active", "past_due", "incomplete", "canceled"])
+def test_T19_subscription_updated(fdb, recs, spies, status):
+    grant_gold(fdb, recs)
+    fdb.seed("users/uid_P", {**fdb.doc("users/uid_P"), "stripe_tier": "pro", "subscription_status": "past_due"})
+    before = fdb.doc("users/uid_P")
+    r, eid = post_event("customer.subscription.updated", subscription(status=status))
+    u = fdb.doc("users/uid_P")
+    if status == "active":
+        assert u["stripe_tier"] == "pro" and u["subscription_status"] == "active"   # stripe_tier never written
+    elif status == "canceled":
+        assert u["stripe_tier"] is None and u["subscription_status"] == "canceled"
+    else:
+        assert u == before and ev_doc(fdb, eid)["status"] == "done"
+
+
+def test_T20_cancel_founder_gold(fdb, recs, spies):
+    recs["uid_F"] = FOUNDER("f@x.com")
+    grant_gold(fdb, recs, uid="uid_F", email="f@x.com", cus="cus_F")
+    fdb.seed("users/f@x.com", {**fdb.doc("users/f@x.com"), "beta_tester": True, "tier": "legacy"})
+    fdb.seed_coins("f@x.com", 5000)
+    with patch("routes.payment_routes._relock_hook", wraps=payment_routes._relock_hook) as hook:
+        r, eid = post_event("customer.subscription.deleted", subscription(cus="cus_F"))
+    assert ev_doc(fdb, eid)["status"] == "done"
+    u = fdb.doc("users/uid_F")
+    assert "stripe_tier" in u and u["stripe_tier"] is None
+    assert fdb.doc("users/f@x.com")["beta_tester"] is True and fdb.doc("users/f@x.com")["tier"] == "legacy"
+    hook.assert_called_once_with(fdb, "uid_F", ["uid_F", "f@x.com"], ["cus_F"], NOW)
+    assert len(fdb.coin_ids("f@x.com")) == 5000 and fdb.coin_ids("f@x.com", folder="locked_coins") == []
+    assert _git_grep_count("lock_overflow_coins(target_id, TIER_COIN_LIMITS", "routes/payment_routes.py") == 0
+
+
+def test_T21_webhook_guard_done_not_failed(fdb, recs, spies):
+    recs["uid_X"] = POST("x@x.com")
+    fdb.seed("stripe_customers/cus_1", {"uid": "uid_X"})
+    fdb.seed("users/uid_X", {"stripe_tier": "estate", "stripe_customer_id": "cus_1"})
+    fdb.seed("entitlements/uid_X", {"stripe_subscription_id": "sub_other", "email": "x@x.com"})
+    r, eid = post_event("customer.subscription.deleted", subscription())
+    assert ev_doc(fdb, eid)["status"] == "done"
+    assert fdb.doc("users/uid_X")["stripe_tier"] == "estate"
+
+
+def test_T23_webhook_nothing_to_revoke(fdb, recs, spies):
+    with patch("routes.payment_routes._relock_hook") as hook:
+        r, eid = post_event("customer.subscription.deleted", subscription(cus="cus_none"))
+    assert ev_doc(fdb, eid)["reason"] == "nothing_to_revoke"
+    hook.assert_not_called()
+
+
+def test_T25_webhook_chunk_failure_retry(fdb, spies):
+    for i in range(401):
+        fdb.seed(f"users/legacy{i:03d}@x.com", {"stripe_tier": "pro", "stripe_customer_id": "cus_M"})
+    calls = {"n": 0}
+
+    def _fail(t):
+        if any(op == "set" and p.startswith("users/") for op, p, _d, _m in t.buffer):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                return RuntimeError("commit failed")
+        return None
+    fdb.fail_commit = _fail
+    r, eid = post_event("customer.subscription.deleted", subscription(cus="cus_M"))
+    assert r.status_code == 500 and ev_doc(fdb, eid)["status"] == "retry"
+    assert sum(1 for p, d in fdb.docs.items() if p.startswith("users/") and d.get("stripe_tier") is None) == 400
+
+
+def test_T26_webhook_email_unresolved_retry(fdb, recs, spies):
+    recs["uid_P"] = POST(None)                                  # Auth record without email
+    fdb.seed("stripe_customers/cus_1", {"uid": "uid_P"})
+    fdb.seed("users/uid_P", {"stripe_tier": "pro"})
+    fdb.seed("users/swept@x.com", {"stripe_tier": "pro", "stripe_customer_id": "cus_1"})
+    r, eid = post_event("customer.subscription.deleted", subscription())
+    assert r.status_code == 500 and ev_doc(fdb, eid)["status"] == "retry"
+    assert fdb.doc("users/uid_P")["stripe_tier"] is None and fdb.doc("users/swept@x.com")["stripe_tier"] is None
+
+
+def test_T27_partial_refund(fdb, spies):
+    fdb.seed("stripe_payments/pi_1", {"uid": "uid_P", "kind": "subscription", "subscription_id": "sub_1", "granted": True})
+    r, eid = post_event("charge.refunded", charge(refunded=False))
+    assert ev_doc(fdb, eid)["status"] == "done" and ev_doc(fdb, eid)["reason"] == "partial_refund"
+    assert fdb.writes("users") == [] and fdb.writes("stripe_payments") == []
+
+
+def test_T28_refund_no_ledger(fdb, spies):
+    with patch("routes.payment_routes.revoke_paid_tier") as rpt:
+        r, eid = post_event("charge.refunded", charge())
+    assert ev_doc(fdb, eid)["reason"] == "no_ledger_entry" and ev_doc(fdb, eid)["status"] == "failed"
+    rpt.assert_not_called()
+    assert not [o for o in fdb.ops if o[0] == "where" and "stripe_customer_id" in o[1]]   # no customer sweep
+
+
+def test_T29_refund_ledger_subscription(fdb, recs, spies):
+    recs["uid_P"] = POST("p@x.com")
+    fdb.seed("users/uid_P", {"stripe_tier": "estate", "stripe_customer_id": "cus_1"})
+    fdb.seed("stripe_payments/pi_1", {"uid": "uid_P", "kind": "subscription", "subscription_id": "sub_1", "granted": True})
+    with patch("routes.payment_routes.revoke_paid_tier", wraps=revoke_paid_tier) as rpt, \
+         patch("routes.payment_routes._relock_hook", wraps=payment_routes._relock_hook) as hook:
+        r, eid = post_event("charge.refunded", charge())
+    assert ev_doc(fdb, eid)["status"] == "done"
+    assert rpt.call_args.kwargs == {"customer_id": "cus_1", "revoked_subscription_id": "sub_1"}
+    assert hook.call_args.args[3] == ["cus_1"]
+    assert fdb.doc("users/uid_P")["stripe_tier"] is None
+    assert fdb.doc("stripe_payments/pi_1")["revoked"]["reason"] == "refunded"
+
+
+def test_T30_disputes(fdb, recs, spies):
+    recs["uid_P"] = POST("p@x.com")
+    fdb.seed("users/uid_P", {"stripe_tier": "estate", "stripe_customer_id": "cus_1"})
+    fdb.seed("stripe_payments/pi_1", {"uid": "uid_P", "kind": "subscription", "subscription_id": "sub_1", "granted": True})
+    r, eid = post_event("charge.dispute.created", dispute(status="needs_response"))
+    assert fdb.doc("entitlements/uid_P")["dispute_review"] is True
+    assert fdb.doc("users/uid_P")["stripe_tier"] == "estate"
+    r, eid = post_event("charge.dispute.closed", dispute(status="won"))
+    assert fdb.doc("users/uid_P")["stripe_tier"] == "estate"
+    spies.charge.side_effect = None
+    spies.charge.return_value = stripe.Charge.construct_from({"id": "ch_1", "object": "charge", "customer": "cus_1"},
+                                                            "sk_test_dummy")
+    with patch("routes.payment_routes._relock_hook", wraps=payment_routes._relock_hook) as hook:
+        r, eid = post_event("charge.dispute.closed", dispute(status="lost"))
+    assert ev_doc(fdb, eid)["status"] == "done"
+    spies.charge.assert_called_once_with("ch_1")
+    assert fdb.doc("users/uid_P")["stripe_tier"] is None
+    assert hook.call_args.args[3] == ["cus_1"]
+    assert fdb.doc("stripe_payments/pi_1")["revoked"]["reason"] == "dispute_lost"
+
+
+def test_T31_p1_seam_contract(fdb, recs, spies):
+    grant_gold(fdb, recs)
+    seam = MagicMock(return_value={"accounts_reconciled": [], "review_required": True,
+                                   "review_reasons": ["relock_skipped_no_uid"]})
+    with patch("routes.payment_routes._relock_hook", seam):
+        r, eid = post_event("customer.subscription.deleted", subscription())
+    d = ev_doc(fdb, eid)
+    assert d["status"] == "done" and d["review_required"] is True
+    assert d["review_reasons"] == ["relock_skipped_no_uid"]
+
+
+def test_T32_founding_not_locked(fdb, recs):
+    recs["uid_F"] = FOUNDER("f@x.com")
+    fdb.seed_coins("f@x.com", 30)
+    res = enforce_entitlement(fdb, "uid_F", "f@x.com", NOW)
+    assert res["limit"] is None and res["locked_moved"] == 0
+    recs["_mock"].assert_called_with("uid_F")
+
+
+def test_T33_negative_control_locks_newest(fdb, recs):
+    recs["uid_F"] = POST("f@x.com")
+    fdb.seed_coins("f@x.com", 30)
+    res = enforce_entitlement(fdb, "uid_F", "f@x.com", NOW)
+    assert res["limit"] == 10 and res["visible"] == 10 and res["locked"] == 20
+    locked = fdb.coin_ids("f@x.com", folder="locked_coins")
+    assert locked == [f"c{i:05d}" for i in range(10, 30)]                 # the 20 newest
+    assert fdb.coin_ids("f@x.com") == [f"c{i:05d}" for i in range(10)]   # sources deleted
+    assert len(fdb.coin_ids("f@x.com")) + len(locked) == 30
+    doc = fdb.doc("locked_coins/f@x.com/coins/c00029")
+    assert doc["source_path"] == "users/f@x.com/coins/c00029" and doc["data"]["name"] == "coin 29"
+
+
+def test_T35_email_key_refused(fdb, recs):
+    with pytest.raises(ValueError):
+        enforce_entitlement(fdb, "a@x.com", None, NOW)
+    with pytest.raises(ValueError):
+        lock_overflow_coins(fdb, None, "a@x.com", 10, "x", NOW)
+    assert fdb.writes() == []
+
+
+def test_T38_unlock_oldest_first_with_conflict(fdb):
+    for i in range(20):
+        cid = f"c{i:05d}"
+        fdb.seed(f"locked_coins/p@x.com/coins/{cid}",
+                 {"coin_id": cid, "source_path": f"users/p@x.com/coins/{cid}", "data": {"n": i},
+                  "locked_at": NOW, "lock_reason": "x", "sort_epoch": 1000 + i})
+    fdb.seed("users/p@x.com/coins/c00005", {"n": "already back"})
+    conflicts = unlock_user_coins(fdb, "uid_P", "p@x.com", None)
+    assert conflicts == 1
+    assert len(fdb.coin_ids("p@x.com")) == 20
+    assert fdb.doc("users/p@x.com/coins/c00005") == {"n": "already back"}
+    assert fdb.doc("locked_coins/p@x.com/coins/c00005")["restore_conflict"] is True
+    assert fdb.coin_ids("p@x.com", folder="locked_coins") == ["c00005"]
+    # oldest first with limited room
+    db2 = FakeFirestore()
+    for i in range(5):
+        db2.seed(f"locked_coins/u2/coins/c{i}", {"coin_id": f"c{i}", "source_path": f"users/u2/coins/c{i}",
+                                                 "data": {}, "sort_epoch": 100 - i})
+    with patch("tier_gatekeeper._run_txn", fake_run_txn):
+        unlock_user_coins(db2, "u2", None, 2)
+    assert db2.coin_ids("u2") == ["c3", "c4"]
+
+
+def test_T39_lock_chunking(fdb):
+    fdb.seed_coins("uid_P", 460)
+    before = fdb.txn_count
+    moved = lock_overflow_coins(fdb, "uid_P", "p@x.com", 10, "x", NOW)
+    assert moved == 450 and fdb.txn_count - before == 3
+    assert len(fdb.coin_ids("uid_P", folder="locked_coins")) == 450
+
+
+def test_T49_non_us_never_blocked(fdb, recs, spies):
+    recs["uid_P"] = POST("p@x.com")
+    r, eid = post_event("checkout.session.completed",
+                        session(customer_details={"address": {"country": "CA"}}))
+    assert ev_doc(fdb, eid)["status"] == "done"
+    assert fdb.doc("users/uid_P")["stripe_tier"] == "estate"
+    _never_cancel_or_refund(spies)
+
+
+def _six_readers(fdb):
+    prof = load_entitlement_profile(fdb, "uid_P", "p@x.com", with_auth_facts=False)[0]
+    return {
+        "uid_doc": fdb.doc("users/uid_P").get("stripe_tier"),
+        "email_doc": fdb.doc("users/p@x.com").get("stripe_tier"),
+        "app": _app_reader(fdb, "p@x.com")[0],
+        "subaccount": _get_parent_tier(fdb, "p@x.com"),
+        "sa_uid": get_user_profile("uid_P").get("stripe_tier"),
+        "sa_email": get_user_profile("p@x.com").get("stripe_tier"),
+        "merged": prof.get("stripe_tier"),
+    }
+
+
+def test_T52_same_doc_all_readers(fdb, recs, spies):
+    grant_gold(fdb, recs)
+    readers = _six_readers(fdb)
+    assert set(readers.values()) == {"estate"}, readers
+    assert enforce_entitlement(fdb, "uid_P", "p@x.com", NOW)["limit"] is None
+    post_event("customer.subscription.deleted", subscription())
+    readers = _six_readers(fdb)
+    assert readers["app"] == "free" and readers["subaccount"] == "free"
+    assert {readers[k] for k in ("uid_doc", "email_doc", "sa_uid", "sa_email", "merged")} == {None}
+    assert enforce_entitlement(fdb, "uid_P", "p@x.com", NOW)["limit"] == 10
+
+
+def test_T53_mismatch_case(fdb, recs, spies):
+    fdb.seed("users/p@x.com", {"stripe_tier": "dealer"})
+    fdb.seed("users/uid_P", {"stripe_tier": "pro"})
+    r = _six_readers(fdb)
+    assert r["merged"] == "pro" and r["app"] == "dealer" and r["subaccount"] == "dealer"   # TIER-KEY-AUDIT case
+    grant_gold(fdb, recs)
+    assert set(_six_readers(fdb).values()) == {"estate"}
+    post_event("customer.subscription.deleted", subscription())
+    for p in ("users/uid_P", "users/p@x.com"):
+        assert "stripe_tier" in fdb.doc(p) and fdb.doc(p)["stripe_tier"] is None
+
+
+def test_T54_grant_email_missing(fdb, recs, spies):
+    recs["uid_P"] = POST(None)
+    r, eid = post_event("checkout.session.completed", session(email=None))
+    d = ev_doc(fdb, eid)
+    assert d["status"] == "done" and d["review_required"] is True and d["reason"] == "grant_email_missing"
+    assert fdb.doc("users/uid_P")["stripe_tier"] == "estate"
+    assert [p for p in fdb.docs if p.startswith("users/") and "@" in p] == []
+
+
+@pytest.mark.parametrize("where", ["uid", "email"])
+def test_T55_power_user_enforce(fdb, recs, where):
+    """Documents the client-writable `power_user` bypass closed only by GL-RX (§15);
+    this test must be re-read when RX ships."""
+    recs["uid_P"] = POST("p@x.com")
+    fdb.seed("users/uid_P" if where == "uid" else "users/p@x.com", {"power_user": True})
+    fdb.seed_coins("p@x.com", 30)
+    res = enforce_entitlement(fdb, "uid_P", "p@x.com", NOW)
+    assert res["limit"] is None and res["locked"] == 0
+
+
+def test_T56_late_update_after_delete(fdb, recs, spies):
+    grant_gold(fdb, recs)
+    post_event("customer.subscription.deleted", subscription())
+    assert fdb.doc("users/uid_P")["stripe_tier"] is None
+    assert fdb.doc("entitlements/uid_P")["last_revoke"]["subscription"]["subscription_id"] == "sub_1"
+    r, eid = post_event("customer.subscription.updated", subscription(status="active"))
+    u = fdb.doc("users/uid_P")
+    assert u["stripe_tier"] is None and u["subscription_status"] == "canceled"
+    assert ev_doc(fdb, eid)["reason"] == "stale_after_revoke"
+
+
+def _refunded_state(fdb, recs, spies):
+    grant_gold(fdb, recs)
+    r, _ = post_event("invoice.paid", invoice(pi="pi_1", created=NOW - 50))
+    assert fdb.doc("stripe_payments/pi_1")["granted"] is True
+    r, eid = post_event("charge.refunded", charge(pi="pi_1"))
+    assert ev_doc(fdb, eid)["status"] == "done"
+
+
+def test_T57_refund_then_update(fdb, recs, spies):
+    _refunded_state(fdb, recs, spies)
+    assert fdb.doc("users/uid_P")["stripe_tier"] is None
+    assert fdb.doc("stripe_payments/pi_1")["revoked"]["reason"] == "refunded"
+    post_event("customer.subscription.updated", subscription(status="active"))
+    assert fdb.doc("users/uid_P")["stripe_tier"] is None
+    spies.retrieve.side_effect = None
+    spies.retrieve.return_value = stripe.Subscription.construct_from(
+        {"id": "sub_1", "object": "subscription", "status": "active", "metadata": {"target_tier": "estate"}}, "sk_test_dummy")
+    r, eid = post_event("invoice.paid", invoice(pi="pi_1", created=NOW - 50))
+    assert fdb.doc("users/uid_P")["stripe_tier"] is None
+    assert fdb.doc("users/p@x.com")["stripe_tier"] is None
+    assert "reaffirm_refused:iii" in ev_doc(fdb, eid)["review_reasons"]
+
+
+@pytest.mark.parametrize("variant", ["active", "canceled", "raises"])
+def test_T58_new_renewal_restores(fdb, recs, spies, variant):
+    _refunded_state(fdb, recs, spies)
+    spies.retrieve.side_effect = None
+    if variant == "raises":
+        spies.retrieve.side_effect = stripe.APIConnectionError("down")
+    else:
+        spies.retrieve.return_value = stripe.Subscription.construct_from(
+            {"id": "sub_1", "object": "subscription", "status": variant, "metadata": {"target_tier": "estate"}},
+            "sk_test_dummy")
+    r, eid = post_event("invoice.paid", invoice(inv="in_2", pi="pi_2", created=NOW + 10))
+    if variant == "active":
+        assert fdb.doc("users/uid_P")["stripe_tier"] == "estate"
+        assert fdb.doc("users/p@x.com")["stripe_tier"] == "estate"
+        assert fdb.doc("stripe_payments/pi_2")["granted"] is True
+    elif variant == "canceled":
+        assert fdb.doc("users/uid_P")["stripe_tier"] is None
+        assert "reaffirm_refused:ii" in ev_doc(fdb, eid)["review_reasons"]
+    else:
+        assert r.status_code == 500 and ev_doc(fdb, eid)["status"] == "retry"
+
+
+@pytest.mark.parametrize("etype,status", [("customer.subscription.updated", "canceled"),
+                                          ("customer.subscription.deleted", "canceled")])
+def test_T59_customer_id_resolution(fdb, recs, spies, etype, status):
+    recs["uid_P"] = POST("p@x.com")
+    fdb.seed("stripe_customers/cus_1", {"uid": "uid_P"})
+    fdb.seed("users/uid_P", {"stripe_tier": "estate"})
+    fdb.seed("users/p@x.com", {"stripe_tier": "estate"})
+    with patch("routes.payment_routes.revoke_paid_tier", wraps=revoke_paid_tier) as rpt, \
+         patch("routes.payment_routes._relock_hook", wraps=payment_routes._relock_hook) as hook:
+        r, eid = post_event(etype, {"id": "sub_1", "object": "subscription", "customer": "cus_1",
+                                    "status": status, "metadata": {}})
+    assert rpt.call_args.args[1] == "uid_P" and rpt.call_args.kwargs["customer_id"] == "cus_1"
+    assert fdb.doc("users/uid_P")["stripe_tier"] is None and fdb.doc("users/p@x.com")["stripe_tier"] is None
+    assert hook.call_args.args[3] == ["cus_1"]
+
+
+def test_T60_no_map_no_metadata(fdb, spies):
+    fdb.seed("users/legacy@x.com", {"stripe_tier": "pro", "stripe_customer_id": "cus_L"})
+    with patch("routes.payment_routes._relock_hook", wraps=payment_routes._relock_hook) as hook:
+        r, eid = post_event("customer.subscription.deleted", {"id": "sub_L", "object": "subscription",
+                                                              "customer": "cus_L", "metadata": {}})
+    assert ev_doc(fdb, eid)["status"] == "done"
+    assert hook.call_args.args[1] is None
+    assert fdb.doc("users/legacy@x.com")["stripe_tier"] is None
+    assert [p for p in fdb.docs if p.startswith("entitlements/")] == []
+
+
+def test_T61_email_changed(fdb, recs, spies):
+    grant_gold(fdb, recs)
+    recs["uid_P"] = POST("P2@X.com")
+    n_before = fdb.ops.count(("set", "users/p@x.com"))
+    r, eid = post_event("invoice.payment_failed", invoice())
+    d = ev_doc(fdb, eid)
+    assert fdb.doc("users/uid_P")["subscription_status"] == "past_due"
+    assert fdb.doc("users/p2@x.com")["subscription_status"] == "past_due"
+    assert fdb.ops.count(("set", "users/p@x.com")) == n_before
+    assert fdb.doc("entitlements/uid_P")["email"] == "p2@x.com"
+    assert "email_changed" in d["review_reasons"]
+    post_event("customer.subscription.deleted", subscription())
+    assert fdb.doc("users/uid_P")["stripe_tier"] is None and fdb.doc("users/p2@x.com")["stripe_tier"] is None
+    # Auth raising -> retry, zero users writes
+    recs["uid_P"] = Exception("auth down")
+    n_users = len(fdb.writes("users"))
+    r, eid = post_event("invoice.payment_failed", invoice())
+    assert r.status_code == 500 and ev_doc(fdb, eid)["status"] == "retry"
+    assert len(fdb.writes("users")) == n_users
+    # Auth record without email -> entitlements.email
+    recs["uid_P"] = POST(None)
+    n_p2 = fdb.ops.count(("set", "users/p2@x.com"))
+    r, eid = post_event("invoice.payment_failed", invoice())
+    assert ev_doc(fdb, eid)["status"] == "done"
+    assert fdb.ops.count(("set", "users/p2@x.com")) == n_p2 + 1                 # fell back to entitlements.email
+
+
+def test_T66_lifetime_grant(fdb, recs, spies):
+    recs["uid_P"] = POST("p@x.com")
+    fdb.seed_coins("p@x.com", 5000)
+    eid = grant_lifetime(fdb, recs)
+    d = ev_doc(fdb, eid)
+    assert d["status"] == "done", d
+    for p in ("users/uid_P", "users/p@x.com"):
+        u = fdb.doc(p)
+        assert u["is_lifetime_family_estate"] is True
+        for k in ("stripe_tier", "subscription_status", "stripe_customer_id"):
+            assert k not in u, (p, k)
+    assert fdb.doc("entitlements/uid_P")["lifetime"]["payment_intent"] == "pi_L"
+    assert fdb.doc("stripe_payments/pi_L")["kind"] == "lifetime"
+    assert fdb.doc("stripe_customers/cus_L")["uid"] == "uid_P"
+    res = enforce_entitlement(fdb, "uid_P", "p@x.com", NOW)
+    assert res["limit"] is None and res["locked"] == 0 and len(fdb.coin_ids("p@x.com")) == 5000
+    prof, ent = load_entitlement_profile(fdb, "uid_P", "p@x.com")
+    assert effective_limit(prof, ent, NOW, "deepdive") == 1500 and effective_limit(prof, ent, NOW, "invoice_scan") == 750
+    n = fdb.ops.count(("set", "users/uid_P"))
+    r, _ = post_event("checkout.session.completed", lifetime_session(), eid=eid)
+    assert r.json()["status"] == "skipped_duplicate" and fdb.ops.count(("set", "users/uid_P")) == n
+
+
+@pytest.mark.parametrize("kw,reason", [
+    ({"mode": "subscription"}, "mode_mismatch"), ({"paid": "unpaid"}, "not_paid"),
+    ({"amount": 2900}, "amount_mismatch"), ({"currency": "eur"}, "amount_mismatch"),
+    ({"pi": None}, "grant_ids_missing"), ({"tier": "estate"}, "tier_not_purchasable"),
+    ({"_guest": True}, "grant_anonymous_uid")])
+def test_T67_lifetime_guards(fdb, recs, spies, kw, reason):
+    recs["uid_P"] = GUEST("p@x.com") if kw.pop("_guest", False) else POST("p@x.com")
+    r, eid = post_event("checkout.session.completed", lifetime_session(**kw))
+    d = ev_doc(fdb, eid)
+    assert d["status"] == "failed" and d["reason"] == reason and d["review_required"] is True
+    assert fdb.writes("users") == []
+
+
+def test_T68_lifetime_refund_revoke(fdb, recs, spies):
+    grant_lifetime(fdb, recs)
+    r, eid = post_event("charge.refunded", charge(pi="pi_L", cus="cus_L", refunded=False))
+    assert fdb.doc("users/uid_P")["is_lifetime_family_estate"] is True
+    with patch("routes.payment_routes.revoke_paid_tier") as rpt, \
+         patch("routes.payment_routes._relock_hook", wraps=payment_routes._relock_hook) as hook:
+        r, eid = post_event("charge.refunded", charge(pi="pi_L", cus="cus_L"))
+    assert ev_doc(fdb, eid)["status"] == "done"
+    for p in ("users/uid_P", "users/p@x.com"):
+        assert fdb.doc(p)["is_lifetime_family_estate"] is False
+    assert fdb.doc("stripe_payments/pi_L")["revoked"]["reason"] == "refunded"
+    assert fdb.doc("entitlements/uid_P")["last_revoke"]["lifetime"]["payment_intent"] == "pi_L"
+    rpt.assert_not_called()
+    assert not [o for o in fdb.ops if o[0] == "where" and "stripe_customer_id" in o[1]]   # no customer sweep
+    hook.assert_called_once_with(fdb, "uid_P", ["uid_P", "p@x.com"], [], NOW)
+    non_event = lambda: [w for w in fdb.writes() if not w[1].startswith("stripe_events/")]
+    n = len(non_event())
+    r, eid2 = post_event("charge.refunded", charge(pi="pi_L", cus="cus_L"))      # redelivery, new event id
+    assert ev_doc(fdb, eid2)["status"] == "done"
+    assert len(non_event()) == n                                               # no second write
+
+
+def test_T69_lifetime_lost_dispute(fdb, recs, spies):
+    grant_lifetime(fdb, recs)
+    post_event("charge.dispute.created", dispute(pi="pi_L", status="needs_response", ch="ch_L"))
+    assert fdb.doc("entitlements/uid_P")["dispute_review"] is True
+    assert fdb.doc("users/uid_P")["is_lifetime_family_estate"] is True
+    post_event("charge.dispute.closed", dispute(pi="pi_L", status="won", ch="ch_L"))
+    assert fdb.doc("users/uid_P")["is_lifetime_family_estate"] is True
+    r, eid = post_event("charge.dispute.closed", dispute(pi="pi_L", status="lost", ch="ch_L"))
+    assert ev_doc(fdb, eid)["status"] == "done"
+    for p in ("users/uid_P", "users/p@x.com"):
+        assert fdb.doc(p)["is_lifetime_family_estate"] is False
+    assert fdb.doc("stripe_payments/pi_L")["revoked"]["reason"] == "dispute_lost"
+    spies.charge.assert_not_called()
+
+
+def test_T70_preexisting_flag_kept(fdb, recs, spies, caplog):
+    fdb.seed("users/p@x.com", {"is_lifetime_family_estate": True})
+    grant_lifetime(fdb, recs)
+    with caplog.at_level("INFO"):
+        post_event("charge.refunded", charge(pi="pi_L", cus="cus_L"))
+    assert fdb.doc("users/p@x.com")["is_lifetime_family_estate"] is True
+    assert fdb.doc("users/uid_P")["is_lifetime_family_estate"] is False
+    assert "lifetime_flag_kept:preexisting" in caplog.text
+    prof = load_entitlement_profile(fdb, "uid_P", "p@x.com", with_auth_facts=False)[0]
+    assert prof["is_lifetime_family_estate"] is True
+
+
+def test_T71_subscription_cancel_keeps_estate(fdb, recs, spies):
+    recs["uid_P"] = POST("p@x.com")
+    fdb.seed_coins("p@x.com", 5000)
+    grant_lifetime(fdb, recs)
+    grant_gold(fdb, recs)
+    prof, ent = load_entitlement_profile(fdb, "uid_P", "p@x.com")
+    assert get_user_allowance(prof) == {"coins": None, "deepdive": 1500, "invoice_scan": 750}
+    life_before = fdb.doc("entitlements/uid_P")["lifetime"]
+    with patch("routes.payment_routes._relock_hook", wraps=payment_routes._relock_hook) as hook:
+        post_event("customer.subscription.deleted", subscription())
+    hook.assert_called_once()
+    assert fdb.doc("users/uid_P")["stripe_tier"] is None
+    for p in ("users/uid_P", "users/p@x.com"):
+        assert fdb.doc(p)["is_lifetime_family_estate"] is True
+    assert fdb.doc("entitlements/uid_P")["lifetime"] == life_before
+    prof, ent = load_entitlement_profile(fdb, "uid_P", "p@x.com")
+    assert get_user_allowance(prof) == {"coins": None, "deepdive": 1500, "invoice_scan": 750}
+    assert _app_reader(fdb, "p@x.com")[1] is True
+    res = enforce_entitlement(fdb, "uid_P", "p@x.com", NOW)
+    assert res["limit"] is None and res["locked"] == 0 and len(fdb.coin_ids("p@x.com")) == 5000
+
+
+def test_T72_no_subscription_event_touches_estate(fdb, recs, spies):
+    grant_lifetime(fdb, recs)
+    grant_gold(fdb, recs)
+    post_event("invoice.paid", invoice(pi="pi_S", created=NOW - 50))
+    flag = lambda: (fdb.doc("users/uid_P")["is_lifetime_family_estate"], fdb.doc("users/p@x.com")["is_lifetime_family_estate"])
+    life = fdb.doc("entitlements/uid_P")["lifetime"]
+    spies.charge.side_effect = None
+    spies.charge.return_value = stripe.Charge.construct_from({"id": "ch_1", "object": "charge", "customer": "cus_1"}, "sk_test_dummy")
+    spies.retrieve.side_effect = None
+    spies.retrieve.return_value = stripe.Subscription.construct_from(
+        {"id": "sub_1", "object": "subscription", "status": "active", "metadata": {"target_tier": "estate"}}, "sk_test_dummy")
+    events = [("invoice.paid", invoice(pi="pi_S", created=NOW - 40)), ("invoice.payment_failed", invoice()),
+              ("customer.subscription.updated", subscription(status="active")),
+              ("customer.subscription.updated", subscription(status="past_due")),
+              ("customer.subscription.updated", subscription(status="canceled")),
+              ("customer.subscription.updated", subscription(status="unpaid")),
+              ("customer.subscription.deleted", subscription()),
+              ("charge.refunded", charge(pi="pi_S")), ("charge.dispute.closed", dispute(pi="pi_S", status="lost"))]
+    for etype, obj in events:
+        r, eid = post_event(etype, obj)
+        assert r.status_code == 200, (etype, r.text)
+        assert flag() == (True, True), etype
+        assert fdb.doc("entitlements/uid_P")["lifetime"] == life, etype
+    assert _git_grep_count("is_lifetime_family_estate", "routes/payment_routes.py") == 0
+    src = open(os.path.join(BACKEND, "tier_gatekeeper.py")).read()
+    import re
+    writer_fns = set()
+    for m in re.finditer(r'\{"is_lifetime_family_estate": (True|False)', src):
+        fn = re.findall(r"^def (\w+)\(", src[:m.start()], re.M)[-1]
+        writer_fns.add(fn)
+    assert writer_fns == {"grant_lifetime_purchase", "revoke_lifetime_purchase"}, writer_fns
+
+
+def test_T73_no_regrant_after_refund(fdb, recs, spies):
+    grant_lifetime(fdb, recs)
+    post_event("charge.refunded", charge(pi="pi_L", cus="cus_L"))
+    r, eid = post_event("checkout.session.completed", lifetime_session())
+    assert ev_doc(fdb, eid)["reason"] == "revoked_payment"
+    assert fdb.doc("users/uid_P")["is_lifetime_family_estate"] is False
+
+
+def test_T75_duplicate_lifetime_purchase(fdb, recs, spies):
+    grant_lifetime(fdb, recs)
+    r, eid = post_event("checkout.session.completed", lifetime_session(pi="pi_L2"))
+    d = ev_doc(fdb, eid)
+    assert d["review_required"] is True and d["reason"] == "lifetime_duplicate_purchase"
+    assert fdb.doc("entitlements/uid_P")["lifetime"]["extra_payment_intents"] == ["pi_L2"]
+    assert fdb.doc("users/uid_P")["is_lifetime_family_estate"] is True
+    post_event("charge.refunded", charge(pi="pi_L", cus="cus_L"))
+    assert fdb.doc("users/uid_P")["is_lifetime_family_estate"] is True          # pi_L2 still live
+    _never_cancel_or_refund(spies)
+
+
+def test_T77_non_us_lifetime(fdb, recs, spies):
+    recs["uid_P"] = POST("p@x.com")
+    r, eid = post_event("checkout.session.completed",
+                        lifetime_session(customer_details={"address": {"country": "CA"}}))
+    assert ev_doc(fdb, eid)["status"] == "done"
+    assert fdb.doc("users/uid_P")["is_lifetime_family_estate"] is True
+    _never_cancel_or_refund(spies)
+
+
+def test_T85_cancel_lock_line_gone():
+    assert _git_grep_count("lock_overflow_coins(target_id", "routes/payment_routes.py") == 0
+    assert _git_grep_count('TIER_COIN_LIMITS["free"]', "routes/payment_routes.py") == 0
+
+
+@pytest.mark.parametrize("case", ["founder_gold", "lifetime_gold", "post_gold"])
+def test_T86_cancel_respects_beta_and_lifetime(fdb, recs, spies, case):
+    results = []
+
+    def p1_contract(db, handler_uid, keys, swept, now):
+        email = next((k for k in keys if "@" in k), None)
+        results.append(enforce_entitlement(db, handler_uid, email, now))
+        return {"accounts_reconciled": [handler_uid], "review_required": False, "review_reasons": []}
+
+    recs["uid_P"] = FOUNDER("p@x.com") if case == "founder_gold" else POST("p@x.com")
+    if case == "lifetime_gold":
+        grant_lifetime(fdb, recs)
+    grant_gold(fdb, recs)
+    fdb.seed_coins("p@x.com", 5000)
+    with patch("routes.payment_routes._relock_hook", side_effect=p1_contract):
+        r, eid = post_event("customer.subscription.deleted", subscription())
+    assert ev_doc(fdb, eid)["status"] == "done"
+    res = results[0]
+    if case == "post_gold":
+        assert res["limit"] == 10 and res["locked_moved"] == 4990
+        assert fdb.coin_ids("p@x.com") == [f"c{i:05d}" for i in range(10)]
+    else:
+        assert res["limit"] is None and res["locked_moved"] == 0
+        assert len(fdb.coin_ids("p@x.com")) == 5000
+    if case == "lifetime_gold":
+        assert fdb.doc("users/p@x.com")["is_lifetime_family_estate"] is True
