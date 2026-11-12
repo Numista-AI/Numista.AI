@@ -1,12 +1,16 @@
 import os
 import functools
-from typing import Optional
+import logging
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 import stripe
 import firebase_admin
 from firebase_admin import credentials, firestore, auth as firebase_auth
 from datetime import datetime, timezone
 from fastapi import HTTPException, status
+from google.cloud.firestore_v1.base_query import FieldFilter
 from stripe_config import load_stripe_keys
+
+logger = logging.getLogger(__name__)
 
 # ==============================================================================
 # 🛠️ FIREBASE ADMIN SDK INITIALIZATION
@@ -43,10 +47,10 @@ except Exception as e:
 TIER_COIN_LIMITS = {
     "free": 10,                 # Eric: Free 10 coins (1 Nov and 10 Nov 2026)
     "pro": 100,
-    "numismatist": 250,
+    "numismatist": 249,         # NET-827 §4.5 ladder: Silver 249
     "dealer": 500,
-    "estate": 1000,
-    "family_estate": 2500,
+    "estate": None,             # NET-827 §4.5 ladder: Gold unlimited (Eric, 10 Nov 2026)
+    "family_estate": None,      # v1.1 Q6: Lifetime Family Estate unlimited, treated as Gold (NET-646)
     "founding_beta": None,       # unlimited (JSON-safe), NET-827 §4.5 convention (v1.10 L475 "estate": None); Eric 11 Nov 2026
     "sovereign": None,
     "power_user": None,
@@ -112,6 +116,32 @@ def auth_beta_facts(uid: str, sign_in_provider: Optional[str] = None) -> dict:
     if sign_in_provider == "anonymous":
         is_anonymous = True
     return {"_auth_created_ms": created, "_auth_is_anonymous": is_anonymous}
+
+# ==============================================================================
+# 🛒 NET-827 CORE: what can be bought (single source, M9; Eric E-1 t2747u)
+# ==============================================================================
+
+PURCHASABLE_TIERS = ("pro", "numismatist", "dealer", "estate", "family_estate")
+# Copper, Silver, Platinum, Gold (v1.11 L265-270) + Lifetime Family Estate (Eric E-1, t2747u)
+PURCHASE_MODE = {"pro": "subscription", "numismatist": "subscription", "dealer": "subscription",
+                 "estate": "subscription", "family_estate": "payment"}
+LIFETIME_PRICE_CENTS = {"family_estate": 50000}   # $500.00 USD one-time (Eric E-1)
+assert set(PURCHASE_MODE) == set(PURCHASABLE_TIERS)
+TIER_DISPLAY_NAMES = {
+    "pro": "Copper",
+    "numismatist": "Silver",
+    "dealer": "Platinum",
+    "estate": "Gold",
+    "family_estate": "Lifetime Family Estate",
+}
+PRICE_CENTS = {
+    "pro": {"month": 499, "year": 4999},
+    "numismatist": {"month": 899, "year": 8999},
+    "dealer": {"month": 1099, "year": 10900},
+    "estate": {"month": 1599, "year": 15000},
+}
+assert set(PRICE_CENTS) == {t for t, m in PURCHASE_MODE.items() if m == "subscription"}
+
 
 # ==============================================================================
 # 🔄 LEGACY MIGRATION & USER PROFILE LOGIC
@@ -269,6 +299,10 @@ def get_coin_count(user_identifier: str) -> int:
 # ==============================================================================
 
 def create_upgrade_checkout_session(user_id: str, email: str, target_tier: str, success_url: str, cancel_url: str) -> str:
+    # NET-827 core (E-1): this helper sells subscription tiers only; Lifetime Family Estate is a
+    # one-time purchase made by the checkout route. Refuse before any Stripe call.
+    if PURCHASE_MODE.get((target_tier or "").lower()) != "subscription":
+        raise ValueError("not a subscription tier")
     sec_key = os.getenv("STRIPE_SECRET_KEY")
     if not sec_key:
         raise ValueError("STRIPE_SECRET_KEY is not set in environment.")
@@ -279,7 +313,6 @@ def create_upgrade_checkout_session(user_id: str, email: str, target_tier: str, 
         "numismatist": os.getenv("STRIPE_PRICE_NUMISMATIST", "price_1NumismatistMockID"),
         "dealer": os.getenv("STRIPE_PRICE_DEALER", "price_1DealerMockID"),
         "estate": os.getenv("STRIPE_PRICE_ESTATE", "price_1EstateMockID"),
-        "family_estate": os.getenv("STRIPE_PRICE_FAMILY_ESTATE", "price_1FamilyEstateMockID"),
         "sovereign": os.getenv("STRIPE_PRICE_SOVEREIGN", "price_1SovereignMockID"),
     }
 
@@ -446,3 +479,387 @@ def unlock_user_coins(user_id: str):
         batch.commit()
     except Exception as e:
         print(f"[Tier Gatekeeper] Error unlocking coins for {user_id}: {e}")
+
+
+# ==============================================================================
+# 🔐 NET-827 CORE: entitlement, coin count, lock / unlock, revoke (plan v1.1.1 §6)
+# ==============================================================================
+
+def _run_txn(db, fn):
+    """Single transaction seam: firestore.transactional(fn)(db.transaction())
+    (google-cloud-firestore 2.26.0 transaction.py:335). Tests patch this name."""
+    return firestore.transactional(fn)(db.transaction())
+
+
+def _owner_keys(uid, email):
+    """Coin-folder keys, de-duplicated, None skipped. Email lower-cased, as the token
+    routes key it (main.py:3088-3102 per CoS readiness D2 note)."""
+    keys = []
+    for k in (uid, (email or "").strip().lower() or None):
+        if k and k not in keys:
+            keys.append(k)
+    return keys
+
+
+def count_unique_coins(db, uid, email, include_locked=False) -> int:
+    """len(union of doc ids in users/{k}/coins for k in _owner_keys); with include_locked,
+    plus ids in locked_coins/{k}/coins not already visible. Any read error RAISES (never 0;
+    today's fail-open in get_coin_count is not reused)."""
+    keys = _owner_keys(uid, email)
+    ids = set()
+    for k in keys:
+        for snap in db.collection("users").document(k).collection("coins").stream():
+            ids.add(snap.id)
+    if include_locked:
+        for k in keys:
+            for snap in db.collection("locked_coins").document(k).collection("coins").stream():
+                ids.add(snap.id)
+    return len(ids)
+
+
+def to_epoch(val):
+    """None if missing; 0.0 if present but unparseable (fails closed: treated as expired / oldest)."""
+    if val is None:
+        return None
+    if hasattr(val, "timestamp"):            # Firestore Timestamp / DatetimeWithNanoseconds / datetime
+        try:
+            return float(val.timestamp())
+        except Exception:
+            return 0.0
+    if isinstance(val, (int, float)):
+        v = float(val)
+        return v / 1000.0 if v > 1e11 else v  # millisecond epochs (as in creation_timestamp) → seconds
+    if isinstance(val, str):
+        try:
+            return datetime.fromisoformat(val.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return 0.0
+    return 0.0
+
+
+def effective_limit(profile, ent, now_ts, item="coins"):
+    """None = unlimited. item is 'coins', 'deepdive' or 'invoice_scan'. The value is
+    get_user_allowance(profile)[item] (server plan v1.2 A4): item by item, the bigger allowance
+    wins, None beats any number. Never TIER_DAILY_ALLOWANCES[get_user_tier(...)] and never
+    limits.get(get_user_tier(...))."""
+    if item == "coins":
+        until = to_epoch(ent.get("beta_special_until"))   # stored as Firestore Timestamp (A4)
+        if until is not None and until > now_ts:  # unexpired Beta Special: unlimited coins on any tier
+            return None
+    return get_user_allowance(profile)[item]
+
+
+def entitlement_ok(limit, count):
+    return limit is None or count <= limit
+
+
+def load_entitlement_profile(
+    db,
+    uid: Optional[str],
+    email: Optional[str],
+    sign_in_provider: Optional[str] = None,
+    with_auth_facts: bool = True,
+) -> Tuple[ dict, dict ]:
+    """Merged view of users/{uid} and users/{email} plus server-derived Firebase Auth facts;
+    raises on any read error. AuthFactsUnavailable (tier_gatekeeper, server plan v1.2 A2)
+    propagates: callers answer 503 (routes) or retry/500 (webhook), never grant a tier
+    and never lock.
+
+    Closes CoS A2: entitlements.document(uid) is only read when uid is a non-empty non-email id.
+    """
+    has_valid_uid = bool(uid and isinstance(uid, str) and "@" not in uid)
+    uid_doc = (db.collection("users").document(uid).get().to_dict() or {}) if uid else {}
+    email_doc = (
+        (db.collection("users").document(email).get().to_dict() or {})
+        if (email and email != uid)
+        else {}
+    )
+    ent = (
+        (db.collection("entitlements").document(uid).get().to_dict() or {})
+        if has_valid_uid
+        else {}
+    )
+    profile = dict(email_doc)
+    profile.update(uid_doc)                   # webhook writes stripe_tier to users/{uid}
+    for k in ("is_lifetime_family_estate", "is_ai_qc_account", "beta_tester"):
+        profile[k] = bool(uid_doc.get(k) or email_doc.get(k))   # comp flags may live on either doc
+    for k in _AUTH_KEYS:                      # never trust a stored copy of a server-only key (server plan A3)
+        profile.pop(k, None)
+    if with_auth_facts and has_valid_uid:     # never pass an email key (server plan A5)
+        profile.update(auth_beta_facts(uid, sign_in_provider))   # raises AuthFactsUnavailable
+    return profile, ent
+
+
+def _validate_relock_uid(uid: str, caller: str) -> None:
+    """Hard guard required on both enforce_entitlement and lock_overflow_coins (P1 / CoS D1):
+    lock_overflow_coins(db, uid, email, limit, reason, now) calls _validate_relock_uid(uid, 'lock_overflow_coins')
+    before step 1 (if limit is None: return 0), so no lock call is ever reachable with uid=None or an email key.
+    """
+    if not uid or not isinstance(uid, str) or "@" in uid:
+        raise ValueError(f"{caller} requires a resolved Firebase uid (never an email-only key)")
+
+
+class RevokeResult(NamedTuple):
+    revoked_owner_keys: List[str]   # users/{D} doc ids actually nulled, unique, write order
+    guard_skipped: bool             # True iff >=1 doc skipped by the other-subscription guard
+
+
+class RevokeEmailUnresolved(Exception):
+    """uid given but email unknowable (no entitlements.email, Auth get_user failed). Raised
+    AFTER the uid doc and the sweep are committed; caller sets retry/500 (v1.11 ADV5)."""
+
+
+_REVOKE_PAYLOAD = {"stripe_tier": None, "subscription_status": "canceled", "grace_period_until": None}
+
+_REVOKE_CHUNK = 400
+
+
+def _valid_uid(uid) -> bool:
+    return bool(uid and isinstance(uid, str) and "@" not in uid)
+
+
+def revoke_paid_tier(db, uid, email, customer_id=None, revoked_subscription_id=None) -> RevokeResult:
+    """Removes the paid subscription tier only (plan v1.1.1 §6.2 rules 1-5). Never locks coins
+    (P1 does, via _relock_hook). Never writes beta_tester, is_lifetime_family_estate,
+    is_ai_qc_account, tier, power_user, Auth facts or anything in entitlements.
+    Never creates a users doc."""
+    targets: List[str] = []
+
+    def _add(doc_id):
+        if doc_id and doc_id not in targets:
+            targets.append(doc_id)
+
+    email_unresolved = False
+    if _valid_uid(uid):
+        # rule 1a: users/{uid}, users/{email_lc} and, if different, users/{raw}
+        _add(uid)
+        raw = (email or "").strip() or None
+        if raw is None:
+            ent_snap = db.collection("entitlements").document(uid).get()
+            raw = (((ent_snap.to_dict() or {}).get("email") if ent_snap.exists else None) or "").strip() or None
+        if raw is None:
+            try:
+                rec = firebase_auth.get_user(uid)
+                raw = (rec.email or "").strip() or None
+            except Exception as e:      # an Auth error does not abort the revoke
+                logger.warning("revoke_email_auth_error uid=%s err=%s", uid, type(e).__name__)
+                raw = None
+        if raw is None:
+            email_unresolved = True
+        else:
+            _add(raw.lower())
+            if raw != raw.lower():
+                _add(raw)
+    elif email:
+        # rule 1b: no uid -> users/{email_lc}
+        _add(email.strip().lower())
+
+    # rule 1c: sweep by Stripe customer id (no limit)
+    if isinstance(customer_id, str) and customer_id.startswith("cus_"):
+        matches = [snap.id for snap in db.collection("users").where(
+            filter=FieldFilter("stripe_customer_id", "==", customer_id)).stream()]
+        if len(matches) > 2:
+            logger.warning("revoke_sweep_many customer=%s matches=%d", customer_id, len(matches))
+        for doc_id in matches:
+            _add(doc_id)
+
+    revoked: List[str] = []
+    guard_skipped = False
+    for start in range(0, len(targets), _REVOKE_CHUNK):
+        chunk = targets[start:start + _REVOKE_CHUNK]
+
+        def _txn(t, chunk=chunk):
+            reads = []
+            for doc_id in chunk:                      # all reads before any write
+                uref = db.collection("users").document(doc_id)
+                eref = db.collection("entitlements").document(doc_id)
+                reads.append((doc_id, uref, uref.get(transaction=t), eref.get(transaction=t)))
+            done, skipped = [], False
+            for doc_id, uref, usnap, esnap in reads:
+                if not usnap.exists:                  # never created
+                    continue
+                if esnap.exists:
+                    other = (esnap.to_dict() or {}).get("stripe_subscription_id")
+                    if other and other != revoked_subscription_id:
+                        logger.info("revoke_skip_other_sub doc=%s", doc_id)
+                        skipped = True
+                        continue
+                t.set(uref, dict(_REVOKE_PAYLOAD), merge=True)
+                done.append(doc_id)
+            return done, skipped
+
+        done, skipped = _run_txn(db, _txn)
+        revoked.extend(done)
+        guard_skipped = guard_skipped or skipped
+
+    if email_unresolved:
+        raise RevokeEmailUnresolved(uid)
+    return RevokeResult(revoked, guard_skipped)
+
+
+# ------------------------------------------------------------------------------
+# Lifetime Family Estate, one-time $500 (plan v1.1.1 §5.8, Eric E-1 t2747u)
+# ------------------------------------------------------------------------------
+
+class LifetimeGrantRefused(Exception):
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+# v1.1.1 (BC-2): the only readers of the lifetime flag that payment_routes.py uses
+def lifetime_flag_set(profile) -> bool:
+    """True iff the profile's lifetime flag is True. Pure; used by the status route for the
+    `lifetime_family_estate` response key (§7)."""
+    return (profile or {}).get("is_lifetime_family_estate") is True
+
+
+def has_lifetime_flag(db, uid, email) -> bool:
+    """§8 409 already_lifetime check. Read-only: for key in (uid, email), skipping empty keys and
+    a repeat: True on the first existing doc where lifetime_flag_set. Firestore errors
+    propagate (checkout maps them to today's 502). Writes nothing."""
+    seen = []
+    for key in (uid, email):
+        if not key or key in seen:
+            continue
+        seen.append(key)
+        snap = db.collection("users").document(key).get()
+        if snap.exists and lifetime_flag_set(snap.to_dict() or {}):
+            return True
+    return False
+
+
+def _fresh_email(db, uid) -> Optional[str]:
+    """F3 (§5.5). firebase_auth.get_user(uid).email lower-cased; Auth error RAISES (caller ->
+    retry); no Auth email -> entitlements/{uid}.email. Caller writes entitlements.email and
+    logs email_changed when it differs."""
+    rec = firebase_auth.get_user(uid)
+    e = (rec.email or "").strip().lower() or None
+    if e is None:
+        snap = db.collection("entitlements").document(uid).get()
+        e = (((snap.to_dict() or {}).get("email") if snap.exists else None) or "").strip().lower() or None
+    return e
+
+
+def _iso(now) -> str:
+    return datetime.fromtimestamp(float(now), timezone.utc).isoformat()
+
+
+def grant_lifetime_purchase(db, uid, email, payment_intent, customer_id, tier, now) -> str:
+    """§5.8.1 step 5. The only writer (with revoke_lifetime_purchase) of the lifetime flag
+    and entitlements/{uid}.lifetime. Returns "granted", "duplicate" (a second live lifetime PI)
+    or "already" (this PI was granted before). Raises LifetimeGrantRefused(reason) for
+    revoked_payment / customer_uid_conflict; the handler maps it to failed + review_required."""
+    iso_now = _iso(now)
+    pay_ref = db.collection("stripe_payments").document(payment_intent)
+    ent_ref = db.collection("entitlements").document(uid)
+    user_ids = [uid] + ([email] if email and email != uid else [])
+    user_refs = [(d, db.collection("users").document(d)) for d in user_ids]
+    cust_ref = db.collection("stripe_customers").document(customer_id) if customer_id else None
+
+    def _txn(t):
+        pay = pay_ref.get(transaction=t)                     # all reads first
+        ent = ent_ref.get(transaction=t)
+        users = [(d, ref, ref.get(transaction=t)) for d, ref in user_refs]
+        cust = cust_ref.get(transaction=t) if cust_ref is not None else None
+        pay_d = (pay.to_dict() or {}) if pay.exists else None
+        if pay_d is not None and pay_d.get("revoked"):
+            raise LifetimeGrantRefused("revoked_payment")
+        if pay_d is not None and pay_d.get("granted"):
+            return "already"
+        if cust is not None and cust.exists:
+            owner = (cust.to_dict() or {}).get("uid")
+            if owner and owner != uid:
+                raise LifetimeGrantRefused("customer_uid_conflict")
+        ent_d = (ent.to_dict() or {}) if ent.exists else {}
+        life = ent_d.get("lifetime") or {}
+        ent_patch: Dict[str, Any] = {}
+        if email:
+            ent_patch["email"] = email
+        live_pi = life.get("payment_intent") if not life.get("revoked") else None
+        if live_pi and live_pi != payment_intent:
+            extras = list(life.get("extra_payment_intents") or [])
+            if payment_intent not in extras:
+                extras.append(payment_intent)
+            ent_patch["lifetime"] = {"extra_payment_intents": extras}
+            result = "duplicate"
+        else:
+            preexisting = {d: bool(snap.exists and (snap.to_dict() or {}).get("is_lifetime_family_estate") is True)
+                           for d, _ref, snap in users}
+            ent_patch["lifetime"] = {
+                "tier": "family_estate", "payment_intent": payment_intent, "customer_id": customer_id,
+                "granted_at": now, "amount_total": LIFETIME_PRICE_CENTS[tier], "currency": "usd",
+                "flag_preexisting": preexisting, "extra_payment_intents": [], "revoked": None,
+            }
+            result = "granted"
+        for _d, ref, _snap in users:
+            t.set(ref, {"is_lifetime_family_estate": True, "updated_at": iso_now}, merge=True)
+        t.set(ent_ref, ent_patch, merge=True)
+        if cust_ref is not None:
+            t.set(cust_ref, {"uid": uid}, merge=True)
+        t.set(pay_ref, {"uid": uid, "kind": "lifetime", "tier": tier, "subscription_id": None,
+                        "invoice_id": None, "amount_total": LIFETIME_PRICE_CENTS[tier], "currency": "usd",
+                        "granted": True, "created_at": iso_now}, merge=True)
+        return result
+
+    return _run_txn(db, _txn)
+
+
+def revoke_lifetime_purchase(db, uid, payment_intent, reason, now) -> RevokeResult:
+    """§5.8.2. Clears the lifetime flag only for the PI that bought it, only on docs
+    where flag_preexisting is False, only when no other live lifetime PI remains. Writes the
+    F2 marker entitlements/{uid}.last_revoke.lifetime and stripe_payments/{pi}.revoked.
+    Never writes stripe_tier / subscription_status / beta_tester / tier / power_user.
+    Returns RevokeResult(cleared_doc_ids, False); the webhook then calls _relock_hook."""
+    fresh = _fresh_email(db, uid)                            # F3; Auth error raises -> retry
+    pay_ref = db.collection("stripe_payments").document(payment_intent)
+    ent_ref = db.collection("entitlements").document(uid)
+    ent_pre = ent_ref.get()
+    granted_email = ((ent_pre.to_dict() or {}).get("email") if ent_pre.exists else None) or None
+    doc_ids = []
+    for d in (uid, fresh, granted_email):
+        if d and d not in doc_ids:
+            doc_ids.append(d)
+
+    def _txn(t):
+        ent = ent_ref.get(transaction=t)                     # all reads first
+        pay = pay_ref.get(transaction=t)
+        ent_d = (ent.to_dict() or {}) if ent.exists else {}
+        pay_d = (pay.to_dict() or {}) if pay.exists else {}
+        life = ent_d.get("lifetime") or {}
+        pis = [p for p in [life.get("payment_intent")] + list(life.get("extra_payment_intents") or []) if p]
+        others = {p: db.collection("stripe_payments").document(p).get(transaction=t)
+                  for p in pis if p != payment_intent}
+        users = [(d, db.collection("users").document(d)) for d in doc_ids]
+        users = [(d, ref, ref.get(transaction=t)) for d, ref in users]
+        if pay_d.get("revoked"):
+            return []                                        # idempotent
+        mark = {"at": now, "reason": reason}
+        t.set(pay_ref, {"revoked": mark}, merge=True)
+        t.set(ent_ref, {"last_revoke": {"lifetime": {"subscription_id": None, "payment_intent": payment_intent,
+                                                     "at": now, "reason": reason}}}, merge=True)
+        others_live = [p for p, s in others.items()
+                       if not (s.exists and (s.to_dict() or {}).get("revoked"))]
+        known = payment_intent in pis
+        preexisting = life.get("flag_preexisting") or {}
+        cleared = []
+        for d, ref, snap in users:
+            if not snap.exists:
+                continue                                     # never created
+            if not known:
+                logger.info("lifetime_flag_kept:not_this_pi doc=%s", d)
+                continue
+            if others_live:
+                logger.info("lifetime_flag_kept:other_live_pi doc=%s", d)
+                continue
+            if preexisting.get(d) is not False:
+                logger.info("lifetime_flag_kept:preexisting doc=%s", d)
+                continue
+            t.set(ref, {"is_lifetime_family_estate": False}, merge=True)
+            cleared.append(d)
+        if life and not others_live:
+            t.set(ent_ref, {"lifetime": {"revoked": mark}}, merge=True)
+        return cleared
+
+    cleared = _run_txn(db, _txn)
+    return RevokeResult(cleared, False)

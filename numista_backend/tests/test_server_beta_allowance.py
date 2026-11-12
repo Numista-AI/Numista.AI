@@ -125,7 +125,7 @@ _NET827_PATCH = {
 
 def test_p1_founding_plus_estate_plain():
     p = {**_B, "stripe_tier": "estate"}
-    assert get_user_tier(p) == "founding_beta"
+    assert get_user_tier(p) == "estate"
     assert get_user_allowance(p) == {"coins": None, "deepdive": 1500, "invoice_scan": 750}
 
 
@@ -183,18 +183,18 @@ def test_p8_lifetime_combinations():
     assert get_user_allowance(p1) == {"coins": None, "deepdive": 5000, "invoice_scan": 2500}
 
     p2 = {"is_lifetime_family_estate": True, **_B}
-    assert get_user_tier(p2) == "founding_beta"
+    assert get_user_tier(p2) == "family_estate"
     assert get_user_allowance(p2) == {"coins": None, "deepdive": 1500, "invoice_scan": 750}
 
     p3 = {"is_lifetime_family_estate": True}
     assert get_user_tier(p3) == "family_estate"
-    assert get_user_allowance(p3) == {"coins": 2500, "deepdive": 1500, "invoice_scan": 750}
+    assert get_user_allowance(p3) == {"coins": None, "deepdive": 1500, "invoice_scan": 750}
 
 
 def test_p9_post_cutoff_plus_estate():
     p = {"_auth_created_ms": 1797310800000, "_auth_is_anonymous": False, "stripe_tier": "estate"}
     assert get_user_tier(p) == "estate"
-    assert get_user_allowance(p) == {"coins": 1000, "deepdive": 500, "invoice_scan": 250}
+    assert get_user_allowance(p) == {"coins": None, "deepdive": 500, "invoice_scan": 250}
     with patch.dict(tier_gatekeeper.TIER_COIN_LIMITS, _NET827_PATCH):
         assert get_user_tier(p) == "estate"
         assert get_user_allowance(p) == {"coins": None, "deepdive": 500, "invoice_scan": 250}
@@ -518,7 +518,7 @@ def test_r12_eric_gold_example(fake_db, no_count):
         body = resp.json()
         assert body["coin_limit"] is None
         assert body["daily_ai_allowance"] == {"deepdive": 1500, "invoice_scan": 750}
-        assert body["stripe_tier"] == "founding_beta"
+        assert body["stripe_tier"] == "estate"
 
         with patch.dict(tier_gatekeeper.TIER_COIN_LIMITS, _NET827_PATCH):
             resp2 = client.get("/api/stripe/subscription-status?uid=user_A")
