@@ -232,6 +232,10 @@ def test_P13_empty_profile():
 
 # ── Limits (L) ───────────────────────────────────────────────────────────────
 
+def test_L1_free_is_10():
+    assert TIER_COIN_LIMITS['free'] == 10
+
+
 def test_L2_unlimited_is_none():
     assert TIER_COIN_LIMITS['founding_beta'] is None
     assert TIER_COIN_LIMITS['sovereign'] is None
@@ -245,6 +249,25 @@ def test_L3_daily_tables_and_no_float_inf():
     for row in TIER_DAILY_ALLOWANCES.values():
         values.extend(row.values())
     assert not any(isinstance(v, (int, float)) and math.isinf(v) for v in values)
+
+
+def test_L4_within_limit():
+    assert within_limit('free', 10) is True
+    assert within_limit('free', 11) is False
+    assert within_limit('founding_beta', 10**6) is True
+
+
+def test_L5_enforce_coin_limit():
+    with patch('tier_gatekeeper.get_user_profile', return_value={'beta_tester': True}), \
+         patch('tier_gatekeeper.get_coin_count', return_value=5000):
+        assert check_and_enforce_coin_limit('u1') is True
+    with patch('tier_gatekeeper.get_user_profile', return_value={}), \
+         patch('tier_gatekeeper.get_coin_count', return_value=11), \
+         patch('tier_gatekeeper.create_upgrade_checkout_session', return_value=None):
+        with pytest.raises(HTTPException) as ei:
+            check_and_enforce_coin_limit('u1')
+    assert ei.value.status_code == 403
+    assert ei.value.detail['stats']['limit'] == 10
 
 
 def test_L6_cutoff_constant():
