@@ -132,7 +132,7 @@ def test_U10_lifetime_family_estate():
 
 def test_P1_founding_plus_gold_this_plan():
     p = {**B, 'stripe_tier': 'estate'}
-    assert T(p) == 'founding_beta'
+    assert T(p) == 'estate'
     assert A(p) == FB
 
 
@@ -188,17 +188,17 @@ def test_P8_lifetime_combinations():
     assert T(p) == 'sovereign'
     assert A(p) == {'coins': None, 'deepdive': 5000, 'invoice_scan': 2500}
     p = {'is_lifetime_family_estate': True, **B}
-    assert T(p) == 'founding_beta'
+    assert T(p) == 'family_estate'
     assert A(p) == FB
     p = {'is_lifetime_family_estate': True}
     assert T(p) == 'family_estate'
-    assert A(p) == {'coins': 2500, 'deepdive': 1500, 'invoice_scan': 750}
+    assert A(p) == {'coins': None, 'deepdive': 1500, 'invoice_scan': 750}
 
 
 def test_P9_post_cutoff_gold():
     p = {'_auth_created_ms': 1797310800000, '_auth_is_anonymous': False, 'stripe_tier': 'estate'}
     assert T(p) == 'estate'
-    assert A(p) == {'coins': 1000, 'deepdive': 500, 'invoice_scan': 250}
+    assert A(p) == {'coins': None, 'deepdive': 500, 'invoice_scan': 250}
     with NET827():
         assert T(p) == 'estate'
         assert A(p) == {'coins': None, 'deepdive': 500, 'invoice_scan': 250}
@@ -467,7 +467,7 @@ def test_R12_eric_gold(fake_db, no_count):
     _, snap = fake_db
     snap.exists = True
     snap.to_dict.return_value = {'stripe_tier': 'estate'}
-    for net827, expected_name in ((False, 'founding_beta'), (True, 'estate')):
+    for net827, expected_name in ((False, 'estate'), (True, 'estate')):
         tier_gatekeeper._auth_facts_by_uid.cache_clear()
         with patch(GET_USER, return_value=_rec(1797310799999)):
             if net827:
