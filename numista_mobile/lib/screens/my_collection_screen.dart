@@ -23,7 +23,6 @@ import '../services/coin_image_service.dart';
 import '../services/canonical_mint_asset_service.dart';
 import '../widgets/coin_set_viewer.dart';
 import '../widgets/set_contents_panel.dart';
-import '../widgets/grade_badge_widget.dart';
 import '../widgets/signed_storage_image.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:http/http.dart' as http;
@@ -46,6 +45,9 @@ import '../constants.dart';
 import '../constants/denomination_canon.dart';
 import '../widgets/collection_card_valuation_row.dart';
 import '../widgets/collection_card_image.dart';
+import '../widgets/collection_sticky_toolbar.dart';
+import '../widgets/my_collection_coins_view.dart';
+export '../widgets/collection_sticky_toolbar.dart' show CollectionLimitMode;
 
 // --- Field name constants -----------------------------------------------------
 class _F {
@@ -92,8 +94,6 @@ class _ColDef {
   const _ColDef(this.field, this.header, this.width);
 }
 
-enum CollectionLimitMode { all, last50, last100 }
-
 class MyCollectionScreen extends StatefulWidget {
   final String? initialTab;
   final Function(String)? onNavigate;
@@ -123,6 +123,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
   // layout exceptions. Users can still switch to Table via the toggle.
   bool    _isCardView = true;
 
+  final _coinsViewKey    = GlobalKey<MyCollectionCoinsViewState>();
   final _searchCtrl      = TextEditingController();
   final _searchFocus     = FocusNode();
   Timer? _searchDebounce;
@@ -273,6 +274,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
             final q = params?['query']?.toString() ?? '';
             if (mounted) {
               _searchCtrl.text = q;
+              _coinsViewKey.currentState?.searchController.text = q;
               setState(() => _searchQuery = q.toLowerCase());
               MorganScreenStateRegistry.instance.updateContextData({
                 'activeSearchQuery': q.toLowerCase(),
@@ -441,7 +443,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
     if (gs != null &&
         gs.guide.id == 'guide_collection' &&
         gs.step == 0 &&
-        _searchCtrl.text.isNotEmpty) {
+        (_searchQuery.isNotEmpty || _searchCtrl.text.isNotEmpty)) {
       MorganGuideService.next();
     }
   }
@@ -1140,104 +1142,64 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
   Widget build(BuildContext context) {
     final email = FirebaseAuth.instance.currentUser?.email ?? '';
 
-    return Scaffold(
-      backgroundColor: _bg,
-      body: SingleChildScrollView(
-        padding: EdgeInsets.all(32),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Header & Segmented Tab Picker
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final isWide = constraints.maxWidth > 900;
-                final headerText = Text(
-                  'My Collection',
-                  style: TextStyle(
-                    fontSize: 36,
-                    fontWeight: FontWeight.w900,
-                    color: _text,
-                  ),
-                );
-                final picker = MyCollectionSegmentedControl(
-                  selectedTab: _currentTab,
-                  onTabChanged: _onTabChanged,
-                );
+    final compactHeader = MyCollectionCompactHeader(
+      currentTab: _currentTab,
+      onTabChanged: _onTabChanged,
+      showBetaChip: true,
+      textColor: _text,
+      surfaceColor: _surface,
+      borderColor: _border,
+      accentColor: _accent,
+      totalsWidget: (_currentTab == 'Coins' && _cachedCoinsDocs.isNotEmpty)
+          ? HeaderStatsBar(
+              compact: true,
+              docs: _sorted(_filtered(_cachedCoinsDocs)),
+              totalCoinsCount: expandCollection(
+                _cachedCoinsDocs.map((d) => d.data()).toList(),
+                _cachedCoinsDocs.map((d) => d.id).toList(),
+              ).totalCoins,
+              spotPrices: _spotPrices,
+              valuation: _valuation,
+              onRunValuation: () => BatchValuationService.instance.start(),
+              isFiltered: _searchQuery.isNotEmpty || _coinOriginFilter != 'All',
+            )
+          : null,
+    );
 
-                if (isWide) {
-                  return Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      headerText,
-                      if (_currentTab == 'Coins' && _cachedCoinsDocs.isNotEmpty) ...[
-                        const SizedBox(width: 16),
-                        Expanded(
-                          child: HeaderStatsBar(
-                            docs: _sorted(_filtered(_cachedCoinsDocs)),
-                            totalCoinsCount: expandCollection(
-                              _cachedCoinsDocs.map((d) => d.data()).toList(),
-                              _cachedCoinsDocs.map((d) => d.id).toList(),
-                            ).totalCoins,
-                            spotPrices: _spotPrices,
-                            valuation: _valuation,
-                            onRunValuation: () => BatchValuationService.instance.start(),
-                            isFiltered: _searchQuery.isNotEmpty || _coinOriginFilter != 'All',
-                          ),
-                        ),
-                        const SizedBox(width: 16),
-                      ],
-                      picker,
-                    ],
-                  );
-                } else {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          headerText,
-                          picker,
-                        ],
-                      ),
-                      if (_currentTab == 'Coins' && _cachedCoinsDocs.isNotEmpty) ...[
-                        const SizedBox(height: 12),
-                        HeaderStatsBar(
-                          docs: _sorted(_filtered(_cachedCoinsDocs)),
-                          totalCoinsCount: expandCollection(
-                            _cachedCoinsDocs.map((d) => d.data()).toList(),
-                            _cachedCoinsDocs.map((d) => d.id).toList(),
-                          ).totalCoins,
-                          spotPrices: _spotPrices,
-                          valuation: _valuation,
-                          onRunValuation: () => BatchValuationService.instance.start(),
-                          isFiltered: _searchQuery.isNotEmpty || _coinOriginFilter != 'All',
-                        ),
-                      ],
-                    ],
-                  );
-                }
-              },
-            ),
-            const SizedBox(height: 8),
-
-            // Beta banner (slimmed to 20px)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 12),
-              decoration: BoxDecoration(
-                  color: _accent, borderRadius: BorderRadius.circular(4)),
-              child: const Text('BETA TESTING', style: TextStyle(
-                  fontWeight: FontWeight.bold, fontSize: 9,
-                  color: Colors.white, letterSpacing: 1.0)),
-            ),
-            const SizedBox(height: 12),
-
-            // Tab View Dispatcher
-            _buildTabContent(email),
-            SizedBox(height: 32),
-          ],
+    return TooltipTheme(
+      data: const TooltipThemeData(
+        textStyle: TextStyle(
+          fontSize: 18,
+          color: Colors.white,
+          height: 1.3,
         ),
+      ),
+      child: Scaffold(
+        backgroundColor: _bg,
+        body: _currentTab == 'Coins'
+            ? Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    compactHeader,
+                    const SizedBox(height: 8),
+                    Expanded(child: _buildTabContent(email)),
+                  ],
+                ),
+              )
+            : SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    compactHeader,
+                    const SizedBox(height: 12),
+                    _buildTabContent(email),
+                    const SizedBox(height: 32),
+                  ],
+                ),
+              ),
       ),
     );
   }
@@ -1287,130 +1249,47 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
   }
 
   Widget _buildCoinsTab(List<CollectionRow> rows, List<CollectionRow> allRows, {bool advanced = false}) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildFiltersRow(_cachedCoinsDocs),
-        const SizedBox(height: 12),
-
-        // Toolbar: origin sub-filter + view toggle + column visibility toggle + AI Report button
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            // Origin Sub-Filter Chips (All | U.S. | World)
-            Container(
-              decoration: BoxDecoration(
-                border: Border.all(color: _border),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _toggleSegment(
-                    label: 'All Coins',
-                    icon: Icons.public,
-                    active: _coinOriginFilter == 'All',
-                    onTap: () => setState(() => _coinOriginFilter = 'All'),
-                    isLeft: true,
-                  ),
-                  _toggleSegment(
-                    label: 'U.S.',
-                    icon: Icons.flag_outlined,
-                    active: _coinOriginFilter == 'U.S.',
-                    onTap: () => setState(() => _coinOriginFilter = 'U.S.'),
-                    isLeft: false,
-                  ),
-                  _toggleSegment(
-                    label: 'World',
-                    icon: Icons.language,
-                    active: _coinOriginFilter == 'World',
-                    onTap: () => setState(() => _coinOriginFilter = 'World'),
-                    isLeft: false,
-                  ),
-                ],
-              ),
-            ),
-
-            Row(
-              children: [
-                // Card / Table View Toggle
-                Container(
-                  decoration: BoxDecoration(
-                    border: Border.all(color: _border),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _toggleSegment(
-                        label: 'Table',
-                        icon: Icons.table_chart_outlined,
-                        active: !_isCardView,
-                        onTap: () => setState(() => _isCardView = false),
-                        isLeft: true,
-                      ),
-                      _toggleSegment(
-                        label: 'Cards',
-                        icon: Icons.grid_view_outlined,
-                        active: _isCardView,
-                        onTap: () => setState(() => _isCardView = true),
-                        isLeft: false,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 12),
-                // Column visibility toggle (only relevant when table is visible)
-                if (!_isCardView) ...[
-                  _columnToggleButton(),
-                  const SizedBox(width: 12),
-                  _buildPanButtonsToolbar(),
-                  const SizedBox(width: 12),
-                ],
-                ElevatedButton.icon(
-                  onPressed: () => _showGenerateReportModal(),
-                  icon: const Icon(Icons.auto_awesome, size: 16),
-                  label: const Text('Generate AI Report Now'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFF63366),
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(4)),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 12),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-
-        // Data view -- three distinct states
-        if (_cachedCoinsDocs.isEmpty)
-          _buildCollectionEmptyState()
-        else if (rows.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 40),
-            child: Center(child: Text('No coins match your filter.',
-                style: TextStyle(color: _subtext))))
-        else
-          SizedBox(
-            height: 520,
-            child: _isCardView
-                ? _buildCardGrid(rows, advanced: advanced)
-                : Builder(
-                    builder: (context) {
-                      try {
-                        return _buildDataTable(rows, advanced: advanced);
-                      } catch (e, stack) {
-                        debugPrint('Collection table build error: $e\n$stack');
-                        return _buildCardGrid(rows, advanced: advanced);
-                      }
-                    },
-                  ),
-          ),
-      ],
+    return MyCollectionCoinsView(
+      key: _coinsViewKey,
+      rows: rows,
+      isCollectionEmpty: _cachedCoinsDocs.isEmpty,
+      initialSearchQuery: _searchQuery,
+      onSearchChanged: (q) {
+        _searchDebounce?.cancel();
+        _searchDebounce = Timer(const Duration(milliseconds: 150), () {
+          if (mounted) {
+            setState(() => _searchQuery = q.toLowerCase());
+            _tryAdvanceMorganSearchStep();
+          }
+        });
+      },
+      originFilter: _coinOriginFilter,
+      onOriginFilterChanged: (val) => setState(() => _coinOriginFilter = val),
+      isCardView: _isCardView,
+      onViewModeChanged: (cardView) => setState(() => _isCardView = cardView),
+      limitMode: _limitMode,
+      onLimitModeChanged: (mode) => setState(() {
+        _limitMode = mode;
+        _subscribeCoinsStream();
+      }),
+      showOnlyPopulated: _showOnlyPopulated,
+      onShowOnlyPopulatedChanged: (val) =>
+          setState(() => _showOnlyPopulated = val),
+      onAiReferenceSearch: widget.onNavigate != null
+          ? () => widget.onNavigate!('Coin Search')
+          : null,
+      onGenerateReport: _showGenerateReportModal,
+      emptyStateBuilder: (_) => _buildCollectionEmptyState(),
+      cardBuilder: (context, row, index) =>
+          _buildCoinCardItem(context, row, advanced: advanced),
+      tableBuilder: (context, tableRows, horizCtrl) =>
+          _buildDataTable(tableRows, advanced: advanced, horizCtrl: horizCtrl),
+      bgColor: _bg,
+      surfaceColor: _surface,
+      borderColor: _border,
+      textColor: _text,
+      subtextColor: _subtext,
+      accentColor: _accent,
     );
   }
 
@@ -2335,245 +2214,6 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
     return v > 100000 ? 0.0 : v;
   }
 
-  // --- Filters row --------------------------------------------------------
-  Widget _buildFiltersRow(List<QueryDocumentSnapshot> allDocs) {
-    return Row(children: [
-      SizedBox(
-        width: 140,
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Show:', style: TextStyle(color: _text, fontSize: 14)),
-          SizedBox(height: 8),
-          _styledDropdown<CollectionLimitMode>(
-            value: _limitMode,
-            items: const [CollectionLimitMode.all, CollectionLimitMode.last100, CollectionLimitMode.last50],
-            label: (v) => v == CollectionLimitMode.all
-                ? 'All'
-                : (v == CollectionLimitMode.last100 ? 'Last 100' : 'Last 50'),
-            onChanged: (v) => setState(() {
-              _limitMode = v ?? CollectionLimitMode.all;
-              _subscribeCoinsStream();
-            }),
-          ),
-        ]),
-      ),
-      SizedBox(width: 24),
-      Expanded(
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Icon(Icons.search, size: 16, color: _text),
-            SizedBox(width: 4),
-            Text('Search', style: TextStyle(color: _text, fontSize: 14)),
-          ]),
-          SizedBox(height: 8),
-          SizedBox(
-            height: 44,
-            child: TextField(
-              controller: _searchCtrl,
-              focusNode: _searchFocus,
-              style: TextStyle(color: _text, fontSize: 14),
-              decoration: InputDecoration(
-                filled: true,
-                fillColor: _surface,
-                focusColor: _surface,
-                hoverColor: _surface,
-                border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
-                    borderSide: BorderSide(color: _border, width: 1.5)),
-                enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
-                    borderSide: BorderSide(color: _border, width: 1.5)),
-                focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
-                    borderSide: BorderSide(color: _accent, width: 2.0)),
-                hintText: 'Search by year, series, grade...',
-                hintStyle: TextStyle(color: _subtext, fontSize: 14),
-                contentPadding: EdgeInsets.symmetric(horizontal: 12),
-                prefixIcon: Icon(Icons.search, size: 18, color: _subtext),
-                suffixIcon: _searchQuery.isNotEmpty
-                    ? IconButton(
-                        icon: Icon(Icons.clear, size: 16, color: _subtext),
-                        onPressed: () {
-                          _searchCtrl.clear();
-                          setState(() => _searchQuery = '');
-                        })
-                    : null,
-              ),
-            ),
-          ),
-        ]),
-      ),
-      SizedBox(width: 12),
-      // ── Vertex AI Reference Search button ─────────────────────────────
-      if (widget.onNavigate != null)
-        Container(
-          margin: EdgeInsets.only(top: 22),
-          child: Tooltip(
-            message: 'Search 11,900+ coin reference entries with Vertex AI',
-            child: ElevatedButton.icon(
-              onPressed: () => widget.onNavigate!('Coin Search'),
-              icon: Icon(Icons.manage_search, size: 16),
-              label: Text('AI Reference Search'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Color(0xFF0D9488),
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(6)),
-                padding: EdgeInsets.symmetric(
-                    horizontal: 14, vertical: 12),
-                textStyle: TextStyle(
-                    fontSize: 12, fontWeight: FontWeight.w600),
-              ),
-            ),
-          ),
-        ),
-    ]);
-  }
-
-  void _toggleColumnVisibility(bool showOnlyPopulated) {
-    setState(() {
-      _showOnlyPopulated = showOnlyPopulated;
-    });
-    // Event-driven post-frame offset correction when maxScrollExtent shrinks
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_tvHorizCtrl.hasClients &&
-          _tvHorizCtrl.position.hasContentDimensions &&
-          _tvHorizCtrl.offset > _tvHorizCtrl.position.maxScrollExtent) {
-        _tvHorizCtrl.jumpTo(_tvHorizCtrl.position.maxScrollExtent);
-      }
-    });
-  }
-
-  void _panTable(bool scrollRight) {
-    if (!_tvHorizCtrl.hasClients || !_tvHorizCtrl.position.hasContentDimensions) return;
-    final double viewport = _tvHorizCtrl.position.viewportDimension;
-    final double panDelta = viewport * 0.6; // Viewport-relative step size
-    final double maxExtent = _tvHorizCtrl.position.maxScrollExtent;
-    final double currentOffset = _tvHorizCtrl.offset;
-    final double targetOffset = scrollRight
-        ? (currentOffset + panDelta).clamp(0.0, maxExtent)
-        : (currentOffset - panDelta).clamp(0.0, maxExtent);
-
-    _tvHorizCtrl.animateTo(
-      targetOffset,
-      duration: const Duration(milliseconds: 200),
-      curve: Curves.easeOut,
-    );
-  }
-
-  Widget _buildPanButtonsToolbar() {
-    return ListenableBuilder(
-      listenable: _tvHorizCtrl,
-      builder: (context, _) {
-        final bool canScroll = _tvHorizCtrl.hasClients &&
-            _tvHorizCtrl.position.hasContentDimensions &&
-            _tvHorizCtrl.position.maxScrollExtent > 0;
-        final bool canScrollLeft = canScroll && _tvHorizCtrl.offset > 0;
-        final bool canScrollRight = canScroll && _tvHorizCtrl.offset < _tvHorizCtrl.position.maxScrollExtent;
-
-        return Focus(
-          autofocus: false,
-          onKeyEvent: (node, event) {
-            if (!canScroll) return KeyEventResult.ignored;
-            if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-              _panTable(false);
-              return KeyEventResult.handled;
-            } else if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-              _panTable(true);
-              return KeyEventResult.handled;
-            }
-            return KeyEventResult.ignored;
-          },
-          child: Container(
-            decoration: BoxDecoration(
-              border: Border.all(color: _border),
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  icon: const Icon(Icons.chevron_left_rounded, size: 18),
-                  tooltip: 'Pan Left (←)',
-                  onPressed: canScrollLeft ? () => _panTable(false) : null,
-                  visualDensity: VisualDensity.compact,
-                ),
-                Container(width: 1, height: 20, color: _border),
-                IconButton(
-                  icon: const Icon(Icons.chevron_right_rounded, size: 18),
-                  tooltip: 'Pan Right (→)',
-                  onPressed: canScrollRight ? () => _panTable(true) : null,
-                  visualDensity: VisualDensity.compact,
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  // --- Column visibility toggle button -------------------------------------
-  Widget _columnToggleButton() {
-    return Container(
-      decoration: BoxDecoration(
-        border: Border.all(color: _border),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
-        _toggleSegment(
-          label: 'Only with data',
-          icon: Icons.filter_alt_outlined,
-          active: _showOnlyPopulated,
-          onTap: () => _toggleColumnVisibility(true),
-          isLeft: true,
-        ),
-        Container(width: 1, height: 36, color: _border),
-        _toggleSegment(
-          label: 'All columns',
-          icon: Icons.view_column_outlined,
-          active: !_showOnlyPopulated,
-          onTap: () => _toggleColumnVisibility(false),
-          isLeft: false,
-        ),
-      ]),
-    );
-  }
-
-  Widget _toggleSegment({
-    required String label,
-    required IconData icon,
-    required bool active,
-    required VoidCallback onTap,
-    required bool isLeft,
-  }) {
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: Duration(milliseconds: 150),
-        padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: active ? _accent : Colors.white,
-          borderRadius: BorderRadius.only(
-            topLeft:     isLeft  ? Radius.circular(5) : Radius.zero,
-            bottomLeft:  isLeft  ? Radius.circular(5) : Radius.zero,
-            topRight:    !isLeft ? Radius.circular(5) : Radius.zero,
-            bottomRight: !isLeft ? Radius.circular(5) : Radius.zero,
-          ),
-        ),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(icon, size: 14, color: active ? Colors.white : _subtext),
-          SizedBox(width: 6),
-          Text(label,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: active ? Colors.white : _subtext,
-              )),
-        ]),
-      ),
-    );
-  }
-
   // --- Data Table (TableView -- external header + pinned Actions col) --------
   //
   // Option A: Header is a normal Row OUTSIDE the TableView. It scrolls
@@ -2582,13 +2222,14 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
   // This eliminates the scroll-offset hit-test mismatch that caused header
   // clicks to open Coin Inspector after horizontal panning on Flutter web
   // (two_dimensional_scrollables 0.4.2, pinnedRowCount: 1).
-  Widget _buildDataTable(List<CollectionRow> docs, {bool advanced = false}) {
+  Widget _buildDataTable(List<CollectionRow> docs, {bool advanced = false, ScrollController? horizCtrl}) {
+    final activeHorizCtrl = horizCtrl ?? _tvHorizCtrl;
     final visCols   = _visibleColumns(_cachedCoinsDocs);
     final totalCols = 1 + visCols.length; // col 0 = Actions (pinned)
 
     const double actionsW   = 96.0;
-    const double headerH    = 44.0;
-    const double dataH      = 44.0;
+    const double headerH    = 48.0;
+    const double dataH      = 48.0;
     const double colPadding = 8.0;
 
     // Total scrollable content width for header (must match TableView extents)
@@ -2599,7 +2240,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _TopScrollbarTrackWidget(
-          controller: _tvHorizCtrl,
+          controller: activeHorizCtrl,
           accentColor: _accent,
           trackColor: _border.withAlpha(80),
         ),
@@ -2642,7 +2283,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                         'Actions',
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 18,
                             fontWeight: FontWeight.bold,
                             color: _text),
                       ),
@@ -2650,15 +2291,14 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                   ),
                 ),
               ),
-              // Scrollable header cells — slaved to _tvHorizCtrl via Transform
+              // Scrollable header cells — slaved to activeHorizCtrl via Transform
               Expanded(
                 child: ClipRect(
                   child: ListenableBuilder(
-                    listenable: _tvHorizCtrl,
+                    listenable: activeHorizCtrl,
                     builder: (context, _) {
-                      final double offset = _tvHorizCtrl.hasClients
-                          ? _tvHorizCtrl.offset
-                          : 0.0;
+                      final metrics = safeHorizontalMetrics(activeHorizCtrl);
+                      final double offset = metrics?.offset ?? 0.0;
                       return Transform.translate(
                         offset: Offset(-offset, 0),
                         child: SizedBox(
@@ -2703,7 +2343,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
               ),
               child: TableView.builder(
             horizontalDetails: ScrollableDetails.horizontal(
-                controller: _tvHorizCtrl),
+                controller: activeHorizCtrl),
             verticalDetails: ScrollableDetails.vertical(
                 controller: _tvVertCtrl),
           // -- Pinning: NO header row; freeze column 0 only ----------------
@@ -2909,7 +2549,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                               value,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 12,
+                                fontSize: 18,
                                 color: hasUrl ? _accent : _text,
                                 decoration: hasUrl
                                     ? TextDecoration.underline
@@ -2919,7 +2559,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                           ),
                           if (hasUrl) ...[
                             const SizedBox(width: 4),
-                            Icon(Icons.open_in_new_rounded, size: 12, color: _accent),
+                            Icon(Icons.open_in_new_rounded, size: 16, color: _accent),
                           ],
                         ],
                       ),
@@ -2933,8 +2573,14 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
               return TableViewCell(
                 child: Align(
                   alignment: Alignment.centerLeft,
-                  child: GradeBadgeWidget(
-                    gradeCode: value,
+                  child: Text(
+                    value,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                      color: sel ? _accent : _text,
+                    ),
                   ),
                 ),
               );
@@ -2952,7 +2598,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                       (crw.isVirtualChild && col == 1) ? '↳ $value' : value,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 18,
                           color: sel ? _accent : (crw.isVirtualChild ? _subtext : _text)),
                     ),
                   ),
@@ -2963,7 +2609,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
               return TableViewCell(
                 child: Align(
                   alignment: Alignment.centerLeft,
-                  child: Text('—', style: TextStyle(fontSize: 12, color: _subtext)),
+                  child: Text('—', style: TextStyle(fontSize: 18, color: _subtext)),
                 ),
               );
             }
@@ -2972,7 +2618,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
             return TableViewCell(
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: Text('—', style: TextStyle(fontSize: 12, color: _subtext)),
+                child: Text('—', style: TextStyle(fontSize: 18, color: _subtext)),
               ),
             );
           }
@@ -2987,17 +2633,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
 
 
 
-  Widget _buildCardGrid(List<CollectionRow> docs, {bool advanced = false}) {
-    return GridView.builder(
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 220,
-        mainAxisSpacing: 16,
-        crossAxisSpacing: 16,
-        childAspectRatio: 0.75,
-      ),
-      itemCount: docs.length,
-      itemBuilder: (context, index) {
-        final crw = docs[index];
+  Widget _buildCoinCardItem(BuildContext context, CollectionRow crw, {bool advanced = false}) {
         final m = crw.data;
         final canMutate = crw.snapshot != null;
         
@@ -3203,8 +2839,6 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
             ),
           ),
         );
-      },
-    );
   }
 
   /// External header cell for the sort header Row (Option A).
@@ -3244,7 +2878,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                       colDef.header,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 18,
                           fontWeight: FontWeight.bold,
                           color: _text),
                     ),
@@ -4037,34 +3671,6 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
   );
 
   // _metric removed — replaced by _metricCard (the used variant with accent+icon)
-
-  // --- Dropdown helper -----------------------------------------------------
-  Widget _styledDropdown<T>({
-    required T value,
-    required List<T> items,
-    required String Function(T) label,
-    required ValueChanged<T?> onChanged,
-  }) =>
-      Container(
-        height: 44,
-        padding: EdgeInsets.symmetric(horizontal: 12),
-        decoration: BoxDecoration(
-            color: _bg, borderRadius: BorderRadius.circular(4)),
-        child: DropdownButtonHideUnderline(
-          child: DropdownButton<T>(
-            value: value,
-            isExpanded: true,
-            icon: Icon(Icons.keyboard_arrow_down, color: _text),
-            items: items
-                .map((v) => DropdownMenuItem<T>(
-                    value: v,
-                    child: Text(label(v),
-                        style: TextStyle(color: _text, fontSize: 14))))
-                .toList(),
-            onChanged: onChanged,
-          ),
-        ),
-      );
 
   // --- Actions -------------------------------------------------------------
 

@@ -17,6 +17,7 @@ class HeaderStatsBar extends StatefulWidget {
   final BatchValuationProgress valuation;
   final VoidCallback onRunValuation;
   final bool isFiltered;
+  final bool compact;
 
   const HeaderStatsBar({
     super.key,
@@ -26,6 +27,7 @@ class HeaderStatsBar extends StatefulWidget {
     required this.valuation,
     required this.onRunValuation,
     required this.isFiltered,
+    this.compact = false,
   });
 
   @override
@@ -36,6 +38,7 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
   static const _kGold = Color(0xFFC9A227);
   static const _kTeal = Color(0xFF0D9488);
   static const _kSubtext = Color(0xFF8B92B4);
+  final MenuController _totalsMenuCtrl = MenuController();
 
   bool _computeIsForeign(Map<String, dynamic> m) {
     if (m['is_foreign'] == false) return false;
@@ -129,23 +132,48 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
       meltTotal += liveMelt;
     }
 
+    final isOffline = widget.spotPrices.isEmpty;
+    final filteredCount = expandCollection(
+      widget.docs.map((d) => (d.data() as Map<String, dynamic>?) ?? {}).toList(),
+      widget.docs.map((d) => d.id).toList(),
+    ).totalCoins;
+
+    final countLabel = widget.isFiltered ? 'FILTERED COINS' : 'TOTAL COINS';
+    final countValue = widget.isFiltered
+        ? '$filteredCount of ${widget.totalCoinsCount}'
+        : '${widget.totalCoinsCount} coins';
+    final faceValue = '\$${usdFaceSum.toStringAsFixed(2)}';
+    final meltValue = isOffline
+        ? '⚠️ \$${meltTotal.toStringAsFixed(2)} (offline)'
+        : '🥈 \$${meltTotal.toStringAsFixed(2)}';
+
+    if (widget.compact) {
+      return _buildCompactTotalsChip(
+        cardBg: cardBg,
+        borderCol: borderCol,
+        textCol: textCol,
+        countLabel: countLabel,
+        countValue: countValue,
+        faceValue: faceValue,
+        worldTenderCount: worldTenderCount,
+        meltValue: meltValue,
+        retailSum: retailGuideSum,
+        retailCount: retailGuideCount,
+        estimatedCount: estimatedCount,
+        pendingCount: pendingCount,
+        totalDocs: widget.docs.length,
+      );
+    }
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final isWide = constraints.maxWidth > 1400;
         final isMedium = constraints.maxWidth > 1000 && !isWide;
-        final isOffline = widget.spotPrices.isEmpty;
-
-        final filteredCount = expandCollection(
-          widget.docs.map((d) => (d.data() as Map<String, dynamic>?) ?? {}).toList(),
-          widget.docs.map((d) => d.id).toList(),
-        ).totalCoins;
 
         // Fact 1: Count Chip
         final countChip = _buildStatChip(
-          label: widget.isFiltered ? 'FILTERED COINS' : 'TOTAL COINS',
-          value: widget.isFiltered
-              ? '$filteredCount of ${widget.totalCoinsCount}'
-              : '${widget.totalCoinsCount} coins',
+          label: countLabel,
+          value: countValue,
           subtext: widget.isFiltered ? 'for current filter settings' : null,
           cardBg: cardBg,
           borderCol: borderCol,
@@ -155,7 +183,7 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
         // Fact 2: USD Face Value Chip
         final faceChip = _buildStatChip(
           label: 'USD FACE VALUE',
-          value: '\$${usdFaceSum.toStringAsFixed(2)}',
+          value: faceValue,
           badge: worldTenderCount > 0 ? '+$worldTenderCount World' : null,
           badgeTooltip: worldTenderCount > 0 ? '$worldTenderCount foreign coin(s) excluded from USD Face' : null,
           cardBg: cardBg,
@@ -166,9 +194,7 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
         // Fact 3: Melt Value Chip
         final meltChip = _buildStatChip(
           label: 'MELT VALUE',
-          value: isOffline
-              ? '⚠️ \$${meltTotal.toStringAsFixed(2)} (offline)'
-              : '🥈 \$${meltTotal.toStringAsFixed(2)}',
+          value: meltValue,
           cardBg: cardBg,
           borderCol: borderCol,
           textCol: _kGold,
@@ -206,6 +232,218 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
           ),
         );
       },
+    );
+  }
+
+  Widget _buildCompactTotalsChip({
+    required Color cardBg,
+    required Color borderCol,
+    required Color textCol,
+    required String countLabel,
+    required String countValue,
+    required String faceValue,
+    required int worldTenderCount,
+    required String meltValue,
+    required double retailSum,
+    required int retailCount,
+    required int estimatedCount,
+    required int pendingCount,
+    required int totalDocs,
+  }) {
+    const disclaimer =
+        'Numismatic estimates powered by CPG® Retail Price Guide. '
+        'Bullion values calculated using live spot market feeds. '
+        'CDN does not endorse this collection. For asset reference only; not a certified USPAP appraisal.';
+    const labelStyle = TextStyle(
+      fontSize: 18,
+      fontWeight: FontWeight.w600,
+      height: 1.3,
+      color: _kSubtext,
+    );
+    const valBaseStyle = TextStyle(
+      fontSize: 18,
+      fontWeight: FontWeight.w700,
+      height: 1.3,
+    );
+    final v = widget.valuation;
+
+    return MenuAnchor(
+      controller: _totalsMenuCtrl,
+      style: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(cardBg),
+        side: WidgetStatePropertyAll(BorderSide(color: borderCol)),
+        padding: const WidgetStatePropertyAll(EdgeInsets.all(16)),
+      ),
+      menuChildren: [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _compactPopoverRow(
+                label: countLabel,
+                value: countValue,
+                labelStyle: labelStyle,
+                valueStyle: valBaseStyle.copyWith(color: textCol),
+              ),
+              const SizedBox(height: 8),
+              _compactPopoverRow(
+                label: 'USD FACE VALUE',
+                value: worldTenderCount > 0
+                    ? '$faceValue (+$worldTenderCount World)'
+                    : faceValue,
+                labelStyle: labelStyle,
+                valueStyle: valBaseStyle.copyWith(color: _kGold),
+              ),
+              const SizedBox(height: 8),
+              _compactPopoverRow(
+                label: 'MELT VALUE',
+                value: meltValue,
+                labelStyle: labelStyle,
+                valueStyle: valBaseStyle.copyWith(color: _kGold),
+              ),
+              const SizedBox(height: 8),
+              _compactPopoverRow(
+                label: 'Retail (CPG)',
+                value: '\$${retailSum.toStringAsFixed(2)} ($retailCount/$totalDocs)',
+                labelStyle: labelStyle,
+                valueStyle: valBaseStyle.copyWith(color: const Color(0xFF60A5FA)),
+              ),
+              const SizedBox(height: 8),
+              _compactPopoverRow(
+                label: 'ESTIMATED',
+                value: pendingCount > 0
+                    ? '$estimatedCount/$totalDocs ($pendingCount pending)'
+                    : '$estimatedCount/$totalDocs',
+                labelStyle: labelStyle,
+                valueStyle: valBaseStyle.copyWith(color: _kTeal),
+              ),
+              const SizedBox(height: 8),
+              _compactPopoverRow(
+                label: 'CPG RETAIL',
+                value: '$retailCount/$totalDocs (\$${retailSum.toStringAsFixed(2)})',
+                labelStyle: labelStyle,
+                valueStyle: valBaseStyle.copyWith(color: const Color(0xFF60A5FA)),
+              ),
+              const Divider(height: 20),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Tooltip(
+                    message: disclaimer,
+                    child: Padding(
+                      padding: EdgeInsets.all(8),
+                      child: Icon(Icons.info_outline, size: 22, color: _kSubtext),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (v.isRunning)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: _kTeal),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${v.completed}/${v.total}',
+                          style: const TextStyle(
+                            fontSize: 18,
+                            color: _kTeal,
+                            fontWeight: FontWeight.bold,
+                            height: 1.3,
+                          ),
+                        ),
+                      ],
+                    )
+                  else
+                    ElevatedButton(
+                      onPressed: () {
+                        _totalsMenuCtrl.close();
+                        widget.onRunValuation();
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: _kTeal,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                        minimumSize: const Size(48, 48),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                      ),
+                      child: const Text(
+                        'Est.',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          height: 1.3,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+      builder: (context, controller, child) {
+        return Semantics(
+          button: true,
+          label: 'Totals',
+          child: SizedBox(
+            height: 48,
+            child: OutlinedButton(
+              onPressed: () {
+                if (controller.isOpen) {
+                  controller.close();
+                } else {
+                  controller.open();
+                }
+              },
+              style: OutlinedButton.styleFrom(
+                backgroundColor: cardBg,
+                foregroundColor: textCol,
+                side: BorderSide(color: borderCol),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                minimumSize: const Size(48, 48),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Totals · ${widget.totalCoinsCount}',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                      height: 1.3,
+                      color: textCol,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(Icons.arrow_drop_down, size: 22, color: textCol),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _compactPopoverRow({
+    required String label,
+    required String value,
+    required TextStyle labelStyle,
+    required TextStyle valueStyle,
+  }) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('$label: ', style: labelStyle),
+        Text(value, style: valueStyle),
+      ],
     );
   }
 
