@@ -407,6 +407,11 @@ class _PricingView extends StatelessWidget {
                 'Numista.AI is currently in open public beta. During this phase, collection tracking, AI photo identification, and market value estimates are completely free for registered participants.',
                 style: TextStyle(color: Color(0xFF0F172A), fontSize: 15, height: 1.6),
               ),
+              const SizedBox(height: 12),
+              const Text(
+                'Free accounts hold up to 10 coins.',
+                style: TextStyle(color: Color(0xFF0F172A), fontSize: 15, height: 1.6),
+              ),
               const SizedBox(height: 16),
               const Text(
                 'Long-term pricing and plans will be announced prior to general release. Existing beta accounts will be grandfathered—you will not be asked to pay for your active beta access.',

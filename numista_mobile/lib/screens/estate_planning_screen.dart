@@ -117,6 +117,37 @@ class _StateInfo {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // EstatePlanningScreen — main entry point
+const Set<String> kEstateStaffAllowlist = {
+  'eric@numista.ai',
+  'grokbot@numista.ai',
+};
+
+const Set<String> kEstateStaffUidAllowlist = {};
+
+bool isEstateStaff({String? email, String? uid}) {
+  final normalized = (email ?? '').trim().toLowerCase();
+  if (normalized.isNotEmpty && kEstateStaffAllowlist.contains(normalized)) {
+    return true;
+  }
+  final normalizedUid = (uid ?? '').trim();
+  return normalizedUid.isNotEmpty &&
+      kEstateStaffUidAllowlist.contains(normalizedUid);
+}
+
+bool hasEstateAccess({
+  required String subscriptionTier,
+  required bool isLifetime,
+  String? email,
+  String? uid,
+}) {
+  return subscriptionTier == 'family_estate' ||
+      isLifetime ||
+      isEstateStaff(email: email, uid: uid);
+}
+
+@visibleForTesting
+bool estateListenOnErrorFailsClosed() => false;
+
 // ─────────────────────────────────────────────────────────────────────────────
 class EstatePlanningScreen extends StatefulWidget {
   const EstatePlanningScreen({super.key});
@@ -134,19 +165,15 @@ class _EstatePlanningScreenState extends State<EstatePlanningScreen>
   // ── Subscription tier & Flag-driven entitlements ─────────────────────────────
   String _subscriptionTier = '';
   bool   _isLifetime       = false;
-  bool   _isAiQc           = false;
-  bool   _isBetaTester     = false;
   bool   _tierLoaded       = false;
   StreamSubscription<DocumentSnapshot>? _tierSub;
 
-  bool get _hasEstateAccess =>
-      _subscriptionTier == 'family_estate' ||
-      _subscriptionTier == 'estate'        ||
-      _subscriptionTier == 'pro'           ||
-      _isLifetime                           ||
-      _isAiQc                               ||
-      _isBetaTester                         ||
-      _uid.endsWith('@numista.ai');
+  bool get _hasEstateAccess => hasEstateAccess(
+        subscriptionTier: _subscriptionTier,
+        isLifetime: _isLifetime,
+        email: _uid,
+        uid: FirebaseAuth.instance.currentUser?.uid,
+      );
 
   @override
   void initState() {
@@ -169,18 +196,20 @@ class _EstatePlanningScreenState extends State<EstatePlanningScreen>
       final data = snap.data() ?? {};
       final stripeTier = (data['stripe_tier'] as String?) ?? (data['tier'] as String?) ?? 'free';
       final isLife     = data['is_lifetime_family_estate'] == true;
-      final isQc       = data['is_ai_qc_account'] == true;
-      final isBeta     = data['beta_tester'] == true;
 
       setState(() {
         _subscriptionTier = stripeTier;
         _isLifetime       = isLife;
-        _isAiQc           = isQc;
-        _isBetaTester     = isBeta;
         _tierLoaded       = true;
       });
     }, onError: (_) {
-      if (mounted) setState(() { _subscriptionTier = 'family_estate'; _tierLoaded = true; });
+      if (mounted) {
+        setState(() {
+          _subscriptionTier = 'free';
+          _isLifetime = false;
+          _tierLoaded = true;
+        });
+      }
     });
   }
 

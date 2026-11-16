@@ -8,11 +8,12 @@ import 'http_auth_client.dart';
 class StripeService {
   static const String _baseUrl = kApiBaseUrl;
 
-  /// Launches Stripe Checkout for Pro ($4.99/mo) or Estate ($29/yr) subscription tiers.
+  /// Launches Stripe Checkout for Copper, Silver, Platinum, Gold (monthly or yearly) or Lifetime Family Estate ($500 one-time).
   /// Sends the Firebase Bearer token — the server reads user identity from the token.
   static Future<bool> launchCheckoutSession({
-    required String userEmail,
+    String? userEmail,
     required String tier,
+    String interval = 'month',
     http.Client? client,
   }) async {
     try {
@@ -21,8 +22,7 @@ class StripeService {
         client: client,
         body: jsonEncode({
           'tier': tier,
-          // user_email kept for backwards compat — server should prefer token
-          'user_email': userEmail,
+          'interval': interval,
         }),
       );
 
