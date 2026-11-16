@@ -4,7 +4,6 @@ Stripe Billing, Checkout Sessions, Customer Portal, and Webhook Routes
 
 import os
 import json
-import uuid
 import time
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any
@@ -21,7 +20,6 @@ from tier_gatekeeper import (
     get_user_tier,
     get_user_allowance,
     get_coin_count,
-    TIER_COIN_LIMITS,
     AuthFactsUnavailable,
     PURCHASABLE_TIERS,
     PURCHASE_MODE,
@@ -639,9 +637,9 @@ def _handle_payment_failed(db, obj, now):
         return _failed("renewal_uid_unknown")
     email, old = _post_grant_email(db, uid)
     out = _done()
-    items = ((obj.get("items") or {}).get("data") or [])
-    if items:
-        price = (items[0].get("price") or {})
+    lines = ((obj.get("lines") or {}).get("data") or [])
+    if lines:
+        price = (lines[0].get("price") or lines[0].get("plan") or {})
         unit_amount = price.get("unit_amount")
         interval = (price.get("recurring") or {}).get("interval")
         meta_tier = ((obj.get("metadata") or {}).get("target_tier") or "").lower()
@@ -768,7 +766,11 @@ def _handle_dispute_created(db, obj, now):
     row = _ledger_row(db, obj.get("payment_intent"))
     if row is None:
         return _failed("no_ledger_entry")
-    db.collection("entitlements").document(row.get("uid")).set({"dispute_review": True}, merge=True)
+    uid = row.get("uid")
+    if not uid:
+        logger.warning("charge.dispute.created ledger row missing uid pi=%s", obj.get("payment_intent"))
+        return _done(reason="dispute_uid_missing")
+    db.collection("entitlements").document(uid).set({"dispute_review": True}, merge=True)
     return _done()
 
 

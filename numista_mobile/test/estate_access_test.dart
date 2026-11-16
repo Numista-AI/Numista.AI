@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:numista_ai/screens/estate_planning_screen.dart';
@@ -89,27 +90,31 @@ void main() {
       }
     });
 
-    testWidgets('onError fails closed (renders locked gate, not unlocked)', (tester) async {
+    testWidgets('onError fails closed (drives real _listenToTier onError)', (tester) async {
+      final controller = StreamController<Map<String, dynamic>>.broadcast();
+      addTearDown(controller.close);
+
       await tester.pumpWidget(
         MaterialApp(
-          home: Builder(
-            builder: (context) {
-              // Simulate the onError state: _subscriptionTier='free', _isLifetime=false
-              final allowed = hasEstateAccess(
-                subscriptionTier: 'free',
-                isLifetime: false,
-                email: 'user@example.com',
-              );
-              return Scaffold(
-                body: Text(allowed ? 'UNLOCKED' : 'LOCKED'),
-              );
-            },
+          home: EstatePlanningScreen(
+            tierStreamOverride: controller.stream,
+            userEmailOverride: 'user@example.com',
+            userUidOverride: 'uid_user',
           ),
         ),
       );
-      expect(find.text('LOCKED'), findsOneWidget);
-      expect(find.text('UNLOCKED'), findsNothing);
-      expect(estateListenOnErrorFailsClosed(), isFalse);
+
+      // Before stream emits, spinner is shown (fail-closed while loading).
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.byType(TabBarView), findsNothing);
+
+      // Trigger the real onError handler on _tierSub.
+      controller.addError(Exception('firestore unavailable'));
+      await tester.pump();
+
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.byType(TabBarView), findsNothing);
+      expect(find.text('Premium Feature'), findsOneWidget);
     });
   });
 }

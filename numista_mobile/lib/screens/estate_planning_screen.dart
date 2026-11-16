@@ -145,12 +145,21 @@ bool hasEstateAccess({
       isEstateStaff(email: email, uid: uid);
 }
 
-@visibleForTesting
-bool estateListenOnErrorFailsClosed() => false;
-
 // ─────────────────────────────────────────────────────────────────────────────
 class EstatePlanningScreen extends StatefulWidget {
-  const EstatePlanningScreen({super.key});
+  @visibleForTesting
+  final Stream<Map<String, dynamic>>? tierStreamOverride;
+  @visibleForTesting
+  final String? userEmailOverride;
+  @visibleForTesting
+  final String? userUidOverride;
+
+  const EstatePlanningScreen({
+    super.key,
+    this.tierStreamOverride,
+    this.userEmailOverride,
+    this.userUidOverride,
+  });
 
   @override
   State<EstatePlanningScreen> createState() => _EstatePlanningScreenState();
@@ -160,19 +169,21 @@ class _EstatePlanningScreenState extends State<EstatePlanningScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabs;
   String get _uid =>
-      FirebaseAuth.instance.currentUser?.email ?? '';
+      widget.userEmailOverride ??
+      FirebaseAuth.instance.currentUser?.email ??
+      '';
 
   // ── Subscription tier & Flag-driven entitlements ─────────────────────────────
   String _subscriptionTier = '';
   bool   _isLifetime       = false;
   bool   _tierLoaded       = false;
-  StreamSubscription<DocumentSnapshot>? _tierSub;
+  StreamSubscription<Map<String, dynamic>>? _tierSub;
 
   bool get _hasEstateAccess => hasEstateAccess(
         subscriptionTier: _subscriptionTier,
         isLifetime: _isLifetime,
         email: _uid,
-        uid: FirebaseAuth.instance.currentUser?.uid,
+        uid: widget.userUidOverride ?? FirebaseAuth.instance.currentUser?.uid,
       );
 
   @override
@@ -187,13 +198,14 @@ class _EstatePlanningScreenState extends State<EstatePlanningScreen>
       setState(() { _tierLoaded = true; });
       return;
     }
-    _tierSub = FirebaseFirestore.instance
-        .collection('users')
-        .doc(_uid)
-        .snapshots()
-        .listen((snap) {
+    final stream = widget.tierStreamOverride ??
+        FirebaseFirestore.instance
+            .collection('users')
+            .doc(_uid)
+            .snapshots()
+            .map((snap) => snap.data() ?? <String, dynamic>{});
+    _tierSub = stream.listen((data) {
       if (!mounted) return;
-      final data = snap.data() ?? {};
       final stripeTier = (data['stripe_tier'] as String?) ?? (data['tier'] as String?) ?? 'free';
       final isLife     = data['is_lifetime_family_estate'] == true;
 

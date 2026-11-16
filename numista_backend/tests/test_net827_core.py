@@ -3,23 +3,24 @@ All mocked: no network, Firestore, Stripe or Firebase. tier_gatekeeper.db and
 routes.payment_routes.db are one in-memory FakeFirestore (§9.1); tier_gatekeeper._run_txn is
 replaced by fake_run_txn (versioned docs, read set, commit-time check, Aborted retry up to 5)."""
 import copy
-import hashlib
 import os
+import pathlib
+import re
 import subprocess
 import threading
-import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
 import stripe
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from google.api_core import exceptions as gexc
 from google.cloud.firestore_v1.transforms import Increment
 
 import tier_gatekeeper
 from tier_gatekeeper import (
-    AuthFactsUnavailable, TIER_COIN_LIMITS, TIER_DAILY_ALLOWANCES, PURCHASABLE_TIERS,
+    TIER_COIN_LIMITS, PURCHASABLE_TIERS,
     PURCHASE_MODE, LIFETIME_PRICE_CENTS, _bigger, _item_limit, count_unique_coins,
     effective_limit, entitlement_ok, get_user_allowance, load_entitlement_profile,
     revoke_paid_tier, to_epoch, RevokeEmailUnresolved, RevokeResult,
@@ -493,8 +494,6 @@ def test_T55_power_user_flag_ignored(fdb, recs, where):
 
 
 def test_T_FREE_1_free_limit_is_10_everywhere():
-    import pathlib
-    import re
     import catalog_service
     assert TIER_COIN_LIMITS["free"] == 10 == catalog_service.FREE_TRIAL_ITEM_LIMIT
     root = pathlib.Path(__file__).resolve().parents[1]
@@ -671,12 +670,11 @@ def grant_lifetime(fdb, recs, uid="uid_P", email="p@x.com", pi="pi_L", cus="cus_
 
 
 def _app_reader(fdb, auth_email):
-    """Emulates estate_planning_screen.dart:130-131,141-148,162-169 on users/{auth email}."""
+    """Emulates estate_planning_screen.dart C5 gate on users/{auth email}."""
     data = fdb.doc(f"users/{auth_email}") or {}
     tier = data.get("stripe_tier") or data.get("tier") or "free"
-    access = (tier in ("family_estate", "estate", "pro") or data.get("is_lifetime_family_estate") is True
-              or data.get("is_ai_qc_account") is True or data.get("beta_tester") is True
-              or auth_email.endswith("@numista.ai"))
+    access = (tier == "family_estate" or data.get("is_lifetime_family_estate") is True
+              or auth_email.strip().lower() in {"eric@numista.ai", "grokbot@numista.ai"})
     return tier, access
 
 
@@ -835,6 +833,8 @@ def test_T17_ledger_shapes(fdb, recs, spies, shape):
         spies.ip_list.side_effect = None
         spies.ip_list.return_value = stripe.ListObject.construct_from({"object": "list", "data": data}, "sk_test_dummy")
     r, eid = post_event("invoice.paid", obj)
+    if shape in ("c", "d"):
+        spies.ip_list.assert_called_once_with(invoice="in_1", limit=10)
     d = ev_doc(fdb, eid)
     assert d["status"] == "done"
     if shape == "d":
@@ -1151,6 +1151,7 @@ def test_T57_refund_then_update(fdb, recs, spies):
     spies.retrieve.return_value = stripe.Subscription.construct_from(
         {"id": "sub_1", "object": "subscription", "status": "active", "metadata": {"target_tier": "estate"}}, "sk_test_dummy")
     r, eid = post_event("invoice.paid", invoice(pi="pi_1", created=NOW - 50))
+    spies.retrieve.assert_called_once_with("sub_1")
     assert fdb.doc("users/uid_P")["stripe_tier"] is None
     assert fdb.doc("users/p@x.com")["stripe_tier"] is None
     assert "reaffirm_refused:iii" in ev_doc(fdb, eid)["review_reasons"]
@@ -1167,6 +1168,7 @@ def test_T58_new_renewal_restores(fdb, recs, spies, variant):
             {"id": "sub_1", "object": "subscription", "status": variant, "metadata": {"target_tier": "estate"}},
             "sk_test_dummy")
     r, eid = post_event("invoice.paid", invoice(inv="in_2", pi="pi_2", created=NOW + 10))
+    spies.retrieve.assert_called_once_with("sub_1")
     if variant == "active":
         assert fdb.doc("users/uid_P")["stripe_tier"] == "estate"
         assert fdb.doc("users/p@x.com")["stripe_tier"] == "estate"
@@ -1364,7 +1366,6 @@ def test_T72_no_subscription_event_touches_estate(fdb, recs, spies):
         assert fdb.doc("entitlements/uid_P")["lifetime"] == life, etype
     assert _git_grep_count("is_lifetime_family_estate", "routes/payment_routes.py") == 0
     src = open(os.path.join(BACKEND, "tier_gatekeeper.py")).read()
-    import re
     writer_fns = set()
     for m in re.finditer(r'\{"is_lifetime_family_estate": (True|False)', src):
         fn = re.findall(r"^def (\w+)\(", src[:m.start()], re.M)[-1]
@@ -1517,8 +1518,7 @@ def test_T_D1c_unknown_uid_fails_without_grant_or_refund(fdb, recs, spies):
     assert ev["status"] == "failed" and ev["reason"] == "grant_uid_unknown" and ev["review_required"] is True
     assert fdb.doc("users/uid_missing") is None
     assert fdb.doc("users/m@x.com") is None
-    spies["refund"].assert_not_called()
-    spies["sub_cancel"].assert_not_called()
+    _never_cancel_or_refund(spies)
 
 
 def test_T_D1d_generic_auth_error_returns_500_retry(fdb, recs, spies):
@@ -1561,9 +1561,6 @@ def test_T_SAG2_cancel_nulls_both_uid_and_email_docs_and_reverts_to_free(fdb, re
 # ==============================================================================
 
 def _co_client(fdb, uid="uid_P", email="p@x.com", provider="password"):
-    from fastapi.testclient import TestClient
-    from main import app
-    from routes.deps import get_current_user
     tok = {"uid": uid, "user_id": uid, "email": email, "firebase": {"sign_in_provider": provider}}
     app.dependency_overrides[get_current_user] = lambda: tok
     return TestClient(app, raise_server_exceptions=False), app
@@ -1584,8 +1581,12 @@ def test_T_CO_1_subscription_checkout_kwargs(fdb, tier, interval):
         assert kw["client_reference_id"] == "uid_P"
         assert kw["customer_email"] == "p@x.com"
         assert kw["allow_promotion_codes"] is False
+        assert kw["payment_method_types"] == ["card"]
         assert kw["automatic_tax"] == {"enabled": True}
+        assert kw["success_url"] == "https://numista.ai/#/settings?stripe=success"
+        assert kw["cancel_url"] == "https://numista.ai/#/settings?stripe=cancel"
         assert "customer" not in kw and "customer_update" not in kw
+        assert kw["line_items"][0]["quantity"] == 1
         pd = kw["line_items"][0]["price_data"]
         assert pd["currency"] == "usd"
         assert pd["unit_amount"] == tier_gatekeeper.PRICE_CENTS[tier][interval]
@@ -1600,7 +1601,6 @@ def test_T_CO_1_subscription_checkout_kwargs(fdb, tier, interval):
 
 
 def test_T_CO_2_estate_year_15000_and_no_2900_in_codebase(fdb):
-    import pathlib
     client, app = _co_client(fdb)
     try:
         with patch("routes.payment_routes.stripe.api_key", "sk_test_1"), \
@@ -1626,13 +1626,47 @@ def test_T_CO_3_lifetime_checkout_kwargs(fdb):
         assert r.status_code == 200
         kw = spy.call_args.kwargs
         assert kw["mode"] == "payment"
+        assert kw["client_reference_id"] == "uid_P"
+        assert kw["customer_email"] == "p@x.com"
         assert kw["customer_creation"] == "always"
+        assert kw["allow_promotion_codes"] is False
+        assert kw["payment_method_types"] == ["card"]
         assert kw["automatic_tax"] == {"enabled": True}
+        assert kw["success_url"] == "https://numista.ai/#/settings?stripe=success"
+        assert kw["cancel_url"] == "https://numista.ai/#/settings?stripe=cancel"
+        assert kw["line_items"][0]["quantity"] == 1
         pd = kw["line_items"][0]["price_data"]
+        assert pd["currency"] == "usd"
         assert pd["unit_amount"] == 50000
         assert pd["tax_behavior"] == "exclusive"
         assert "recurring" not in pd
-        assert kw["payment_intent_data"]["metadata"]["purchase_kind"] == "lifetime"
+        exp_md = {
+            "user_uid": "uid_P",
+            "user_email": "p@x.com",
+            "target_tier": "family_estate",
+            "purchase_kind": "lifetime",
+        }
+        assert kw["metadata"] == exp_md
+        assert kw["payment_intent_data"]["metadata"] == exp_md
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("uid,email,provider", [
+    ("uid_anon", "a@x.com", "anonymous"),
+    ("uid_noemail", "", "password"),
+    ("bad@uid", "a@x.com", "password"),
+    ("", "a@x.com", "password"),
+])
+def test_T_CO_3b_lifetime_guest_or_no_email_403(fdb, uid, email, provider):
+    client, app = _co_client(fdb, uid=uid, email=email, provider=provider)
+    try:
+        with patch("routes.payment_routes.stripe.api_key", "sk_test_1"), \
+             patch("routes.payment_routes.stripe.checkout.Session.create") as spy:
+            r = client.post("/api/stripe/create-checkout-session", json={"tier": "family_estate"})
+        assert r.status_code == 403
+        assert r.json()["detail"]["error"] == "sign_in_required"
+        spy.assert_not_called()
     finally:
         app.dependency_overrides.clear()
 
@@ -1654,6 +1688,7 @@ def test_T_CO_4_unsellable_tier_400(fdb, bad_tier):
     ("uid_anon", "a@x.com", "anonymous"),
     ("uid_noemail", "", "password"),
     ("bad@uid", "a@x.com", "password"),
+    ("", "a@x.com", "password"),
 ])
 def test_T_CO_5_guest_or_no_email_403(fdb, uid, email, provider):
     client, app = _co_client(fdb, uid=uid, email=email, provider=provider)
@@ -1763,8 +1798,7 @@ def test_T_NONUS_2_non_us_buyers_granted_never_refunded(fdb, recs, spies):
                           lifetime_session(customer_details={"address": {"country": "GB"}}))
     assert r2.status_code == 200 and ev_doc(fdb, eid2)["status"] == "done"
     assert fdb.doc("users/uid_P")["is_lifetime_family_estate"] is True
-    spies["refund"].assert_not_called()
-    spies["sub_cancel"].assert_not_called()
+    _never_cancel_or_refund(spies)
 
 
 def test_T_PRICE_1_subtotal_mismatch_fails_without_grant(fdb, recs, spies):
@@ -1835,6 +1869,7 @@ def test_T_PORTAL_1_verified_map_opens_portal(fdb):
             r = client.post("/api/stripe/create-customer-portal")
         assert r.status_code == 200
         assert spy.call_args.kwargs["customer"] == "cus_1"
+        assert spy.call_args.kwargs["return_url"] == "https://numista.ai/#/settings"
     finally:
         app.dependency_overrides.clear()
 
@@ -1870,7 +1905,6 @@ def test_T_PORTAL_3_no_entitlements_404_no_customer_list_or_create(fdb):
 
 def test_T_SELLER_1_second_seller_deleted_and_upgrade_url_none(fdb):
     assert hasattr(tier_gatekeeper, "create_upgrade_checkout_session") is False
-    from fastapi import HTTPException
     with patch.object(tier_gatekeeper, "load_entitlement_profile", return_value=({"stripe_tier": "free"}, {})), \
          patch.object(tier_gatekeeper, "get_coin_count", return_value=15):
         with pytest.raises(HTTPException) as exc:
@@ -1891,7 +1925,6 @@ def test_T78_enforce_coin_limit_uses_auth_facts(fdb, recs):
 
 
 def test_T79_enforce_coin_limit_post_cutoff_free_blocks_at_11(fdb, recs):
-    from fastapi import HTTPException
     recs["uid_P"] = POST("p@x.com")
     fdb.seed_coins("uid_P", 11)
     with patch.object(tier_gatekeeper, "db", fdb):
@@ -1902,7 +1935,6 @@ def test_T79_enforce_coin_limit_post_cutoff_free_blocks_at_11(fdb, recs):
 
 
 def test_T80_enforce_coin_limit_ignores_power_user_bool(fdb, recs):
-    from fastapi import HTTPException
     recs["uid_P"] = POST("p@x.com")
     fdb.seed("users/uid_P", {"power_user": True})
     fdb.seed_coins("uid_P", 11)
@@ -1995,3 +2027,25 @@ def test_T92_daily_usage_auth_down_raises_unavailable(fdb):
          patch("tier_gatekeeper.firebase_auth.get_user", side_effect=RuntimeError("down")):
         with pytest.raises(tier_gatekeeper.AuthFactsUnavailable):
             tier_gatekeeper.check_and_increment_daily_usage("uid_P", "deepdive")
+
+
+def test_T_WH_SIG_1_missing_signature_header_400(fdb):
+    with patch.dict(os.environ, {"STRIPE_WEBHOOK_SECRET": "whsec_real_test"}), \
+         patch("routes.payment_routes.stripe.Webhook.construct_event") as spy:
+        client = TestClient(app, raise_server_exceptions=False)
+        r = client.post("/api/stripe/webhook", content=b'{"id":"evt_1"}')
+    assert r.status_code == 400
+    spy.assert_not_called()
+
+
+def test_T_WH_SIG_2_invalid_signature_400_and_passes_raw_args(fdb):
+    raw_body = b'{"id":"evt_bad","type":"checkout.session.completed"}'
+    sig = "t=123,v1=bad_sig"
+    secret = "whsec_real_test"
+    with patch.dict(os.environ, {"STRIPE_WEBHOOK_SECRET": secret}), \
+         patch("routes.payment_routes.stripe.Webhook.construct_event",
+               side_effect=stripe.SignatureVerificationError("bad sig", sig)) as spy:
+        client = TestClient(app, raise_server_exceptions=False)
+        r = client.post("/api/stripe/webhook", content=raw_body, headers={"stripe-signature": sig})
+    assert r.status_code == 400
+    spy.assert_called_once_with(raw_body, sig, secret)

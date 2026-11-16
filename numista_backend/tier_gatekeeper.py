@@ -296,36 +296,6 @@ def get_coin_count(user_identifier: str) -> int:
         return 0
 
 # ==============================================================================
-# 💳 STRIPE CHECKOUT & PORTAL SESSIONS
-# ==============================================================================
-
-
-def create_customer_portal_session(user_id: str, email: str, return_url: str) -> str:
-    sec_key = os.getenv("STRIPE_SECRET_KEY")
-    if not sec_key:
-        raise ValueError("STRIPE_SECRET_KEY is not set in environment.")
-    stripe.api_key = sec_key
-
-    user_doc_ref = db.collection("users").document(user_id)
-    user_doc = user_doc_ref.get()
-    customer_id = (user_doc.to_dict() or {}).get("stripe_customer_id") if user_doc.exists else None
-
-    if not customer_id and stripe.api_key:
-        existing = stripe.Customer.list(email=email, limit=1)
-        if existing.data:
-            customer_id = existing.data[0].id
-        else:
-            cust = stripe.Customer.create(email=email, metadata={"uid": user_id})
-            customer_id = cust.id
-        user_doc_ref.set({"stripe_customer_id": customer_id}, merge=True)
-
-    if not customer_id:
-        customer_id = f"cus_mock_{hash(user_id) & 0xffffffff}"
-
-    session = stripe.billing_portal.Session.create(customer=customer_id, return_url=return_url)
-    return session.url
-
-# ==============================================================================
 # 🛡️ FEATURE GATEKEEPING & ATOMIC USAGE
 # ==============================================================================
 

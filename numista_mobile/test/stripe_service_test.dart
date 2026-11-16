@@ -13,8 +13,10 @@ void main() {
 
   test('T-DART-1: launchCheckoutSession sends tier + interval and no user_email', () async {
     Map<String, dynamic>? capturedBody;
+    http.Request? capturedRequest;
     HttpAuthClient.tokenProviderOverride = () async => 'fake-token';
     final mockClient = MockClient((request) async {
+      capturedRequest = request;
       capturedBody = jsonDecode(request.body) as Map<String, dynamic>;
       return http.Response(jsonEncode({'checkout_url': ''}), 200);
     });
@@ -26,6 +28,11 @@ void main() {
       client: mockClient,
     );
 
+    expect(capturedRequest, isNotNull);
+    expect(capturedRequest!.method, 'POST');
+    expect(capturedRequest!.url.path, '/api/stripe/create-checkout-session');
+    expect(capturedRequest!.headers['Authorization'], 'Bearer fake-token');
+    expect(capturedRequest!.headers['Content-Type'], contains('application/json'));
     expect(capturedBody, {'tier': 'estate', 'interval': 'year'});
     expect(capturedBody!.containsKey('user_email'), isFalse);
   });
