@@ -263,13 +263,13 @@ def test_l4_within_limit():
 
 def test_l5_check_and_enforce_coin_limit():
     with (
-        patch("tier_gatekeeper.get_user_profile", return_value={"beta_tester": True}),
+        patch("tier_gatekeeper.load_entitlement_profile", return_value=({"beta_tester": True}, {})),
         patch("tier_gatekeeper.get_coin_count", return_value=5000),
     ):
         assert check_and_enforce_coin_limit("u1") is True
 
     with (
-        patch("tier_gatekeeper.get_user_profile", return_value={}),
+        patch("tier_gatekeeper.load_entitlement_profile", return_value=({}, {})),
         patch("tier_gatekeeper.get_coin_count", return_value=11),
     ):
         with pytest.raises(HTTPException) as exc:
@@ -284,9 +284,13 @@ def test_l6_cutoff_constant_est():
 
 
 def test_l7_daily_usage_none_limit_guard(fake_db):
+    _, snap = fake_db
+    snap.exists = True
+    snap.to_dict.return_value = {}
     with (
         patch.dict(tier_gatekeeper.TIER_DAILY_ALLOWANCES, {"pro": {"deepdive": None, "invoice_scan": None}}),
-        patch("tier_gatekeeper.get_user_profile", return_value={"stripe_tier": "pro"}),
+        patch("tier_gatekeeper.load_entitlement_profile", return_value=({"stripe_tier": "pro"}, {})),
+        patch.object(tier_gatekeeper, "_run_txn", side_effect=lambda db, fn: fn(MagicMock())),
     ):
         assert check_and_increment_daily_usage("u1", "deepdive") is True
 
@@ -545,15 +549,18 @@ def test_r13_eric_silver_example(fake_db, no_count):
 
 
 def test_l8_power_user_flag_ignored_by_check_and_enforce_coin_limit():
-    with patch("tier_gatekeeper.get_user_profile", return_value={"power_user": True}), \
+    with patch("tier_gatekeeper.load_entitlement_profile", return_value=({"power_user": True}, {})), \
          patch("tier_gatekeeper.get_coin_count", return_value=11):
         with pytest.raises(HTTPException) as exc:
             check_and_enforce_coin_limit("u1")
         assert exc.value.status_code == 403
 
 
-def test_l9_power_user_flag_ignored_by_check_and_increment_daily_usage():
+def test_l9_power_user_flag_ignored_by_check_and_increment_daily_usage(fake_db):
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    profile = {"power_user": True, "deepdive_count": 3, "last_usage_date": today_str}
-    with patch("tier_gatekeeper.get_user_profile", return_value=profile):
+    _, snap = fake_db
+    snap.exists = True
+    snap.to_dict.return_value = {"deepdive_count": 3, "last_usage_date": today_str}
+    with patch("tier_gatekeeper.load_entitlement_profile", return_value=({"power_user": True}, {})), \
+         patch.object(tier_gatekeeper, "_run_txn", side_effect=lambda db, fn: fn(MagicMock())):
         assert check_and_increment_daily_usage("u1", "deepdive") is False

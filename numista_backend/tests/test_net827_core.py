@@ -1871,9 +1871,127 @@ def test_T_PORTAL_3_no_entitlements_404_no_customer_list_or_create(fdb):
 def test_T_SELLER_1_second_seller_deleted_and_upgrade_url_none(fdb):
     assert hasattr(tier_gatekeeper, "create_upgrade_checkout_session") is False
     from fastapi import HTTPException
-    with patch.object(tier_gatekeeper, "get_user_profile", return_value={"stripe_tier": "free"}), \
+    with patch.object(tier_gatekeeper, "load_entitlement_profile", return_value=({"stripe_tier": "free"}, {})), \
          patch.object(tier_gatekeeper, "get_coin_count", return_value=15):
         with pytest.raises(HTTPException) as exc:
             tier_gatekeeper.check_and_enforce_coin_limit("uid_P")
     assert exc.value.status_code == 403
     assert exc.value.detail["upgrade_url"] is None
+
+
+# ==============================================================================
+# C4: Legacy limit helpers (T78-T84, T87-T92)
+# ==============================================================================
+
+def test_T78_enforce_coin_limit_uses_auth_facts(fdb, recs):
+    recs["uid_P"] = FOUNDER("p@x.com")
+    fdb.seed_coins("uid_P", 500)
+    with patch.object(tier_gatekeeper, "db", fdb):
+        assert tier_gatekeeper.check_and_enforce_coin_limit("uid_P") is True
+
+
+def test_T79_enforce_coin_limit_post_cutoff_free_blocks_at_11(fdb, recs):
+    from fastapi import HTTPException
+    recs["uid_P"] = POST("p@x.com")
+    fdb.seed_coins("uid_P", 11)
+    with patch.object(tier_gatekeeper, "db", fdb):
+        with pytest.raises(HTTPException) as exc:
+            tier_gatekeeper.check_and_enforce_coin_limit("uid_P", email="p@x.com")
+    assert exc.value.status_code == 403
+    assert exc.value.detail["stats"]["limit"] == 10
+
+
+def test_T80_enforce_coin_limit_ignores_power_user_bool(fdb, recs):
+    from fastapi import HTTPException
+    recs["uid_P"] = POST("p@x.com")
+    fdb.seed("users/uid_P", {"power_user": True})
+    fdb.seed_coins("uid_P", 11)
+    with patch.object(tier_gatekeeper, "db", fdb):
+        with pytest.raises(HTTPException) as exc:
+            tier_gatekeeper.check_and_enforce_coin_limit("uid_P", email="p@x.com")
+    assert exc.value.status_code == 403
+
+
+def test_T81_enforce_coin_limit_auth_down_raises_unavailable(fdb):
+    with patch.object(tier_gatekeeper, "db", fdb), \
+         patch("tier_gatekeeper.firebase_auth.get_user", side_effect=RuntimeError("down")):
+        with pytest.raises(tier_gatekeeper.AuthFactsUnavailable):
+            tier_gatekeeper.check_and_enforce_coin_limit("uid_P")
+
+
+def test_T82_daily_usage_post_cutoff_free_allows_3_blocks_4th(fdb, recs):
+    recs["uid_P"] = POST("p@x.com")
+    with patch.object(tier_gatekeeper, "db", fdb):
+        assert tier_gatekeeper.check_and_increment_daily_usage("uid_P", "deepdive") is True
+        assert tier_gatekeeper.check_and_increment_daily_usage("uid_P", "deepdive") is True
+        assert tier_gatekeeper.check_and_increment_daily_usage("uid_P", "deepdive") is True
+        assert tier_gatekeeper.check_and_increment_daily_usage("uid_P", "deepdive") is False
+
+
+def test_T83_daily_usage_resets_on_new_day(fdb, recs):
+    recs["uid_P"] = POST("p@x.com")
+    fdb.seed("users/uid_P", {"last_usage_date": "2020-01-01", "deepdive_count": 99})
+    with patch.object(tier_gatekeeper, "db", fdb):
+        assert tier_gatekeeper.check_and_increment_daily_usage("uid_P", "deepdive") is True
+    assert fdb.doc("users/uid_P")["deepdive_count"] == 1
+
+
+def test_T84_daily_usage_ignores_power_user_bool(fdb, recs):
+    recs["uid_P"] = POST("p@x.com")
+    fdb.seed("users/uid_P", {"power_user": True, "last_usage_date": "2020-01-01"})
+    with patch.object(tier_gatekeeper, "db", fdb):
+        for _ in range(3):
+            assert tier_gatekeeper.check_and_increment_daily_usage("uid_P", "deepdive") is True
+        assert tier_gatekeeper.check_and_increment_daily_usage("uid_P", "deepdive") is False
+
+
+def test_T87_daily_usage_unverified_family_group_id_ignored(fdb, recs):
+    recs["uid_P"] = POST("p@x.com")
+    fdb.seed("users/uid_P", {"family_group_id": "fg_fake"})
+    fdb.seed("family_groups/fg_fake", {"owner_uid": "uid_OTHER", "members": ["uid_OTHER"]})
+    with patch.object(tier_gatekeeper, "db", fdb):
+        for _ in range(3):
+            assert tier_gatekeeper.check_and_increment_daily_usage("uid_P", "deepdive") is True
+        assert tier_gatekeeper.check_and_increment_daily_usage("uid_P", "deepdive") is False
+    assert fdb.doc("users/uid_P")["deepdive_count"] == 3
+
+
+def test_T88_daily_usage_verified_family_member_uses_group_allowance(fdb, recs):
+    recs["uid_P"] = POST("p@x.com")
+    fdb.seed("users/uid_P", {"family_group_id": "fg_real"})
+    fdb.seed("family_groups/fg_real", {"owner_uid": "uid_OWNER", "members": ["uid_P"]})
+    with patch.object(tier_gatekeeper, "db", fdb):
+        assert tier_gatekeeper.check_and_increment_daily_usage("uid_P", "deepdive") is True
+    assert fdb.doc("family_groups/fg_real")["deepdive_count"] == 1
+
+
+def test_T89_daily_usage_missing_family_group_doc_ignored(fdb, recs):
+    recs["uid_P"] = POST("p@x.com")
+    fdb.seed("users/uid_P", {"family_group_id": "fg_missing"})
+    with patch.object(tier_gatekeeper, "db", fdb):
+        assert tier_gatekeeper.check_and_increment_daily_usage("uid_P", "deepdive") is True
+    assert fdb.doc("users/uid_P")["deepdive_count"] == 1
+
+
+def test_T90_daily_usage_founder_gets_1500_limit(fdb, recs):
+    recs["uid_P"] = FOUNDER("p@x.com")
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    fdb.seed("users/uid_P", {"last_usage_date": today, "deepdive_count": 1499})
+    with patch.object(tier_gatekeeper, "db", fdb):
+        assert tier_gatekeeper.check_and_increment_daily_usage("uid_P", "deepdive") is True
+        assert tier_gatekeeper.check_and_increment_daily_usage("uid_P", "deepdive") is False
+
+
+def test_T91_daily_usage_runs_inside_run_txn(fdb, recs):
+    recs["uid_P"] = POST("p@x.com")
+    with patch.object(tier_gatekeeper, "db", fdb), \
+         patch.object(tier_gatekeeper, "_run_txn", wraps=tier_gatekeeper._run_txn) as spy:
+        assert tier_gatekeeper.check_and_increment_daily_usage("uid_P", "invoice_scan") is True
+    assert spy.call_count == 1
+
+
+def test_T92_daily_usage_auth_down_raises_unavailable(fdb):
+    with patch.object(tier_gatekeeper, "db", fdb), \
+         patch("tier_gatekeeper.firebase_auth.get_user", side_effect=RuntimeError("down")):
+        with pytest.raises(tier_gatekeeper.AuthFactsUnavailable):
+            tier_gatekeeper.check_and_increment_daily_usage("uid_P", "deepdive")

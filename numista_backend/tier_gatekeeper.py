@@ -1,4 +1,5 @@
 import os
+import time
 import functools
 import logging
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
@@ -328,17 +329,22 @@ def create_customer_portal_session(user_id: str, email: str, return_url: str) ->
 # 🛡️ FEATURE GATEKEEPING & ATOMIC USAGE
 # ==============================================================================
 
-def check_and_enforce_coin_limit(user_identifier: str, success_url: str = "https://numista.ai/#/settings?stripe=success", cancel_url: str = "https://numista.ai/#/settings?stripe=cancel") -> bool:
-    user_profile = get_user_profile(user_identifier)
-    tier = get_user_tier(user_profile)
+def check_and_enforce_coin_limit(user_identifier: str, success_url: str = "https://numista.ai/#/settings?stripe=success", cancel_url: str = "https://numista.ai/#/settings?stripe=cancel", email: Optional[str] = None) -> bool:
+    uid = user_identifier if _valid_uid(user_identifier) else None
+    em = email or (user_identifier if "@" in (user_identifier or "") else None)
+    profile, ent = load_entitlement_profile(db, uid, em, with_auth_facts=bool(uid))
+    tier = get_user_tier(profile)
 
     if tier == "power_user":
         return True
 
-    coin_count = get_coin_count(user_identifier)
-    limit = TIER_COIN_LIMITS.get(tier, TIER_COIN_LIMITS["free"])
+    limit = effective_limit(profile, ent, time.time(), item="coins")
+    if limit is None:
+        return True
 
-    if not within_limit(tier, coin_count):
+    coin_count = count_unique_coins(db, uid, em) if (uid and em) else get_coin_count(user_identifier)
+
+    if not entitlement_ok(limit, coin_count):
         tier_order = ["free", "pro", "numismatist", "dealer", "estate", "family_estate", "sovereign"]
         try:
             current_idx = tier_order.index(tier)
@@ -346,73 +352,66 @@ def check_and_enforce_coin_limit(user_identifier: str, success_url: str = "https
         except ValueError:
             next_tier = "pro"
 
-        checkout_link = None
-
         detail = {
             "error": "tier_limit_exceeded",
             "message": f"Tier limit exceeded: You have {coin_count} items, but your {tier.capitalize()} tier limit is {limit} items.",
             "stats": {"coin_count": coin_count, "limit": limit, "tier": tier, "next_tier": next_tier},
-            "upgrade_url": checkout_link
+            "upgrade_url": None,
         }
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
     return True
 
 
-def check_and_increment_daily_usage(user_identifier: str, feature_type: str) -> bool:
-    user_profile = get_user_profile(user_identifier)
-    tier = get_user_tier(user_profile)
+def check_and_increment_daily_usage(user_identifier: str, feature_type: str, email: Optional[str] = None) -> bool:
+    uid = user_identifier if _valid_uid(user_identifier) else None
+    em = email or (user_identifier if "@" in (user_identifier or "") else None)
+    profile, ent = load_entitlement_profile(db, uid, em, with_auth_facts=bool(uid))
+    tier = get_user_tier(profile)
 
     if tier == "power_user":
         return True
 
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    family_group_id = user_profile.get("family_group_id")
+    family_group_id = profile.get("family_group_id")
+    use_family = False
+    if family_group_id and uid:
+        fg_ref = db.collection("family_groups").document(family_group_id)
+        fg_snap = fg_ref.get()
+        if fg_snap.exists:
+            fg_data = fg_snap.to_dict() or {}
+            if uid == fg_data.get("owner_uid") or uid in (fg_data.get("members") or []):
+                use_family = True
 
-    if family_group_id:
+    if use_family:
         target_ref = db.collection("family_groups").document(family_group_id)
-        target_doc = target_ref.get()
-        data = target_doc.to_dict() or {} if target_doc.exists else {}
+        date_key = "last_reset_utc"
+        limit = TIER_DAILY_ALLOWANCES.get("family_estate", {}).get(feature_type, 1500)
+    else:
+        target_ref = db.collection("users").document(user_identifier)
+        date_key = "last_usage_date"
+        limit = effective_limit(profile, ent, time.time(), item=feature_type)
 
-        last_date = data.get("last_reset_utc", "")
-        if last_date != today_str:
-            target_ref.set({"last_reset_utc": today_str, "deepdive_count": 0, "invoice_scan_count": 0}, merge=True)
-            data["deepdive_count"] = 0
-            data["invoice_scan_count"] = 0
+    count_key = f"{feature_type}_count"
 
-        allowance = TIER_DAILY_ALLOWANCES.get("family_estate")
-        limit = allowance.get(feature_type, 1500)
-        current_count = data.get(f"{feature_type}_count", 0)
-
-        if current_count >= limit:
+    def _txn(t):
+        snap = target_ref.get(transaction=t)
+        data = (snap.to_dict() or {}) if snap.exists else {}
+        if data.get(date_key, "") != today_str:
+            cur = 0
+            patch_d = {date_key: today_str, "deepdive_count": 0, "invoice_scan_count": 0}
+        else:
+            cur = int(data.get(count_key, 0) or 0)
+            patch_d = {date_key: today_str}
+        if limit is not None and cur >= limit:
+            if data.get(date_key, "") != today_str:
+                t.set(target_ref, patch_d, merge=True)
             return False
-
-        target_ref.update({
-            f"{feature_type}_count": firestore.Increment(1),
-            "last_reset_utc": today_str
-        })
+        patch_d[count_key] = cur + 1
+        t.set(target_ref, patch_d, merge=True)
         return True
 
-    target_ref = db.collection("users").document(user_identifier)
-    last_date = user_profile.get("last_usage_date", "")
-
-    if last_date != today_str:
-        target_ref.set({"last_usage_date": today_str, "deepdive_count": 0, "invoice_scan_count": 0}, merge=True)
-        user_profile["deepdive_count"] = 0
-        user_profile["invoice_scan_count"] = 0
-
-    allowance = TIER_DAILY_ALLOWANCES.get(tier, TIER_DAILY_ALLOWANCES["free"])
-    limit = allowance.get(feature_type, 0)
-    current_count = user_profile.get(f"{feature_type}_count", 0)
-
-    if limit is not None and current_count >= limit:
-        return False
-
-    target_ref.update({
-        f"{feature_type}_count": firestore.Increment(1),
-        "last_usage_date": today_str
-    })
-    return True
+    return _run_txn(db, _txn)
 
 
 _COIN_CHUNK = 200          # copies per transaction (2 writes each, under the 500-write limit)
