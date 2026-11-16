@@ -9,6 +9,7 @@ import time
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any
 from fastapi import APIRouter, HTTPException, Request, Depends
+from fastapi.concurrency import run_in_threadpool
 from firebase_admin import auth as firebase_auth
 import stripe
 from stripe_config import load_stripe_keys
@@ -21,18 +22,22 @@ from tier_gatekeeper import (
     get_user_allowance,
     get_coin_count,
     TIER_COIN_LIMITS,
-    TIER_DAILY_ALLOWANCES,
     AuthFactsUnavailable,
     PURCHASABLE_TIERS,
     PURCHASE_MODE,
     LIFETIME_PRICE_CENTS,
+    TIER_DISPLAY_NAMES,
+    PRICE_CENTS,
     auth_beta_facts,
     load_entitlement_profile,
+    effective_limit,
     enforce_entitlement,
     revoke_paid_tier,
     grant_lifetime_purchase,
     revoke_lifetime_purchase,
     LifetimeGrantRefused,
+    has_lifetime_flag,
+    lifetime_flag_set,
     _fresh_email,
 )
 
@@ -42,48 +47,112 @@ stripe_keys = load_stripe_keys()
 if stripe_keys.get("secret_key"):
     stripe.api_key = stripe_keys["secret_key"]
 
+def _create_lifetime_checkout(user_uid: str, user_email: str, tier: str):
+    md = {
+        "user_uid": user_uid,
+        "user_email": user_email,
+        "target_tier": tier,
+        "purchase_kind": "lifetime",
+    }
+    return stripe.checkout.Session.create(
+        mode="payment",
+        customer_email=user_email,
+        customer_creation="always",
+        client_reference_id=user_uid,
+        allow_promotion_codes=False,
+        payment_method_types=["card"],
+        line_items=[{
+            "price_data": {
+                "currency": "usd",
+                "product_data": {"name": f"Numista.AI {TIER_DISPLAY_NAMES[tier]}"},
+                "unit_amount": LIFETIME_PRICE_CENTS[tier],
+                "tax_behavior": "exclusive",
+            },
+            "quantity": 1,
+        }],
+        automatic_tax={"enabled": True},
+        metadata=md,
+        payment_intent_data={"metadata": md},
+        success_url="https://numista.ai/#/settings?stripe=success",
+        cancel_url="https://numista.ai/#/settings?stripe=cancel",
+    )
+
+
 @router.post("/create-checkout-session")
 async def api_stripe_checkout(
     req: StripeCheckoutRequest,
     _user: Dict[str, Any] = Depends(get_current_user),
 ):
     """
-    Creates a Stripe Checkout Session for Pro, Numismatist, Dealer, Estate, or Family Estate subscriptions.
-    Accepts client_reference_id = user_uid and supports promotion/coupon codes.
-    Requires a valid Firebase ID token. Stripe failures return HTTP 502 — never a mock URL.
+    Creates a Stripe Checkout Session for Copper/Silver/Platinum/Gold subscriptions
+    or Lifetime Family Estate ($500 one-time).
     """
     if not stripe.api_key:
         logger.error("Stripe checkout rejected: secret key is not configured")
         raise HTTPException(status_code=502, detail="Stripe is not configured")
 
+    user_uid = _user.get("uid") or _user.get("user_id") or ""
+    user_email = (_user.get("email") or "").strip().lower()
+    provider = (_user.get("firebase") or {}).get("sign_in_provider")
+    if provider == "anonymous" or not user_email or not _valid_uid(user_uid):
+        raise HTTPException(status_code=403, detail={"error": "sign_in_required"})
+
+    tier = (req.tier or "").strip().lower()
+    if tier not in PURCHASABLE_TIERS:
+        raise HTTPException(status_code=400, detail={"error": "tier_not_purchasable"})
+
     try:
-        user_uid = _user.get("uid") or _user.get("user_id") or ""
-        user_email = (_user.get("email") or "").strip().lower()
-        tier = req.tier.lower()
-        unit_amount = 2900 if tier in ["estate", "family_estate"] else 499
-        interval = "year" if tier in ["estate", "family_estate"] else "month"
-        
+        if PURCHASE_MODE[tier] == "payment":
+            if has_lifetime_flag(db, user_uid, user_email):
+                raise HTTPException(status_code=409, detail={"error": "already_lifetime"})
+            session = _create_lifetime_checkout(user_uid, user_email, tier)
+            return {"checkout_url": session.url, "session_id": session.id}
+
+        ent_snap = db.collection("entitlements").document(user_uid).get()
+        ent_d = (ent_snap.to_dict() or {}) if ent_snap.exists else {}
+        if ent_d.get("stripe_subscription_id"):
+            profile, _ = load_entitlement_profile(db, user_uid, user_email, with_auth_facts=False)
+            if profile.get("subscription_status") in ("active", "trialing", "past_due"):
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "error": "already_subscribed",
+                        "message": "You already have a plan. To change it, cancel in Manage Billing; you can choose a new plan when the current period ends.",
+                    },
+                )
+
+        interval = (req.interval or "").strip().lower()
+        if interval not in ("month", "year"):
+            raise HTTPException(status_code=400, detail={"error": "interval_invalid"})
+
+        md = {
+            "user_uid": user_uid,
+            "user_email": user_email,
+            "target_tier": tier,
+            "purchase_kind": "subscription",
+            "interval": interval,
+        }
         session = stripe.checkout.Session.create(
-            payment_method_types=['card'],
-            mode='subscription',
+            mode="subscription",
             customer_email=user_email,
             client_reference_id=user_uid,
-            allow_promotion_codes=True,
+            allow_promotion_codes=False,
+            payment_method_types=["card"],
             line_items=[{
-                'price_data': {
-                    'currency': 'usd',
-                    'product_data': {
-                        'name': f"Numista.AI {req.tier.capitalize()} Tier Subscription",
-                        'description': "AI Grading, Unlimited Checklists & Legal Estate Suite"
-                    },
-                    'unit_amount': unit_amount,
-                    'recurring': {'interval': interval}
+                "price_data": {
+                    "currency": "usd",
+                    "product_data": {"name": f"Numista.AI {TIER_DISPLAY_NAMES[tier]}"},
+                    "unit_amount": PRICE_CENTS[tier][interval],
+                    "tax_behavior": "exclusive",
+                    "recurring": {"interval": interval},
                 },
-                'quantity': 1,
+                "quantity": 1,
             }],
+            automatic_tax={"enabled": True},
+            metadata=md,
+            subscription_data={"metadata": md},
             success_url="https://numista.ai/#/settings?stripe=success",
             cancel_url="https://numista.ai/#/settings?stripe=cancel",
-            metadata={"user_uid": user_uid, "target_tier": tier}
         )
         return {"checkout_url": session.url, "session_id": session.id}
     except HTTPException:
@@ -98,39 +167,29 @@ async def api_stripe_customer_portal(
 ):
     """
     Generates a self-serve Stripe Customer Portal session link for plan management.
-    Requires a valid Firebase ID token. User identity comes from the token only —
-    query/body user_email is intentionally NOT accepted (prevents IDOR).
-    Stripe failures return HTTP 502 — never a mock URL.
     """
     if not stripe.api_key:
         logger.error("Stripe customer portal rejected: secret key is not configured")
         raise HTTPException(status_code=502, detail="Stripe is not configured")
 
-    user_email = (current_user.get("email") or "").strip().lower()
-    uid        = current_user.get("uid") or current_user.get("user_id") or user_email
+    uid = current_user.get("uid") or current_user.get("user_id") or ""
+    if not _valid_uid(uid):
+        raise HTTPException(status_code=404, detail={"error": "no_billing_account"})
 
     try:
-        target_id = uid or user_email
-        stripe_customer_id = None
-        user_doc_ref = db.collection("users").document(target_id)
-        user_doc = user_doc_ref.get()
-        if user_doc.exists:
-            stripe_customer_id = (user_doc.to_dict() or {}).get("stripe_customer_id")
+        ent_snap = db.collection("entitlements").document(uid).get()
+        cid = (ent_snap.to_dict() or {}).get("stripe_customer_id") if ent_snap.exists else None
+        if not _is_id(cid, "cus_"):
+            raise HTTPException(status_code=404, detail={"error": "no_billing_account"})
 
-        if not stripe_customer_id:
-            existing = stripe.Customer.list(email=user_email, limit=1)
-            if existing.data:
-                stripe_customer_id = existing.data[0].id
-            else:
-                new_cust = stripe.Customer.create(email=user_email, metadata={"uid": target_id})
-                stripe_customer_id = new_cust.id
-            user_doc_ref.set({"stripe_customer_id": stripe_customer_id}, merge=True)
-
-        if not stripe_customer_id:
-            raise HTTPException(status_code=502, detail="Unable to resolve Stripe customer")
+        cust_snap = db.collection("stripe_customers").document(cid).get()
+        if not cust_snap.exists:
+            raise HTTPException(status_code=404, detail={"error": "no_billing_account"})
+        if (cust_snap.to_dict() or {}).get("uid") != uid:
+            raise HTTPException(status_code=403, detail={"error": "billing_account_mismatch"})
 
         portal_session = stripe.billing_portal.Session.create(
-            customer=stripe_customer_id,
+            customer=cid,
             return_url="https://numista.ai/#/settings"
         )
         return {"portal_url": portal_session.url}
@@ -139,6 +198,35 @@ async def api_stripe_customer_portal(
     except Exception:
         logger.exception("Failed to generate Stripe Customer Portal session")
         raise HTTPException(status_code=502, detail="Unable to create Stripe customer portal session")
+
+def _own_status(uid: str, caller_uid: str, caller_email: str, sign_in_provider: Optional[str]) -> Dict[str, Any]:
+    profile, ent = load_entitlement_profile(
+        db,
+        caller_uid,
+        caller_email or None,
+        sign_in_provider=sign_in_provider,
+        with_auth_facts=True,
+    )
+    tier = get_user_tier(profile)
+    allowance = get_user_allowance(profile)
+    now_ts = time.time()
+    coin_limit = effective_limit(profile, ent, now_ts, item="coins")
+    ai_allowance = {"deepdive": allowance["deepdive"], "invoice_scan": allowance["invoice_scan"]}
+    coin_count = get_coin_count(uid)
+    return {
+        "uid": uid,
+        "stripe_tier": tier,
+        "subscription_status": profile.get("subscription_status", "active"),
+        "grace_period_until": profile.get("grace_period_until"),
+        "coin_count": coin_count,
+        "coin_limit": coin_limit,
+        "unlimited": coin_limit is None,
+        "daily_ai_allowance": ai_allowance,
+        "deepdive_count": profile.get("deepdive_count", 0),
+        "invoice_scan_count": profile.get("invoice_scan_count", 0),
+        "lifetime_family_estate": lifetime_flag_set(profile),
+    }
+
 
 @router.get("/subscription-status")
 async def api_subscription_status(
@@ -156,8 +244,14 @@ async def api_subscription_status(
             raise HTTPException(status_code=403, detail="Forbidden")
     try:
         is_own = uid.strip() == caller_uid or uid.strip().lower() == caller_email
-        auth_uid = caller_uid if is_own else (uid.strip() if "@" not in uid else None)
         sign_in_provider = (_user.get("firebase") or {}).get("sign_in_provider") if is_own else None
+        if is_own and _valid_uid(caller_uid):
+            try:
+                return await run_in_threadpool(_own_status, uid, caller_uid, caller_email, sign_in_provider)
+            except AuthFactsUnavailable:
+                raise HTTPException(status_code=503, detail="Account check unavailable, try again")
+
+        auth_uid = caller_uid if is_own else (uid.strip() if "@" not in uid else None)
         try:
             profile = get_user_profile(uid, uid_for_auth=auth_uid, sign_in_provider=sign_in_provider)
         except AuthFactsUnavailable:
@@ -179,6 +273,7 @@ async def api_subscription_status(
             "daily_ai_allowance": ai_allowance,
             "deepdive_count": profile.get("deepdive_count", 0),
             "invoice_scan_count": profile.get("invoice_scan_count", 0),
+            "lifetime_family_estate": lifetime_flag_set(profile),
         }
     except HTTPException:
         raise
@@ -333,6 +428,15 @@ def _invoice_payment_intents(obj):
     return _from(listed.get("data"))
 
 
+def _session_amounts(obj):
+    return {
+        "amount_subtotal": obj.get("amount_subtotal"),
+        "amount_tax": (obj.get("total_details") or {}).get("amount_tax"),
+        "amount_total": obj.get("amount_total"),
+        "currency": (obj.get("currency") or "").lower(),
+    }
+
+
 def _grant_subscription(db, obj, md, uid, now):
     """§5.4 steps 2-8 (subscription kind)."""
     if md.get("purchase_kind") != "subscription":
@@ -346,6 +450,10 @@ def _grant_subscription(db, obj, md, uid, now):
         return _failed("tier_not_purchasable")
     if PURCHASE_MODE[tier] != "subscription":
         return _failed("tier_mode_mismatch")
+    exp = PRICE_CENTS.get(tier, {}).get(md.get("interval"))
+    if exp is None or obj.get("amount_subtotal") != exp or (obj.get("currency") or "").lower() != "usd":
+        return _failed("amount_mismatch")
+    amounts = _session_amounts(obj)
     sub_id, cid = obj.get("subscription"), obj.get("customer")
     if not (_is_id(sub_id, "sub_") and _is_id(cid, "cus_")):
         return _failed("grant_ids_missing")
@@ -380,7 +488,7 @@ def _grant_subscription(db, obj, md, uid, now):
         if _is_id(pi, "pi_"):
             t.set(db.collection("stripe_payments").document(pi),
                   {"uid": uid, "kind": "subscription", "tier": tier, "subscription_id": sub_id,
-                   "invoice_id": None, "granted": True, "created_at": iso_now}, merge=True)
+                   "invoice_id": None, **amounts, "granted": True, "created_at": iso_now}, merge=True)
         return "ok"
 
     if _tg._run_txn(db, _txn) == "customer_uid_conflict":
@@ -401,8 +509,9 @@ def _grant_lifetime(db, obj, md, uid, now):
     tier = (md.get("target_tier") or "").lower()
     if PURCHASE_MODE.get(tier) != "payment":
         return _failed("tier_not_purchasable")
-    if obj.get("amount_total") != LIFETIME_PRICE_CENTS[tier] or (obj.get("currency") or "").lower() != "usd":
+    if obj.get("amount_subtotal") != LIFETIME_PRICE_CENTS[tier] or (obj.get("currency") or "").lower() != "usd":
         return _failed("amount_mismatch")
+    amounts = _session_amounts(obj)
     pi = obj.get("payment_intent")
     cid = obj.get("customer")
     if not _is_id(pi, "pi_") or not (cid is None or _is_id(cid, "cus_")):
@@ -417,7 +526,7 @@ def _grant_lifetime(db, obj, md, uid, now):
         return _failed("grant_anonymous_uid")
     email = (md.get("user_email") or obj.get("customer_email") or "").strip().lower() or None
     try:
-        result = grant_lifetime_purchase(db, uid, email, pi, cid, tier, now)
+        result = grant_lifetime_purchase(db, uid, email, pi, cid, tier, now, amounts)
     except LifetimeGrantRefused as e:
         return _failed(e.reason)
     out = _done()
@@ -530,6 +639,14 @@ def _handle_payment_failed(db, obj, now):
         return _failed("renewal_uid_unknown")
     email, old = _post_grant_email(db, uid)
     out = _done()
+    items = ((obj.get("items") or {}).get("data") or [])
+    if items:
+        price = (items[0].get("price") or {})
+        unit_amount = price.get("unit_amount")
+        interval = (price.get("recurring") or {}).get("interval")
+        meta_tier = ((obj.get("metadata") or {}).get("target_tier") or "").lower()
+        if meta_tier in PRICE_CENTS and unit_amount != PRICE_CENTS.get(meta_tier, {}).get(interval):
+            _add_review(out, ["price_tier_mismatch"])
     grace = datetime.fromtimestamp(float(now), timezone.utc) + timedelta(days=3)
 
     def _txn(t):
@@ -560,6 +677,14 @@ def _handle_subscription_updated(db, obj, now):
         return _done(reason="stale_after_revoke")
     email, old = _post_grant_email(db, uid)
     out = _done()
+    items = ((obj.get("items") or {}).get("data") or [])
+    if items:
+        price = (items[0].get("price") or {})
+        unit_amount = price.get("unit_amount")
+        interval = (price.get("recurring") or {}).get("interval")
+        meta_tier = ((obj.get("metadata") or {}).get("target_tier") or "").lower()
+        if meta_tier in PRICE_CENTS and unit_amount != PRICE_CENTS.get(meta_tier, {}).get(interval):
+            _add_review(out, ["price_tier_mismatch"])
 
     def _txn(t):
         for ref in _user_refs(db, uid, email):              # status fields only; never stripe_tier

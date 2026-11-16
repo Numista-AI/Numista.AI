@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import tier_gatekeeper
+import routes.payment_routes as payment_routes
 from main import app  # as tests/test_idor_fixes.py:18
 from routes.deps import get_current_user  # as tests/test_idor_fixes.py:19
 from tier_gatekeeper import (
@@ -43,7 +44,7 @@ def fake_db():
     snap.exists = False
     snap.to_dict.return_value = None
     db.collection.return_value.document.return_value.get.return_value = snap
-    with patch.object(tier_gatekeeper, "db", db):
+    with patch.object(tier_gatekeeper, "db", db), patch.object(payment_routes, "db", db):
         yield db, snap
 
 
@@ -270,7 +271,6 @@ def test_l5_check_and_enforce_coin_limit():
     with (
         patch("tier_gatekeeper.get_user_profile", return_value={}),
         patch("tier_gatekeeper.get_coin_count", return_value=11),
-        patch("tier_gatekeeper.create_upgrade_checkout_session", return_value=None),
     ):
         with pytest.raises(HTTPException) as exc:
             check_and_enforce_coin_limit("u1")
@@ -451,7 +451,7 @@ def test_r6_auth_down_returns_503(fake_db, no_count):
 def test_r7_loader_raises_returns_503(fake_db, no_count):
     app.dependency_overrides[get_current_user] = lambda: _tok("user_A", "user_a@example.com")
     client = TestClient(app, raise_server_exceptions=False)
-    with patch("routes.payment_routes.get_user_profile", side_effect=AuthFactsUnavailable("x")):
+    with patch("routes.payment_routes._own_status", side_effect=AuthFactsUnavailable("x")):
         resp = client.get("/api/stripe/subscription-status?uid=user_A")
     assert resp.status_code == 503
 

@@ -608,13 +608,19 @@ def ev_doc(fdb, eid):
 
 
 def session(uid="uid_P", kind="subscription", tier="estate", mode="subscription", paid="paid",
-            sub="sub_1", cus="cus_1", email="p@x.com", pi=None, **extra):
+            sub="sub_1", cus="cus_1", email="p@x.com", pi=None, interval="month",
+            amount_subtotal=None, currency="usd", **extra):
     md = {"user_uid": uid, "user_email": email, "target_tier": tier}
+    if interval is not None:
+        md["interval"] = interval
     if kind is not None:
         md["purchase_kind"] = kind
+    if amount_subtotal is None:
+        amount_subtotal = tier_gatekeeper.PRICE_CENTS.get((tier or "").lower(), {}).get(interval, 1599)
     obj = {"id": "cs_test_1", "object": "checkout.session", "client_reference_id": uid, "metadata": md,
            "mode": mode, "payment_status": paid, "subscription": sub, "customer": cus,
-           "customer_email": email, "payment_intent": pi}
+           "customer_email": email, "payment_intent": pi,
+           "amount_subtotal": amount_subtotal, "amount_total": amount_subtotal, "currency": currency}
     obj.update(extra)
     return obj
 
@@ -623,7 +629,8 @@ def lifetime_session(uid="uid_P", pi="pi_L", cus="cus_L", email="p@x.com", amoun
                      mode="payment", paid="paid", tier="family_estate", **extra):
     md = {"user_uid": uid, "user_email": email, "target_tier": tier, "purchase_kind": "lifetime"}
     obj = {"id": "cs_test_L", "object": "checkout.session", "client_reference_id": uid, "metadata": md,
-           "mode": mode, "payment_status": paid, "amount_total": amount, "currency": currency,
+           "mode": mode, "payment_status": paid, "amount_subtotal": amount, "amount_total": amount,
+           "currency": currency,
            "payment_intent": pi, "customer": cus, "customer_email": email, "subscription": None}
     obj.update(extra)
     return obj
@@ -1547,3 +1554,326 @@ def test_T_SAG2_cancel_nulls_both_uid_and_email_docs_and_reverts_to_free(fdb, re
     assert "stripe_tier" in u_em and u_em["stripe_tier"] is None
     profile, ent = load_entitlement_profile(fdb, "uid_P", "p@x.com")
     assert effective_limit(profile, ent, NOW) == 10
+
+
+# ==============================================================================
+# C3: Checkout create, price cross-check, Stripe Tax, portal, seller removal
+# ==============================================================================
+
+def _co_client(fdb, uid="uid_P", email="p@x.com", provider="password"):
+    from fastapi.testclient import TestClient
+    from main import app
+    from routes.deps import get_current_user
+    tok = {"uid": uid, "user_id": uid, "email": email, "firebase": {"sign_in_provider": provider}}
+    app.dependency_overrides[get_current_user] = lambda: tok
+    return TestClient(app, raise_server_exceptions=False), app
+
+
+@pytest.mark.parametrize("tier", ["pro", "numismatist", "dealer", "estate"])
+@pytest.mark.parametrize("interval", ["month", "year"])
+def test_T_CO_1_subscription_checkout_kwargs(fdb, tier, interval):
+    client, app = _co_client(fdb)
+    try:
+        with patch("routes.payment_routes.stripe.api_key", "sk_test_1"), \
+             patch("routes.payment_routes.stripe.checkout.Session.create",
+                   return_value=MagicMock(url="https://checkout.stripe.com/c", id="cs_1")) as spy:
+            r = client.post("/api/stripe/create-checkout-session", json={"tier": tier, "interval": interval})
+        assert r.status_code == 200
+        kw = spy.call_args.kwargs
+        assert kw["mode"] == "subscription"
+        assert kw["client_reference_id"] == "uid_P"
+        assert kw["customer_email"] == "p@x.com"
+        assert kw["allow_promotion_codes"] is False
+        assert kw["automatic_tax"] == {"enabled": True}
+        assert "customer" not in kw and "customer_update" not in kw
+        pd = kw["line_items"][0]["price_data"]
+        assert pd["currency"] == "usd"
+        assert pd["unit_amount"] == tier_gatekeeper.PRICE_CENTS[tier][interval]
+        assert pd["tax_behavior"] == "exclusive"
+        assert pd["recurring"] == {"interval": interval}
+        exp_md = {"user_uid": "uid_P", "user_email": "p@x.com", "target_tier": tier,
+                  "purchase_kind": "subscription", "interval": interval}
+        assert kw["metadata"] == exp_md
+        assert kw["subscription_data"]["metadata"] == exp_md
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_T_CO_2_estate_year_15000_and_no_2900_in_codebase(fdb):
+    import pathlib
+    client, app = _co_client(fdb)
+    try:
+        with patch("routes.payment_routes.stripe.api_key", "sk_test_1"), \
+             patch("routes.payment_routes.stripe.checkout.Session.create",
+                   return_value=MagicMock(url="https://checkout.stripe.com/c", id="cs_1")) as spy:
+            r = client.post("/api/stripe/create-checkout-session", json={"tier": "estate", "interval": "year"})
+        assert r.status_code == 200
+        assert spy.call_args.kwargs["line_items"][0]["price_data"]["unit_amount"] == 15000
+    finally:
+        app.dependency_overrides.clear()
+    root = pathlib.Path(__file__).resolve().parents[1]
+    for target in [root / "tier_gatekeeper.py", *(root / "routes").rglob("*.py")]:
+        assert "2900" not in target.read_text(encoding="utf-8", errors="ignore"), str(target)
+
+
+def test_T_CO_3_lifetime_checkout_kwargs(fdb):
+    client, app = _co_client(fdb)
+    try:
+        with patch("routes.payment_routes.stripe.api_key", "sk_test_1"), \
+             patch("routes.payment_routes.stripe.checkout.Session.create",
+                   return_value=MagicMock(url="https://checkout.stripe.com/c", id="cs_L")) as spy:
+            r = client.post("/api/stripe/create-checkout-session", json={"tier": "family_estate"})
+        assert r.status_code == 200
+        kw = spy.call_args.kwargs
+        assert kw["mode"] == "payment"
+        assert kw["customer_creation"] == "always"
+        assert kw["automatic_tax"] == {"enabled": True}
+        pd = kw["line_items"][0]["price_data"]
+        assert pd["unit_amount"] == 50000
+        assert pd["tax_behavior"] == "exclusive"
+        assert "recurring" not in pd
+        assert kw["payment_intent_data"]["metadata"]["purchase_kind"] == "lifetime"
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("bad_tier", ["sovereign", "power_user", "founding_beta", "gold", ""])
+def test_T_CO_4_unsellable_tier_400(fdb, bad_tier):
+    client, app = _co_client(fdb)
+    try:
+        with patch("routes.payment_routes.stripe.api_key", "sk_test_1"), \
+             patch("routes.payment_routes.stripe.checkout.Session.create") as spy:
+            r = client.post("/api/stripe/create-checkout-session", json={"tier": bad_tier})
+        assert r.status_code == 400
+        spy.assert_not_called()
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("uid,email,provider", [
+    ("uid_anon", "a@x.com", "anonymous"),
+    ("uid_noemail", "", "password"),
+    ("bad@uid", "a@x.com", "password"),
+])
+def test_T_CO_5_guest_or_no_email_403(fdb, uid, email, provider):
+    client, app = _co_client(fdb, uid=uid, email=email, provider=provider)
+    try:
+        with patch("routes.payment_routes.stripe.api_key", "sk_test_1"), \
+             patch("routes.payment_routes.stripe.checkout.Session.create") as spy:
+            r = client.post("/api/stripe/create-checkout-session", json={"tier": "pro"})
+        assert r.status_code == 403
+        assert r.json()["detail"]["error"] == "sign_in_required"
+        spy.assert_not_called()
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_T_CO_6_ignores_body_user_email_and_extras(fdb):
+    client, app = _co_client(fdb, uid="uid_tok", email="tok@x.com")
+    try:
+        with patch("routes.payment_routes.stripe.api_key", "sk_test_1"), \
+             patch("routes.payment_routes.stripe.checkout.Session.create",
+                   return_value=MagicMock(url="https://checkout.stripe.com/c", id="cs_1")) as spy:
+            r = client.post("/api/stripe/create-checkout-session",
+                            json={"tier": "pro", "user_email": "evil@x.com", "beta_special": True})
+        assert r.status_code == 200
+        kw = spy.call_args.kwargs
+        assert kw["client_reference_id"] == "uid_tok"
+        assert kw["customer_email"] == "tok@x.com"
+        assert kw["metadata"]["purchase_kind"] == "subscription"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_T_CO_7_already_subscribed_409(fdb):
+    fdb.seed("entitlements/uid_P", {"stripe_subscription_id": "sub_1"})
+    fdb.seed("users/uid_P", {"subscription_status": "active"})
+    client, app = _co_client(fdb)
+    try:
+        with patch("routes.payment_routes.stripe.api_key", "sk_test_1"), \
+             patch("routes.payment_routes.stripe.checkout.Session.create") as spy:
+            r = client.post("/api/stripe/create-checkout-session", json={"tier": "pro"})
+        assert r.status_code == 409
+        assert r.json()["detail"]["error"] == "already_subscribed"
+        spy.assert_not_called()
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_T_CO_8_already_lifetime_409(fdb):
+    fdb.seed("users/uid_P", {"is_lifetime_family_estate": True})
+    client, app = _co_client(fdb)
+    try:
+        with patch("routes.payment_routes.stripe.api_key", "sk_test_1"), \
+             patch("routes.payment_routes.stripe.checkout.Session.create") as spy:
+            r = client.post("/api/stripe/create-checkout-session", json={"tier": "family_estate"})
+        assert r.status_code == 409
+        assert r.json()["detail"]["error"] == "already_lifetime"
+        spy.assert_not_called()
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_T_CO_9_bad_interval_400(fdb):
+    client, app = _co_client(fdb)
+    try:
+        with patch("routes.payment_routes.stripe.api_key", "sk_test_1"), \
+             patch("routes.payment_routes.stripe.checkout.Session.create") as spy:
+            r = client.post("/api/stripe/create-checkout-session", json={"tier": "pro", "interval": "week"})
+        assert r.status_code == 400
+        spy.assert_not_called()
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_T_CO_10_stripe_exception_502(fdb):
+    client, app = _co_client(fdb)
+    try:
+        with patch("routes.payment_routes.stripe.api_key", "sk_test_1"), \
+             patch("routes.payment_routes.stripe.checkout.Session.create", side_effect=RuntimeError("boom")):
+            r = client.post("/api/stripe/create-checkout-session", json={"tier": "pro"})
+        assert r.status_code == 502
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_T_NONUS_1_no_country_restriction_kwargs(fdb):
+    client, app = _co_client(fdb)
+    try:
+        with patch("routes.payment_routes.stripe.api_key", "sk_test_1"), \
+             patch("routes.payment_routes.stripe.checkout.Session.create",
+                   return_value=MagicMock(url="https://checkout.stripe.com/c", id="cs_1")) as spy:
+            r = client.post("/api/stripe/create-checkout-session", json={"tier": "pro"})
+        assert r.status_code == 200
+        kw = spy.call_args.kwargs
+        assert kw["automatic_tax"] == {"enabled": True}
+        for forbidden in ("billing_address_collection", "shipping_address_collection", "allowed_countries", "country"):
+            assert forbidden not in kw
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_T_NONUS_2_non_us_buyers_granted_never_refunded(fdb, recs, spies):
+    recs["uid_P"] = POST("p@x.com")
+    r1, eid1 = post_event("checkout.session.completed",
+                          session(tier="pro", customer_details={"address": {"country": "DE"}}))
+    assert r1.status_code == 200 and ev_doc(fdb, eid1)["status"] == "done"
+    assert fdb.doc("users/uid_P")["stripe_tier"] == "pro"
+    r2, eid2 = post_event("checkout.session.completed",
+                          lifetime_session(customer_details={"address": {"country": "GB"}}))
+    assert r2.status_code == 200 and ev_doc(fdb, eid2)["status"] == "done"
+    assert fdb.doc("users/uid_P")["is_lifetime_family_estate"] is True
+    spies["refund"].assert_not_called()
+    spies["sub_cancel"].assert_not_called()
+
+
+def test_T_PRICE_1_subtotal_mismatch_fails_without_grant(fdb, recs, spies):
+    recs["uid_P"] = POST("p@x.com")
+    r, eid = post_event("checkout.session.completed", session(tier="estate", amount_subtotal=499))
+    assert r.status_code == 200
+    ev = ev_doc(fdb, eid)
+    assert ev["status"] == "failed" and ev["reason"] == "amount_mismatch"
+    assert fdb.doc("users/uid_P") is None
+
+
+def test_T_TAX_1_records_subtotal_tax_total_on_subscription_and_lifetime(fdb, recs, spies):
+    recs["uid_P"] = POST("p@x.com")
+    r1, eid1 = post_event("checkout.session.completed",
+                          session(tier="numismatist", pi="pi_S", amount_subtotal=899,
+                                  amount_total=962, total_details={"amount_tax": 63}))
+    assert r1.status_code == 200 and ev_doc(fdb, eid1)["status"] == "done"
+    p_sub = fdb.doc("stripe_payments/pi_S")
+    assert p_sub["amount_subtotal"] == 899 and p_sub["amount_tax"] == 63 and p_sub["amount_total"] == 962
+
+    r2, eid2 = post_event("checkout.session.completed",
+                          lifetime_session(pi="pi_L2", amount=50000, amount_total=53500,
+                                           total_details={"amount_tax": 3500}))
+    assert r2.status_code == 200 and ev_doc(fdb, eid2)["status"] == "done"
+    life = fdb.doc("entitlements/uid_P")["lifetime"]
+    p_life = fdb.doc("stripe_payments/pi_L2")
+    for row in (life, p_life):
+        assert row["amount_subtotal"] == 50000
+        assert row["amount_tax"] == 3500
+        assert row["amount_total"] == 53500
+        assert row["currency"] == "usd"
+
+
+def test_T_TAX_2_tax_cannot_mask_wrong_tier(fdb, recs, spies):
+    recs["uid_P"] = POST("p@x.com")
+    r, eid = post_event("checkout.session.completed",
+                        session(tier="estate", amount_subtotal=899, amount_total=1599,
+                                total_details={"amount_tax": 700}))
+    assert ev_doc(fdb, eid)["status"] == "failed" and ev_doc(fdb, eid)["reason"] == "amount_mismatch"
+
+
+def test_T_PRICE_2_missing_interval_fails_amount_mismatch(fdb, recs, spies):
+    recs["uid_P"] = POST("p@x.com")
+    r, eid = post_event("checkout.session.completed", session(tier="pro", interval=None, amount_subtotal=499))
+    assert ev_doc(fdb, eid)["status"] == "failed" and ev_doc(fdb, eid)["reason"] == "amount_mismatch"
+
+
+def test_T_PRICE_3_subscription_updated_price_mismatch_flags_review(fdb, recs, spies):
+    grant_gold(fdb, recs)
+    sub_obj = subscription(metadata={"target_tier": "estate"})
+    sub_obj["items"] = {"data": [{"price": {"unit_amount": 499, "recurring": {"interval": "month"}}}]}
+    r, eid = post_event("customer.subscription.updated", sub_obj)
+    assert r.status_code == 200
+    ev = ev_doc(fdb, eid)
+    assert ev["status"] == "done"
+    assert "price_tier_mismatch" in (ev.get("review_reasons") or [])
+    assert fdb.doc("users/uid_P")["stripe_tier"] == "estate"
+
+
+def test_T_PORTAL_1_verified_map_opens_portal(fdb):
+    fdb.seed("entitlements/uid_P", {"stripe_customer_id": "cus_1"})
+    fdb.seed("stripe_customers/cus_1", {"uid": "uid_P"})
+    client, app = _co_client(fdb)
+    try:
+        with patch("routes.payment_routes.stripe.api_key", "sk_test_1"), \
+             patch("routes.payment_routes.stripe.billing_portal.Session.create",
+                   return_value=MagicMock(url="https://billing.stripe.com/p")) as spy:
+            r = client.post("/api/stripe/create-customer-portal")
+        assert r.status_code == 200
+        assert spy.call_args.kwargs["customer"] == "cus_1"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_T_PORTAL_2_mismatch_uid_returns_403(fdb):
+    fdb.seed("entitlements/uid_P", {"stripe_customer_id": "cus_1"})
+    fdb.seed("stripe_customers/cus_1", {"uid": "uid_OTHER"})
+    client, app = _co_client(fdb)
+    try:
+        with patch("routes.payment_routes.stripe.api_key", "sk_test_1"), \
+             patch("routes.payment_routes.stripe.billing_portal.Session.create") as spy:
+            r = client.post("/api/stripe/create-customer-portal")
+        assert r.status_code == 403
+        assert r.json()["detail"]["error"] == "billing_account_mismatch"
+        spy.assert_not_called()
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_T_PORTAL_3_no_entitlements_404_no_customer_list_or_create(fdb):
+    client, app = _co_client(fdb)
+    try:
+        with patch("routes.payment_routes.stripe.api_key", "sk_test_1"), \
+             patch("routes.payment_routes.stripe.Customer.list") as list_spy, \
+             patch("routes.payment_routes.stripe.Customer.create") as create_spy:
+            r = client.post("/api/stripe/create-customer-portal")
+        assert r.status_code == 404
+        list_spy.assert_not_called()
+        create_spy.assert_not_called()
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_T_SELLER_1_second_seller_deleted_and_upgrade_url_none(fdb):
+    assert hasattr(tier_gatekeeper, "create_upgrade_checkout_session") is False
+    from fastapi import HTTPException
+    with patch.object(tier_gatekeeper, "get_user_profile", return_value={"stripe_tier": "free"}), \
+         patch.object(tier_gatekeeper, "get_coin_count", return_value=15):
+        with pytest.raises(HTTPException) as exc:
+            tier_gatekeeper.check_and_enforce_coin_limit("uid_P")
+    assert exc.value.status_code == 403
+    assert exc.value.detail["upgrade_url"] is None

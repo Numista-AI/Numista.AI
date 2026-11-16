@@ -298,39 +298,6 @@ def get_coin_count(user_identifier: str) -> int:
 # 💳 STRIPE CHECKOUT & PORTAL SESSIONS
 # ==============================================================================
 
-def create_upgrade_checkout_session(user_id: str, email: str, target_tier: str, success_url: str, cancel_url: str) -> str:
-    # NET-827 core (E-1): this helper sells subscription tiers only; Lifetime Family Estate is a
-    # one-time purchase made by the checkout route. Refuse before any Stripe call.
-    if PURCHASE_MODE.get((target_tier or "").lower()) != "subscription":
-        raise ValueError("not a subscription tier")
-    sec_key = os.getenv("STRIPE_SECRET_KEY")
-    if not sec_key:
-        raise ValueError("STRIPE_SECRET_KEY is not set in environment.")
-    stripe.api_key = sec_key
-
-    price_map = {
-        "pro": os.getenv("STRIPE_PRICE_PRO", "price_1ProMockID"),
-        "numismatist": os.getenv("STRIPE_PRICE_NUMISMATIST", "price_1NumismatistMockID"),
-        "dealer": os.getenv("STRIPE_PRICE_DEALER", "price_1DealerMockID"),
-        "estate": os.getenv("STRIPE_PRICE_ESTATE", "price_1EstateMockID"),
-        "sovereign": os.getenv("STRIPE_PRICE_SOVEREIGN", "price_1SovereignMockID"),
-    }
-
-    price_id = price_map.get(target_tier.lower(), price_map["pro"])
-
-    session = stripe.checkout.Session.create(
-        payment_method_types=["card"],
-        customer_email=email,
-        client_reference_id=user_id,
-        line_items=[{"price": price_id, "quantity": 1}],
-        mode="subscription",
-        allow_promotion_codes=True,
-        success_url=success_url,
-        cancel_url=cancel_url,
-        metadata={"user_uid": user_id, "user_email": email, "target_tier": target_tier}
-    )
-    return session.url
-
 
 def create_customer_portal_session(user_id: str, email: str, return_url: str) -> str:
     sec_key = os.getenv("STRIPE_SECRET_KEY")
@@ -379,11 +346,7 @@ def check_and_enforce_coin_limit(user_identifier: str, success_url: str = "https
         except ValueError:
             next_tier = "pro"
 
-        email = user_profile.get("email") or user_identifier
-        try:
-            checkout_link = create_upgrade_checkout_session(user_identifier, email, next_tier, success_url, cancel_url)
-        except Exception as ex:
-            checkout_link = None
+        checkout_link = None
 
         detail = {
             "error": "tier_limit_exceeded",
@@ -883,12 +846,18 @@ def _iso(now) -> str:
     return datetime.fromtimestamp(float(now), timezone.utc).isoformat()
 
 
-def grant_lifetime_purchase(db, uid, email, payment_intent, customer_id, tier, now) -> str:
+def grant_lifetime_purchase(db, uid, email, payment_intent, customer_id, tier, now, amounts=None) -> str:
     """§5.8.1 step 5. The only writer (with revoke_lifetime_purchase) of the lifetime flag
     and entitlements/{uid}.lifetime. Returns "granted", "duplicate" (a second live lifetime PI)
     or "already" (this PI was granted before). Raises LifetimeGrantRefused(reason) for
     revoked_payment / customer_uid_conflict; the handler maps it to failed + review_required."""
     iso_now = _iso(now)
+    amt = dict(amounts) if amounts is not None else {
+        "amount_subtotal": LIFETIME_PRICE_CENTS[tier],
+        "amount_tax": None,
+        "amount_total": LIFETIME_PRICE_CENTS[tier],
+        "currency": "usd",
+    }
     pay_ref = db.collection("stripe_payments").document(payment_intent)
     ent_ref = db.collection("entitlements").document(uid)
     user_ids = [uid] + ([email] if email and email != uid else [])
@@ -926,7 +895,7 @@ def grant_lifetime_purchase(db, uid, email, payment_intent, customer_id, tier, n
                            for d, _ref, snap in users}
             ent_patch["lifetime"] = {
                 "tier": "family_estate", "payment_intent": payment_intent, "customer_id": customer_id,
-                "granted_at": now, "amount_total": LIFETIME_PRICE_CENTS[tier], "currency": "usd",
+                "granted_at": now, **amt,
                 "flag_preexisting": preexisting, "extra_payment_intents": [], "revoked": None,
             }
             result = "granted"
@@ -936,7 +905,7 @@ def grant_lifetime_purchase(db, uid, email, payment_intent, customer_id, tier, n
         if cust_ref is not None:
             t.set(cust_ref, {"uid": uid}, merge=True)
         t.set(pay_ref, {"uid": uid, "kind": "lifetime", "tier": tier, "subscription_id": None,
-                        "invoice_id": None, "amount_total": LIFETIME_PRICE_CENTS[tier], "currency": "usd",
+                        "invoice_id": None, **amt,
                         "granted": True, "created_at": iso_now}, merge=True)
         return result
 
