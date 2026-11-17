@@ -22,31 +22,33 @@ ALLOWED_MINTAGE_BLANKING_CODES = frozenset({
     "NAC1.CN.US.5CENTS.X.1925.XX.BASE.8",
 })
 
-ALLOWED_SOCIAL_POST_KEYS = frozenset({
+ALLOWED_SOCIAL_POST_KEYS = (
     "platform",
     "url",
     "role",
     "date_et",
-})
+)
 
-ALLOWED_MINTAGE_KEYS = frozenset({
+ALLOWED_MINTAGE_KEYS = (
     "value",
     "label",
     "source_url",
-})
+)
 
-ALLOWED_FIGURES_METRIC_KEYS = frozenset({
+ALLOWED_FIGURES_METRIC_KEYS = (
     "value",
     "unit",
     "label",
     "source_url",
-})
+)
 
-ALLOWED_SOURCE_KEYS = frozenset({
+ALLOWED_SOURCE_KEYS = (
     "label",
     "url",
     "title",
-})
+)
+
+SCALAR_TYPES = (str, int, float, bool, type(None))
 
 STRIPPED_TOP_LEVEL_NOTE_KEYS = frozenset({
     "staff_notes",
@@ -168,13 +170,21 @@ def extract_image_field(row, field_name, allowed_keys, dropped_log, nac_code):
     return cleaned, rewrote
 
 
+def _ensure_scalar(val, context):
+    if not isinstance(val, SCALAR_TYPES):
+        raise TypeError(f"Expected scalar value at {context}, got {type(val).__name__}")
+    return val
+
+
 def copy_extra_source_urls(src_dict, dst_dict):
     if not isinstance(src_dict, dict) or not isinstance(dst_dict, dict):
-        return
+        raise TypeError("copy_extra_source_urls requires dict arguments")
     extra_keys = []
     for k in src_dict:
         m = SOURCE_URL_N_RE.match(k)
         if m and int(m.group(1)) >= 2 and src_dict[k]:
+            if not isinstance(src_dict[k], str):
+                raise TypeError(f"Expected str for {k}, got {type(src_dict[k]).__name__}")
             extra_keys.append((int(m.group(1)), k))
     for _, k in sorted(extra_keys):
         dst_dict[k] = src_dict[k]
@@ -182,28 +192,28 @@ def copy_extra_source_urls(src_dict, dst_dict):
 
 def filter_mintage_dict(val):
     if not isinstance(val, dict):
-        return copy.deepcopy(val)
-    out = {k: copy.deepcopy(val[k]) for k in ALLOWED_MINTAGE_KEYS if k in val}
+        raise TypeError(f"Expected dict for mintage, got {type(val).__name__}")
+    out = {k: _ensure_scalar(val[k], f"mintage.{k}") for k in ALLOWED_MINTAGE_KEYS if k in val}
     copy_extra_source_urls(val, out)
     return out
 
 
 def filter_figures_metric_dict(val):
     if not isinstance(val, dict):
-        return copy.deepcopy(val)
-    out = {k: copy.deepcopy(val[k]) for k in ALLOWED_FIGURES_METRIC_KEYS if k in val}
+        raise TypeError(f"Expected dict for figures metric, got {type(val).__name__}")
+    out = {k: _ensure_scalar(val[k], f"figures.*.{k}") for k in ALLOWED_FIGURES_METRIC_KEYS if k in val}
     copy_extra_source_urls(val, out)
     return out
 
 
 def filter_sources_list(val):
     if not isinstance(val, list):
-        return copy.deepcopy(val)
+        raise TypeError(f"Expected list for sources, got {type(val).__name__}")
     out = []
     for s in val:
         if not isinstance(s, dict):
-            continue
-        cleaned_s = {k: copy.deepcopy(s[k]) for k in ALLOWED_SOURCE_KEYS if k in s}
+            raise TypeError(f"Expected dict element in sources, got {type(s).__name__}")
+        cleaned_s = {k: _ensure_scalar(s[k], f"sources[].{k}") for k in ALLOWED_SOURCE_KEYS if k in s}
         if cleaned_s:
             out.append(cleaned_s)
     return out
@@ -217,12 +227,22 @@ def sanitize_social_posts(records):
                 del rec[top_key]
                 stripped_count += 1
         sp = rec.get("social_posts")
-        if isinstance(sp, list):
+        if sp is not None:
+            if not isinstance(sp, list):
+                raise TypeError(f"Expected list for social_posts, got {type(sp).__name__}")
             cleaned_sp = []
             for entry in sp:
-                if isinstance(entry, dict):
-                    stripped_count += sum(1 for k in entry if k not in ALLOWED_SOCIAL_POST_KEYS)
-                    cleaned_sp.append({k: entry[k] for k in entry if k in ALLOWED_SOCIAL_POST_KEYS})
+                if not isinstance(entry, dict):
+                    raise TypeError(f"Expected dict element in social_posts, got {type(entry).__name__}")
+                stripped_count += sum(1 for k in entry if k not in ALLOWED_SOCIAL_POST_KEYS)
+                cleaned_entry = {}
+                for k in ALLOWED_SOCIAL_POST_KEYS:
+                    if k in entry:
+                        v = entry[k]
+                        if v is not None and not isinstance(v, str):
+                            raise TypeError(f"Expected str or None for social_posts[].{k}, got {type(v).__name__}")
+                        cleaned_entry[k] = v
+                cleaned_sp.append(cleaned_entry)
             rec["social_posts"] = cleaned_sp
     return stripped_count
 
@@ -277,9 +297,12 @@ def assert_expected_counts(args, records, album_renames_count, source_rewrites_c
 
 
 def validate_report_path(report_path):
-    p = Path(report_path)
-    repo_mobile = (Path(__file__).resolve().parents[2] / "numista_mobile").resolve()
-    if "numista_mobile" in p.parts or p.resolve().is_relative_to(repo_mobile):
+    raw_norm = report_path.replace("\\", "/")
+    cleaned = "/".join(part.rstrip() for part in raw_norm.split("/"))
+    norm_parts = [p.rstrip().lower() for p in Path(os.path.normpath(cleaned)).parts]
+    repo_mobile = os.path.normpath(str((Path(__file__).resolve().parents[2] / "numista_mobile").resolve())).lower()
+    resolved_cleaned = os.path.normpath(os.path.abspath(cleaned)).lower()
+    if "numista_mobile" in norm_parts or resolved_cleaned == repo_mobile or resolved_cleaned.startswith(repo_mobile + os.sep):
         raise ValueError(f"Refusing --report path under numista_mobile/: {report_path}")
 
 

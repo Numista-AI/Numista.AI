@@ -473,3 +473,98 @@ def test_m2_report_required_and_refuses_numista_mobile(tmp_path: Path):
             "--output", str(out),
             "--report", str(abs_mobile_report),
         ])
+
+
+def test_n1_reproducible_across_pythonhashseed(tmp_path: Path):
+    """N-1: two builds with different PYTHONHASHSEED values produce byte-identical output."""
+    base_path = tmp_path / "base.json"
+    base_path.write_text(
+        json.dumps([
+            {
+                "nac_code": "NAC1.CN.US.1C.TEST.1800.P.BASE.1",
+                "mintage": {"value": 100, "label": "old", "source_url": None},
+                "figures": {"mintage": {"value": 100, "unit": "pieces", "label": "old", "source_url": None}},
+                "sources": [],
+                "social_posts": [
+                    {"date_et": "2026-11-17", "role": "launch", "url": "https://x.com/a", "platform": "x"}
+                ],
+                "is_pre_federal": False,
+                "is_placeholder": False,
+            }
+        ]),
+        encoding="utf-8",
+    )
+    fold = _write_jsonl(
+        tmp_path / "fold.jsonl",
+        [
+            {
+                "nac_code": "NAC1.CN.US.1C.TEST.1800.P.BASE.1",
+                "field": "mintage",
+                "new_value": {"source_url": "https://usmint.gov/1", "label": "Mint", "value": 200},
+            },
+            {
+                "nac_code": "NAC1.CN.US.1C.TEST.1800.P.BASE.1",
+                "field": "figures.mintage",
+                "new_value": {"source_url": "https://usmint.gov/1", "unit": "pieces", "label": "Mint", "value": 200},
+            },
+            {
+                "nac_code": "NAC1.CN.US.1C.TEST.1800.P.BASE.1",
+                "field": "sources",
+                "new_value": [{"title": "Mint Report", "url": "https://usmint.gov/1", "label": "US Mint"}],
+            },
+        ],
+    )
+    script = str(REPO_ROOT / "tools" / "catalog" / "build_public_catalog.py")
+    outputs = []
+    for seed in ("1", "2"):
+        out = tmp_path / f"out_{seed}.json"
+        rep = tmp_path / f"rep_{seed}.json"
+        env = os.environ.copy()
+        env["PYTHONHASHSEED"] = seed
+        proc = subprocess.run(
+            [
+                sys.executable, script,
+                "--mode", "fold1",
+                "--base", str(base_path),
+                "--folds", str(fold),
+                "--output", str(out),
+                "--report", str(rep),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, proc.stderr
+        outputs.append(out.read_bytes())
+    assert outputs[0] == outputs[1]
+
+
+def test_m1_fail_closed_types_and_nested_values():
+    """M-1 residual: filter_* helpers and sanitize_social_posts fail closed on wrong types/nested values."""
+    with pytest.raises(TypeError):
+        bpc.filter_mintage_dict(["gsid_x"])
+    with pytest.raises(TypeError):
+        bpc.filter_mintage_dict({"value": {"secret": "leak"}})
+    with pytest.raises(TypeError):
+        bpc.filter_mintage_dict({"value": 100, "source_url_2": {"nested": "https://bad"}})
+    with pytest.raises(TypeError):
+        bpc.filter_figures_metric_dict({"value": {"secret": "leak"}})
+    with pytest.raises(TypeError):
+        bpc.filter_sources_list("plain string sources")
+    with pytest.raises(TypeError):
+        bpc.sanitize_social_posts([{"nac_code": "X", "social_posts": [{"platform": ["x"]}]}])
+
+
+@pytest.mark.parametrize(
+    "bad_report_path",
+    [
+        "tools/../numista_mobile/build_report.json",
+        "NUMISTA_MOBILE/build_report.json",
+        "Numista_Mobile /build_report.json",
+        r"numista_mobile\foo\build_report.json",
+    ],
+)
+def test_n1_minor_normalized_report_path_refusal(bad_report_path: str):
+    """CR n-1: validate_report_path normalizes .., case, trailing spaces, and backslashes."""
+    with pytest.raises(ValueError, match="numista_mobile"):
+        bpc.validate_report_path(bad_report_path)
