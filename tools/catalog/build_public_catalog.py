@@ -15,16 +15,37 @@ import os
 import re
 import sys
 
+from pathlib import Path
+
 ALLOWED_MINTAGE_BLANKING_CODES = frozenset({
     "NAC1.CN.US.GD1.INDIANHEAD.1854.XX.TY2.1",
     "NAC1.CN.US.5CENTS.X.1925.XX.BASE.8",
 })
 
-STRIPPED_SOCIAL_NOTE_KEYS = frozenset({
-    "note",
-    "staff_note",
-    "internal_note",
-    "editor_note",
+ALLOWED_SOCIAL_POST_KEYS = frozenset({
+    "platform",
+    "url",
+    "role",
+    "date_et",
+})
+
+ALLOWED_MINTAGE_KEYS = frozenset({
+    "value",
+    "label",
+    "source_url",
+})
+
+ALLOWED_FIGURES_METRIC_KEYS = frozenset({
+    "value",
+    "unit",
+    "label",
+    "source_url",
+})
+
+ALLOWED_SOURCE_KEYS = frozenset({
+    "label",
+    "url",
+    "title",
 })
 
 STRIPPED_TOP_LEVEL_NOTE_KEYS = frozenset({
@@ -159,6 +180,35 @@ def copy_extra_source_urls(src_dict, dst_dict):
         dst_dict[k] = src_dict[k]
 
 
+def filter_mintage_dict(val):
+    if not isinstance(val, dict):
+        return copy.deepcopy(val)
+    out = {k: copy.deepcopy(val[k]) for k in ALLOWED_MINTAGE_KEYS if k in val}
+    copy_extra_source_urls(val, out)
+    return out
+
+
+def filter_figures_metric_dict(val):
+    if not isinstance(val, dict):
+        return copy.deepcopy(val)
+    out = {k: copy.deepcopy(val[k]) for k in ALLOWED_FIGURES_METRIC_KEYS if k in val}
+    copy_extra_source_urls(val, out)
+    return out
+
+
+def filter_sources_list(val):
+    if not isinstance(val, list):
+        return copy.deepcopy(val)
+    out = []
+    for s in val:
+        if not isinstance(s, dict):
+            continue
+        cleaned_s = {k: copy.deepcopy(s[k]) for k in ALLOWED_SOURCE_KEYS if k in s}
+        if cleaned_s:
+            out.append(cleaned_s)
+    return out
+
+
 def sanitize_social_posts(records):
     stripped_count = 0
     for rec in records:
@@ -168,12 +218,12 @@ def sanitize_social_posts(records):
                 stripped_count += 1
         sp = rec.get("social_posts")
         if isinstance(sp, list):
+            cleaned_sp = []
             for entry in sp:
                 if isinstance(entry, dict):
-                    for nk in list(entry.keys()):
-                        if nk in STRIPPED_SOCIAL_NOTE_KEYS:
-                            del entry[nk]
-                            stripped_count += 1
+                    stripped_count += sum(1 for k in entry if k not in ALLOWED_SOCIAL_POST_KEYS)
+                    cleaned_sp.append({k: entry[k] for k in entry if k in ALLOWED_SOCIAL_POST_KEYS})
+            rec["social_posts"] = cleaned_sp
     return stripped_count
 
 
@@ -218,25 +268,19 @@ def assert_no_greysheet_or_gsid(records):
 
 def assert_expected_counts(args, records, album_renames_count, source_rewrites_count, composition_scrub_count):
     pre_fed_count = sum(1 for r in records if r.get("is_pre_federal"))
-    if args.expect_rows is not None:
-        assert len(records) == args.expect_rows, f"Expected {args.expect_rows} records, got {len(records)}"
-    if args.expect_prefed is not None:
-        assert pre_fed_count == args.expect_prefed, (
-            f"C1 violation: Expected {args.expect_prefed} Pre-Federal records, got {pre_fed_count}"
-        )
-    if args.expect_album_renames is not None:
-        assert album_renames_count == args.expect_album_renames, (
-            f"Expected {args.expect_album_renames} album renames, got {album_renames_count}"
-        )
-    if args.expect_source_rewrites is not None:
-        assert source_rewrites_count == args.expect_source_rewrites, (
-            f"Expected {args.expect_source_rewrites} source rewrites, got {source_rewrites_count}"
-        )
-    if args.expect_composition_scrubs is not None:
-        assert composition_scrub_count == args.expect_composition_scrubs, (
-            f"Expected {args.expect_composition_scrubs} composition scrubs, got {composition_scrub_count}"
-        )
+    if args.expect_rows is not None and len(records) != args.expect_rows: raise ValueError(f"Expected {args.expect_rows} records, got {len(records)}")
+    if args.expect_prefed is not None and pre_fed_count != args.expect_prefed: raise ValueError(f"C1 violation: Expected {args.expect_prefed} Pre-Federal records, got {pre_fed_count}")
+    if args.expect_album_renames is not None and album_renames_count != args.expect_album_renames: raise ValueError(f"Expected {args.expect_album_renames} album renames, got {album_renames_count}")
+    if args.expect_source_rewrites is not None and source_rewrites_count != args.expect_source_rewrites: raise ValueError(f"Expected {args.expect_source_rewrites} source rewrites, got {source_rewrites_count}")
+    if args.expect_composition_scrubs is not None and composition_scrub_count != args.expect_composition_scrubs: raise ValueError(f"Expected {args.expect_composition_scrubs} composition scrubs, got {composition_scrub_count}")
     return pre_fed_count
+
+
+def validate_report_path(report_path):
+    p = Path(report_path)
+    repo_mobile = (Path(__file__).resolve().parents[2] / "numista_mobile").resolve()
+    if "numista_mobile" in p.parts or p.resolve().is_relative_to(repo_mobile):
+        raise ValueError(f"Refusing --report path under numista_mobile/: {report_path}")
 
 
 def write_output_and_report(records, output_path, report_path, report_data):
@@ -418,7 +462,7 @@ def run_full_mode(args):
         args, records, album_renames_count, source_rewrites_count, composition_scrub_count
     )
 
-    report_path = args.report or os.path.join(os.path.dirname(os.path.abspath(args.output)), "build_report.json")
+    report_path = args.report
     report_data = {
         "mode": "full",
         "input_md5": input_md5,
@@ -439,15 +483,15 @@ def run_full_mode(args):
 
 def _apply_fold_field(rec, field_name, new_value):
     if field_name == "mintage":
-        rec["mintage"] = copy.deepcopy(new_value)
+        rec["mintage"] = filter_mintage_dict(new_value)
     elif field_name == "figures.mintage":
         if rec.get("figures") is None:
             rec["figures"] = {}
-        rec["figures"]["mintage"] = copy.deepcopy(new_value)
+        rec["figures"]["mintage"] = filter_figures_metric_dict(new_value)
     elif field_name == "history":
         rec["history"] = new_value
     elif field_name == "sources":
-        rec["sources"] = copy.deepcopy(new_value)
+        rec["sources"] = filter_sources_list(new_value)
     elif field_name == "social_posts[0].note":
         sp = rec.get("social_posts")
         if isinstance(sp, list) and len(sp) > 0 and isinstance(sp[0], dict):
@@ -544,7 +588,7 @@ def run_fold1_mode(args):
 
     pre_fed_count = assert_expected_counts(args, records, 0, 0, 0)
 
-    report_path = args.report or os.path.join(os.path.dirname(os.path.abspath(args.output)), "build_report.json")
+    report_path = args.report
     report_data = {
         "mode": "fold1",
         "input_md5": base_md5,
@@ -571,7 +615,7 @@ def build_arg_parser():
     parser.add_argument("--base", help="Base live catalog JSON path (required for --mode fold1)")
     parser.add_argument("--folds", nargs="+", help="Ordered fold manifest JSONL paths (for --mode fold1)")
     parser.add_argument("--codes", help="Optional NAC code file or comma-separated list (for --mode fold1)")
-    parser.add_argument("--report", help="Optional build_report.json output path")
+    parser.add_argument("--report", required=True, help="Required build_report.json output path (must not be under numista_mobile/)")
     parser.add_argument("--expect-rows", type=int, default=None)
     parser.add_argument("--expect-prefed", type=int, default=None)
     parser.add_argument("--expect-album-renames", type=int, default=None)
@@ -583,6 +627,7 @@ def build_arg_parser():
 def main(argv=None):
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+    validate_report_path(args.report)
     if args.mode == "full":
         if not args.input:
             parser.error("--input is required when --mode full")

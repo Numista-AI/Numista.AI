@@ -350,3 +350,126 @@ def test_fixture6_exact_privacy_whitelist():
     assert pgv.validate_whitelist_format(pgv.EXACT_WHITELIST) is True
     with pytest.raises(ValueError, match="Wildcard"):
         pgv.validate_whitelist_format(["loc.gov/*"])
+
+
+def test_m1_unknown_keys_dropped_by_allowlist(tmp_path: Path):
+    """M-1: unknown keys in social_posts, mintage, figures.mintage, and sources are dropped."""
+    base_path = tmp_path / "base.json"
+    base_path.write_text(
+        json.dumps([
+            {
+                "nac_code": "NAC1.CN.US.1C.TEST.1800.P.BASE.1",
+                "mintage": {"value": 100, "label": "old", "source_url": None},
+                "figures": {"mintage": {"value": 100, "unit": "pieces", "label": "old", "source_url": None}},
+                "sources": [],
+                "social_posts": [
+                    {
+                        "platform": "x",
+                        "url": "https://x.com/example",
+                        "role": "launch",
+                        "date_et": "2026-11-17",
+                        "unexpected_social_key": "MUST_BE_DROPPED",
+                    }
+                ],
+                "is_pre_federal": False,
+                "is_placeholder": False,
+            }
+        ]),
+        encoding="utf-8",
+    )
+    fold = _write_jsonl(
+        tmp_path / "fold_m1.jsonl",
+        [
+            {
+                "nac_code": "NAC1.CN.US.1C.TEST.1800.P.BASE.1",
+                "field": "mintage",
+                "new_value": {
+                    "value": 200,
+                    "label": "Mint",
+                    "source_url": "https://usmint.gov/1",
+                    "source_url_2": "https://usmint.gov/2",
+                    "unexpected_mintage_key": "MUST_BE_DROPPED",
+                },
+            },
+            {
+                "nac_code": "NAC1.CN.US.1C.TEST.1800.P.BASE.1",
+                "field": "figures.mintage",
+                "new_value": {
+                    "value": 200,
+                    "unit": "pieces",
+                    "label": "Mint",
+                    "source_url": "https://usmint.gov/1",
+                    "source_url_2": "https://usmint.gov/2",
+                    "unexpected_fig_key": "MUST_BE_DROPPED",
+                },
+            },
+            {
+                "nac_code": "NAC1.CN.US.1C.TEST.1800.P.BASE.1",
+                "field": "sources",
+                "new_value": [
+                    {
+                        "label": "US Mint",
+                        "url": "https://usmint.gov/1",
+                        "title": "Mint Report",
+                        "unexpected_source_key": "MUST_BE_DROPPED",
+                    }
+                ],
+            },
+        ],
+    )
+    out = tmp_path / "out.json"
+    rep = tmp_path / "rep.json"
+    rc = bpc.main([
+        "--mode", "fold1",
+        "--base", str(base_path),
+        "--folds", str(fold),
+        "--output", str(out),
+        "--report", str(rep),
+    ])
+    assert rc == 0
+    rec = json.loads(out.read_text(encoding="utf-8"))[0]
+    assert rec["social_posts"] == [
+        {"platform": "x", "url": "https://x.com/example", "role": "launch", "date_et": "2026-11-17"}
+    ]
+    assert rec["mintage"] == {
+        "value": 200,
+        "label": "Mint",
+        "source_url": "https://usmint.gov/1",
+        "source_url_2": "https://usmint.gov/2",
+    }
+    assert rec["figures"]["mintage"] == {
+        "value": 200,
+        "unit": "pieces",
+        "label": "Mint",
+        "source_url": "https://usmint.gov/1",
+        "source_url_2": "https://usmint.gov/2",
+    }
+    assert rec["sources"] == [
+        {"label": "US Mint", "url": "https://usmint.gov/1", "title": "Mint Report"}
+    ]
+
+
+def test_m2_report_required_and_refuses_numista_mobile(tmp_path: Path):
+    """M-2: --report is required and refuses any path under numista_mobile/."""
+    inp = _write_jsonl(tmp_path / "m.jsonl", [{"nac_code": "NAC1.CN.US.1C.TEST.1800.P.BASE.1"}])
+    out = tmp_path / "out.json"
+
+    with pytest.raises(SystemExit):
+        bpc.main(["--mode", "full", "--input", str(inp), "--output", str(out)])
+
+    with pytest.raises(ValueError, match="numista_mobile"):
+        bpc.main([
+            "--mode", "full",
+            "--input", str(inp),
+            "--output", str(out),
+            "--report", "numista_mobile/assets/catalog/build_report.json",
+        ])
+
+    abs_mobile_report = REPO_ROOT / "numista_mobile" / "build_report.json"
+    with pytest.raises(ValueError, match="numista_mobile"):
+        bpc.main([
+            "--mode", "full",
+            "--input", str(inp),
+            "--output", str(out),
+            "--report", str(abs_mobile_report),
+        ])

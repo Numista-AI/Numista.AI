@@ -152,6 +152,7 @@ def run_negative_test(input_path):
         return 1
 
 def main():
+    validate_whitelist_format(EXACT_WHITELIST)
     parser = argparse.ArgumentParser(description="PII & Internal Token Gate Validator")
     parser.add_argument("--input", default=DEFAULT_INPUT_PATH, help="Path to catalog JSON")
     parser.add_argument("--dry-run", action="store_true", help="Perform census dry-run")
