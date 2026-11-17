@@ -1,0 +1,53 @@
+{
+  "mode": "fold1",
+  "input_md5": "e84b4931e3e0c039ece78fd608d48509",
+  "output_md5": "4397feb5963a889dafd320311e0dd270",
+  "row_count": 3202,
+  "pre_federal_count": 9,
+  "album_renames_count": 0,
+  "source_rewrites_count": 0,
+  "composition_scrub_count": 0,
+  "dropped_non_dict_images": [],
+  "stripped_social_notes": 0,
+  "applied_folds": [
+    {
+      "path": "C:\\Users\\ericd\\Documents\\MyVertexProject\\For SAG\\17 NOV 2026\\Catalog Builder v2\\FOLD1_MANIFEST_20261117_v2.jsonl",
+      "lines": 577,
+      "md5": "4f03ee7e5f222fe09ec953c8f3427a7b"
+    },
+    {
+      "path": "C:\\Users\\ericd\\Documents\\MyVertexProject\\For SAG\\17 NOV 2026\\Catalog Builder v2\\FOLD2_MANIFEST_20261117.jsonl",
+      "lines": 19,
+      "md5": "7e9dc93947ab059d5a84c09000d885e9"
+    },
+    {
+      "path": "C:\\Users\\ericd\\Documents\\MyVertexProject\\For SAG\\17 NOV 2026\\Catalog Builder v2\\FOLD3_MANIFEST_20261117.jsonl",
+      "lines": 2,
+      "md5": "0a03c0085db9c116cb44ee0ff027adbc"
+    },
+    {
+      "path": "C:\\Users\\ericd\\Documents\\MyVertexProject\\For SAG\\17 NOV 2026\\Catalog Builder v2\\FOLD3B_MANIFEST_20261117.jsonl",
+      "lines": 1,
+      "md5": "5b28db7793587dd68109593bda78bd65"
+    },
+    {
+      "path": "C:\\Users\\ericd\\Documents\\MyVertexProject\\For SAG\\17 NOV 2026\\Catalog Builder v2\\FOLD3C_MANIFEST_20261117.jsonl",
+      "lines": 2,
+      "md5": "e561614ac58b4077cb467c90e03dbe5e"
+    },
+    {
+      "path": "C:\\Users\\ericd\\Documents\\MyVertexProject\\For SAG\\17 NOV 2026\\Catalog Builder v2\\FOLD4A_MANIFEST_20261117.jsonl",
+      "lines": 2,
+      "md5": "fa5f46928a88fdfe00a7625dea352270"
+    },
+    {
+      "path": "C:\\Users\\ericd\\Documents\\MyVertexProject\\For SAG\\17 NOV 2026\\Catalog Builder v2\\FOLD4B_MANIFEST_20261117.jsonl",
+      "lines": 2,
+      "md5": "e54cb803fea6485058a25b104936963f"
+    }
+  ],
+  "blanked_mintages": [
+    "NAC1.CN.US.GD1.INDIANHEAD.1854.XX.TY2.1",
+    "NAC1.CN.US.5CENTS.X.1925.XX.BASE.8"
+  ]
+}

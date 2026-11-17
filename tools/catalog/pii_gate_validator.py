@@ -44,7 +44,20 @@ FORBIDDEN_TOKENS = [
     r"/workspace",
     r"seed_images/",
     r"\bAJ\b",
+    r"greysheet\.com",
+    r"cdn\.greysheet\.com",
+    r"api\.greysheet\.com",
+    r"https?://[^/\"'\s]+/api/",
+    r"https?://(?:localhost|127\.0\.0\.1)(?::\d+)?(?:/|\"|'|\s|$)",
+    r"\bgsid\b",
 ]
+
+def validate_whitelist_format(whitelist):
+    """Rejects wildcards (* or .*) in EXACT_WHITELIST; entries must be exact literals."""
+    for entry in whitelist:
+        if "*" in entry:
+            raise ValueError(f"Wildcard not permitted in EXACT_WHITELIST: {entry!r}")
+    return True
 
 def mask_whitelisted_text(text):
     """Masks exact whitelist occurrences so they do not trigger forbidden token hits."""
