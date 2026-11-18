@@ -1,25 +1,26 @@
-// auth.setup.js — Phase 3C (v7 — IndexedDB-aware approach)
+// auth.setup.js — Gate 8 Auth Storage-State Setup (IndexedDB-enabled)
 //
-// PROBLEM: Firebase modular SDK stores auth tokens in IndexedDB ('firebaseLocalStorage')
-// Playwright's storageState() only captures cookies + localStorage, NOT IndexedDB.
+// Signs into Firebase using dedicated test credentials from numista_tests/.env
+// and persists the full Playwright browser context state (cookies, localStorage,
+// and IndexedDB `firebaseLocalStorageDb` via `indexedDB: true`) directly to the
+// canonical `fixtures/auth-state.json` consumed by the `chromium` project.
 //
-// SOLUTION: After sign-in, manually extract the token from IndexedDB using
-// page.evaluate(), save it as JSON, then inject it into each test via addInitScript.
-//
-// This means the remediation spec will use a beforeEach fixture that:
-//   1. Reads fixtures/auth-token.json
-//   2. Uses page.addInitScript to pre-populate IndexedDB before the page loads
-//   3. The page loads with Firebase already having a valid auth token
+// Security & Freshness Invariants:
+//   1. Pre-deletes `fixtures/auth-state.json` before sign-in and verifies fresh `mtimeMs`.
+//   2. Enforces setup-side P5 exact-request/response assertions on `accounts:signInWithPassword`.
+//   3. Never logs email, UID, API keys, passwords, tokens, request bodies, or storage-state contents.
 
-const { test: setup } = require('@playwright/test');
+const { test: setup, expect } = require('@playwright/test');
 const path = require('path');
 const fs = require('fs');
 require('dotenv').config({ path: path.join(__dirname, '../.env') });
 
-const TOKEN_FILE = path.join(__dirname, '../fixtures/auth-token.json');
+const STATE_FILE = path.join(__dirname, '../fixtures/auth-state.json');
+const EXPECTED_SIGNIN_ENDPOINT =
+  'https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword';
 
 setup('authenticate', async ({ page }) => {
-  const email    = process.env.TEST_USER_EMAIL;
+  const email = process.env.TEST_USER_EMAIL;
   const password = process.env.TEST_USER_PASSWORD;
 
   if (!email || !password) {
@@ -28,15 +29,18 @@ setup('authenticate', async ({ page }) => {
     );
   }
 
-  const fixturesDir = path.dirname(TOKEN_FILE);
+  const fixturesDir = path.dirname(STATE_FILE);
   if (!fs.existsSync(fixturesDir)) {
     fs.mkdirSync(fixturesDir, { recursive: true });
   }
 
-  console.log(`Authenticating as: ${email}`);
+  // D3: Remove any pre-existing state file before sign-in so stale state can never mask failure.
+  fs.rmSync(STATE_FILE, { force: true });
+  const runStartMs = Date.now();
+
   await page.goto('/');
 
-  // Wait for Firebase to initialize
+  // Wait for Firebase modular SDK initialization on window.
   await page.waitForFunction(
     () =>
       typeof window.firebase_core !== 'undefined' &&
@@ -44,58 +48,112 @@ setup('authenticate', async ({ page }) => {
       (window.firebase_core.getApps?.() ?? []).length > 0,
     { timeout: 30000 }
   );
-  console.log('Firebase ready. Signing in...');
 
-  // Sign in and extract ALL relevant IndexedDB keys
-  const authData = await page.evaluate(async ({ em, pw }) => {
-    const auth = window.firebase_auth.getAuth();
-    const cred = await window.firebase_auth.signInWithEmailAndPassword(auth, em, pw);
-    const user = cred.user;
+  // §4.1 Setup-Side P5: Capture exact signInWithPassword request & response (never log query/body/token).
+  const signInReqPromise = page.waitForRequest(
+    (req) => {
+      try {
+        const u = new URL(req.url());
+        return u.origin + u.pathname === EXPECTED_SIGNIN_ENDPOINT;
+      } catch {
+        return false;
+      }
+    },
+    { timeout: 30000 }
+  );
 
-    // Get the ID token
-    const idToken = await user.getIdToken(/* forceRefresh= */ false);
+  const signInResPromise = page.waitForResponse(
+    (res) => {
+      try {
+        const u = new URL(res.url());
+        return u.origin + u.pathname === EXPECTED_SIGNIN_ENDPOINT;
+      } catch {
+        return false;
+      }
+    },
+    { timeout: 30000 }
+  );
 
-    // Extract the IndexedDB entry that Firebase persists
-    // Firebase stores: firebaseLocalStorageDb > firebaseLocalStorage > table
-    const dbData = await new Promise((resolve) => {
-      const req = indexedDB.open('firebaseLocalStorageDb');
-      req.onsuccess = (e) => {
-        const db = e.target.result;
-        const tx = db.transaction('firebaseLocalStorage', 'readonly');
-        const store = tx.objectStore('firebaseLocalStorage');
-        const all = store.getAll();
-        all.onsuccess = () => resolve(all.result);
-        all.onerror  = () => resolve([]);
+  const authData = await page.evaluate(
+    async ({ em, pw }) => {
+      const auth = window.firebase_auth.getAuth();
+      const cred = await window.firebase_auth.signInWithEmailAndPassword(auth, em, pw);
+      const user = cred.user;
+
+      // Confirm Firebase persisted the auth record into IndexedDB before storageState snapshot.
+      const dbEntryCount = await new Promise((resolve) => {
+        const req = indexedDB.open('firebaseLocalStorageDb');
+        req.onsuccess = (e) => {
+          const db = e.target.result;
+          try {
+            const tx = db.transaction('firebaseLocalStorage', 'readonly');
+            const store = tx.objectStore('firebaseLocalStorage');
+            const countReq = store.count();
+            countReq.onsuccess = () => {
+              db.close();
+              resolve(countReq.result || 0);
+            };
+            countReq.onerror = () => {
+              db.close();
+              resolve(0);
+            };
+          } catch {
+            db.close();
+            resolve(0);
+          }
+        };
+        req.onerror = () => resolve(0);
+      });
+
+      return {
+        hasUid: typeof user?.uid === 'string' && user.uid.length > 0,
+        hasIndexedDbAuth: dbEntryCount > 0,
       };
-      req.onerror = () => resolve([]);
-    });
+    },
+    { em: email, pw: password }
+  );
 
-    return {
-      uid: user.uid,
-      email: user.email,
-      idToken,
-      dbEntries: dbData,
-      appName: auth.app.name,
-      apiKey: auth.app.options.apiKey,
-    };
-  }, { em: email, pw: password });
+  const [signInReq, signInRes] = await Promise.all([
+    signInReqPromise,
+    signInResPromise,
+  ]);
 
-  if (!authData.uid) {
-    throw new Error('Sign-in succeeded but could not extract user data.');
+  const parsedUrl = new URL(signInReq.url());
+  const signInEndpoint = parsedUrl.origin + parsedUrl.pathname;
+  expect(signInEndpoint).toBe(EXPECTED_SIGNIN_ENDPOINT);
+  expect(signInReq.method()).toBe('POST');
+
+  const contentType = signInReq.headers()['content-type'] ?? '';
+  const hasJsonContentType = contentType.toLowerCase().includes('application/json');
+  expect(hasJsonContentType).toBe(true);
+
+  expect(signInRes.status()).toBe(200);
+  const resBody = await signInRes.json();
+  const hasIdToken =
+    typeof resBody?.idToken === 'string' && resBody.idToken.length > 0;
+  expect(hasIdToken).toBe(true);
+
+  if (!authData.hasUid || !authData.hasIndexedDbAuth) {
+    throw new Error(
+      'Sign-in succeeded but Firebase UID or IndexedDB persistence check failed.'
+    );
   }
-  console.log(`Signed in: uid=${authData.uid}, email=${authData.email}`);
-  console.log(`IndexedDB entries captured: ${authData.dbEntries.length}`);
 
-  // Save token data for injection into tests
-  const record = {
-    timestamp: new Date().toISOString(),
-    uid: authData.uid,
-    email: authData.email,
-    idToken: authData.idToken,
-    appName: authData.appName,
-    apiKey: authData.apiKey,
-    dbEntries: authData.dbEntries,
-  };
-  fs.writeFileSync(TOKEN_FILE, JSON.stringify(record, null, 2));
-  console.log(`Token data saved to: ${TOKEN_FILE} (${fs.statSync(TOKEN_FILE).size} bytes)`);
+  setup.info().annotations.push({
+    type: 'p5-setup',
+    description:
+      `endpoint=${signInEndpoint} method=${signInReq.method()} ` +
+      `contentTypeJson=${hasJsonContentType} status=${signInRes.status()} hasIdToken=${hasIdToken}`,
+  });
+
+  // D1: Persist cookies, localStorage, and IndexedDB (`firebaseLocalStorageDb`) to canonical STATE_FILE.
+  await page.context().storageState({ path: STATE_FILE, indexedDB: true });
+
+  // D3: Assert fresh file existence, post-start mtimeMs, and non-zero byte size; log byte count only.
+  expect(fs.existsSync(STATE_FILE)).toBe(true);
+  const stat = fs.statSync(STATE_FILE);
+  expect(stat.mtimeMs).toBeGreaterThanOrEqual(runStartMs);
+  expect(stat.size).toBeGreaterThan(0);
+
+  console.log(`Auth storageState saved to fixtures/auth-state.json (${stat.size} bytes)`);
 });

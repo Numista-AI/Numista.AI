@@ -27,6 +27,11 @@ module.exports = defineConfig({
     {
       name: 'setup',
       testMatch: /auth\.setup\.js/,
+      use: {
+        trace: 'off',
+        video: 'off',
+        screenshot: 'off',
+      },
     },
     {
       name: 'chromium',
