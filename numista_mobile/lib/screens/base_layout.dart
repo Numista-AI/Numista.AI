@@ -8,6 +8,7 @@ import '../services/coin_normalizer_service.dart';
 import '../services/epn_service.dart';
 import '../services/guest_seed_service.dart';
 import '../services/wizard_service.dart';
+import '../utils/review_queue_filter.dart';
 import '../widgets/wizard_overlay.dart';
 import 'home_dashboard.dart';
 import 'my_collection_screen.dart';
@@ -579,7 +580,9 @@ class _BaseLayoutState extends State<BaseLayout> {
       builder: (context, reviewSnap) {
         _isReviewCountLoading =
             email.isNotEmpty && reviewSnap.connectionState == ConnectionState.waiting && !reviewSnap.hasData;
-        _reviewQueueCount = reviewSnap.data?.docs.length ?? 0;
+        _reviewQueueCount = countPendingReviewItems(
+          (reviewSnap.data?.docs ?? const []).map((d) => d.data()),
+        );
 
         return LayoutBuilder(
           builder: (context, constraints) {

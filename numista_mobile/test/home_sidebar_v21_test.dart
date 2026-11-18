@@ -61,21 +61,22 @@ void main() {
     expect(find.textContaining(r'$'), findsNothing);
   });
 
-  testWidgets('2. Value hidden by default; Show value reveals and Hide value hides', (tester) async {
+  testWidgets('2. Value shown by default; Hide value hides and Show value reveals', (tester) async {
     await tester.pumpWidget(_wrapTestHome(coins: [coinWithPhoto]));
     await tester.pump();
     await tester.pump();
-    expect(find.text('Hidden for your safety'), findsOneWidget);
-    expect(find.textContaining('12,400'), findsNothing);
+    expect(find.textContaining('12,400 dollars'), findsOneWidget);
+    expect(find.text('Hide value'), findsOneWidget);
+    expect(find.text('Hidden for your safety'), findsNothing);
+
+    await tester.tap(find.text('Hide value'));
+    await tester.pump();
+    expect(find.text('Value hidden'), findsOneWidget);
+    expect(find.text('Show value'), findsOneWidget);
 
     await tester.tap(find.text('Show value'));
     await tester.pump();
     expect(find.textContaining('12,400 dollars'), findsOneWidget);
-    expect(find.text('Hide value'), findsOneWidget);
-
-    await tester.tap(find.text('Hide value'));
-    await tester.pump();
-    expect(find.text('Hidden for your safety'), findsOneWidget);
   });
 
   testWidgets('3. Typography >= 18px and tap targets >= 56px', (tester) async {
@@ -88,7 +89,7 @@ void main() {
       }
     }
     expect(
-      tester.getSize(find.widgetWithText(OutlinedButton, 'Show value')).height,
+      tester.getSize(find.widgetWithText(OutlinedButton, 'Hide value')).height,
       greaterThanOrEqualTo(56.0),
     );
   });
@@ -104,8 +105,10 @@ void main() {
 
     await tester.pumpWidget(_wrapTestHome(coins: const []));
     await tester.pump();
-    expect(find.text('Add your first coin'), findsOneWidget);
+    expect(find.text('Your next action'), findsNothing);
+    expect(find.text('Add your first coin'), findsNothing);
     expect(find.text('Show value'), findsNothing);
+    expect(find.text('No coins yet. Add a coin to see your collection value.'), findsOneWidget);
   });
 
   testWidgets('5. Desktop accordion: single group open at a time', (tester) async {
@@ -182,5 +185,25 @@ void main() {
     await tester.tap(find.text('Back'));
     await tester.pump();
     expect(find.text('Close'), findsOneWidget);
+  });
+
+  testWidgets('7. Your next action card hidden when review count is 0 or loading, shown when > 0', (tester) async {
+    await tester.pumpWidget(_wrapTestHome(coins: [coinWithPhoto], reviewQueueCount: 0));
+    await tester.pump();
+    expect(find.text('Your next action'), findsNothing);
+    expect(find.textContaining('waiting for your OK'), findsNothing);
+
+    await tester.pumpWidget(_wrapTestHome(coins: const [], reviewQueueCount: 0));
+    await tester.pump();
+    expect(find.text('Your next action'), findsNothing);
+
+    await tester.pumpWidget(_wrapTestHome(coins: [coinWithPhoto], isLoading: true, reviewQueueCount: 7));
+    await tester.pump();
+    expect(find.text('Your next action'), findsNothing);
+
+    await tester.pumpWidget(_wrapTestHome(coins: [coinWithPhoto], reviewQueueCount: 3));
+    await tester.pump();
+    expect(find.text('Your next action'), findsOneWidget);
+    expect(find.text('3 coins are waiting for your OK'), findsOneWidget);
   });
 }

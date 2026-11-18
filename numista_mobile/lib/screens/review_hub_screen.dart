@@ -10,6 +10,7 @@ import '../services/canonical_mint_asset_service.dart';
 import '../utils/mint_helpers.dart';
 import '../utils/numista_error_helper.dart';
 import '../utils/review_field_keys.dart';
+import '../utils/review_queue_filter.dart';
 import '../services/morgan_screen_state_registry.dart';
 import '../widgets/grade_badge_widget.dart';
 
@@ -1502,10 +1503,7 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
                     .snapshots(),
                 builder: (context, snapshot) {
                   final rawDocs = snapshot.data?.docs ?? [];
-                  final docs = rawDocs.where((d) {
-                    final status = (d.data()['status'] ?? 'pending').toString().toLowerCase();
-                    return status == 'pending';
-                  }).toList();
+                  final docs = rawDocs.where((d) => isPendingReviewItem(d.data())).toList();
                   if (docs.isEmpty) return const SizedBox.shrink();
 
                   final allSelected = _selectedIds.length == docs.length && docs.isNotEmpty;
@@ -1550,10 +1548,7 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
                 .snapshots(),
             builder: (context, snapshot) {
               final rawDocs = snapshot.data?.docs ?? [];
-              final docs = rawDocs.where((d) {
-                final status = (d.data()['status'] ?? 'pending').toString().toLowerCase();
-                return status == 'pending';
-              }).toList();
+              final docs = rawDocs.where((d) => isPendingReviewItem(d.data())).toList();
               final highConfCount = docs.where((d) => ReviewHubScreen.isHighConfidenceItem(d.data())).length;
 
               if (highConfCount == 0) return const SizedBox.shrink();
@@ -1640,10 +1635,7 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
               }
 
               final rawDocs = (snapshot.data?.docs.toList() ?? []);
-              final docs = rawDocs.where((d) {
-                final status = (d.data()['status'] ?? 'pending').toString().toLowerCase();
-                return status == 'pending';
-              }).toList();
+              final docs = rawDocs.where((d) => isPendingReviewItem(d.data())).toList();
               docs.sort((a, b) {
                 final aData = a.data();
                 final bData = b.data();

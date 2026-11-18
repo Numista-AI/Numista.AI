@@ -2,12 +2,14 @@ const { test, expect } = require('@playwright/test');
 const { enterDemo } = require('./test-helpers');
 
 test.describe('27 - UX-HOME-SIDEBAR v2.1 Pre-Launch Spec', () => {
-  test('T01: Collection dollar value is hidden by default until Show value click', async ({ page }) => {
+  test('T01: Collection dollar value is shown by default; Hide value and Show value toggle cleanly', async ({ page }) => {
     await enterDemo(page, { viewportWidth: 1920, viewportHeight: 1080 });
-    const showBtn = page.locator('flt-semantics[role=button]').filter({ hasText: /^Show value$/i }).first();
-    await expect(showBtn).toBeVisible({ timeout: 10000 });
-    await showBtn.click();
     const hideBtn = page.locator('flt-semantics[role=button]').filter({ hasText: /^Hide value$/i }).first();
+    await expect(hideBtn).toBeVisible({ timeout: 10000 });
+    await hideBtn.click();
+    const showBtn = page.locator('flt-semantics[role=button]').filter({ hasText: /^Show value$/i }).first();
+    await expect(showBtn).toBeVisible({ timeout: 5000 });
+    await showBtn.click();
     await expect(hideBtn).toBeVisible({ timeout: 5000 });
   });
 

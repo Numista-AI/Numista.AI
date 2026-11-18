@@ -169,7 +169,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
   BatchValuationProgress _valuation = const BatchValuationProgress();
   StreamSubscription<BatchValuationProgress>? _valuationSub;
 
-  bool _showCollectionValue = false;
+  bool _showCollectionValue = true;
   final TextEditingController _morganQueryCtrl = TextEditingController();
   final FocusNode _morganFocusNode = FocusNode();
   int _streamNonce = 0;
@@ -568,8 +568,10 @@ class _HomeDashboardState extends State<HomeDashboard> {
                           Expanded(child: _buildCoinProgramCard(coins)),
                         ],
                       ),
-                    const SizedBox(height: 16),
-                    _buildYourNextActionCard(totalCoins),
+                    if (!widget.isReviewCountLoading && widget.reviewQueueCount > 0) ...[
+                      const SizedBox(height: 16),
+                      _buildYourNextActionCard(totalCoins),
+                    ],
                     const SizedBox(height: 16),
                     _buildRecentlyAddedCard(last5, isNativePhone),
                   ],
@@ -891,12 +893,12 @@ class _HomeDashboardState extends State<HomeDashboard> {
           const SizedBox(height: 8),
           if (totalCoins == 0)
             const Text(
-              'No coins yet. Value stays hidden for your safety once you add some.',
+              'No coins yet. Add a coin to see your collection value.',
               style: TextStyle(fontSize: 20, color: Color(0xFF0B1A2E)),
             )
           else if (!_showCollectionValue) ...[
             const Text(
-              'Hidden for your safety',
+              'Value hidden',
               style: TextStyle(fontSize: 20, color: Color(0xFF0B1A2E)),
             ),
             const SizedBox(height: 14),
@@ -1033,28 +1035,12 @@ class _HomeDashboardState extends State<HomeDashboard> {
 
   Widget _buildYourNextActionCard(int totalCoins) {
     final bool hasReview = !widget.isReviewCountLoading && widget.reviewQueueCount > 0;
-    final String headline;
-    final String? subtitle;
-    final String buttonLabel;
-    final VoidCallback? onPressed;
+    if (!hasReview) return const SizedBox.shrink();
 
-    if (hasReview) {
-      final n = widget.reviewQueueCount;
-      headline = '$n coin${n == 1 ? '' : 's'} ${n == 1 ? 'is' : 'are'} waiting for your OK';
-      subtitle = null;
-      buttonLabel = 'Review now';
-      onPressed = widget.onOpenReview;
-    } else if (totalCoins == 0) {
-      headline = 'Add your first coin';
-      subtitle = 'Start with one coin you have nearby.';
-      buttonLabel = 'Add to collection';
-      onPressed = widget.onAddCoin;
-    } else {
-      headline = 'Explore your collection';
-      subtitle = 'You have $totalCoins coin${totalCoins == 1 ? '' : 's'} saved. Open your collection or track a coin program.';
-      buttonLabel = 'My Collection';
-      onPressed = widget.onNavigateToCollection;
-    }
+    final n = widget.reviewQueueCount;
+    final String headline = '$n coin${n == 1 ? '' : 's'} ${n == 1 ? 'is' : 'are'} waiting for your OK';
+    const String buttonLabel = 'Review now';
+    final VoidCallback? onPressed = widget.onOpenReview;
 
     return Container(
       padding: const EdgeInsets.all(20),
@@ -1089,13 +1075,6 @@ class _HomeDashboardState extends State<HomeDashboard> {
                   color: Color(0xFF0B1A2E),
                 ),
               ),
-              if (subtitle != null) ...[
-                const SizedBox(height: 4),
-                Text(
-                  subtitle,
-                  style: const TextStyle(fontSize: 20, color: Color(0xFF0B1A2E)),
-                ),
-              ],
             ],
           ),
           ElevatedButton(
