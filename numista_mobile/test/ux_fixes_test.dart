@@ -234,7 +234,7 @@ void main() {
       expect(code.contains('_buildNavMorganButton()'), isTrue);
       expect(code.contains('_MoreSection'), isTrue);
 
-      // Verify all 29 routes exist
+      // Verify all 28 routes exist
       final expectedRoutes = [
         'Home Dashboard',
         'Coin Programs',
@@ -264,7 +264,6 @@ void main() {
         'Our Team',
         'Customer Service',
         'My Tickets',
-        '🔍 Numista Lookup',
       ];
       for (final route in expectedRoutes) {
         expect(code.contains(route), isTrue,

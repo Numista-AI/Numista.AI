@@ -1254,7 +1254,6 @@ class _BaseLayoutState extends State<BaseLayout> {
             'Microscope Scanner',
             'Coin Programs',
             'Coin Search',
-            '🔍 Numista Lookup',
             'Add New Coins',
             'My Wishlist',
             'Estate Planning',
@@ -1298,8 +1297,6 @@ class _BaseLayoutState extends State<BaseLayout> {
                       setState(() => _activeRoute = 'Take a photo');
                     } else if (title == 'Admin Grade Flags') {
                       setState(() => _activeRoute = 'Admin: Grade Flags');
-                    } else if (title == '🔍 Numista Lookup' || title == 'Numista Lookup') {
-                      setState(() => _activeRoute = 'Coin Search');
                     } else if (title == 'AI Deepdive') {
                       if (MediaQuery.of(context).size.width >= 800) {
                         setState(() {
@@ -1356,8 +1353,6 @@ class _BaseLayoutState extends State<BaseLayout> {
                   setState(() => _activeRoute = 'Take a photo');
                 } else if (title == 'Admin Grade Flags') {
                   setState(() => _activeRoute = 'Admin: Grade Flags');
-                } else if (title == '🔍 Numista Lookup' || title == 'Numista Lookup') {
-                  setState(() => _activeRoute = 'Coin Search');
                 } else if (title == 'AI Deepdive') {
                   if (MediaQuery.of(context).size.width >= 800) {
                     setState(() {
@@ -1574,7 +1569,6 @@ const List<_NavEntry> _kTopLevelNavItems = [
 const Map<String, List<_NavEntry>> _kNavGroups = {
   'Research': [
     _NavEntry(route: 'Coin Search', label: 'Coin Search', icon: Icons.manage_search_outlined),
-    _NavEntry(route: '🔍 Numista Lookup', label: 'Numista Lookup', icon: Icons.search_outlined),
     _NavEntry(route: 'AI Deepdive', label: 'AI Deepdive', icon: Icons.auto_awesome_outlined),
     _NavEntry(route: 'Glossary Academy', label: 'Glossary Academy', icon: Icons.menu_book_outlined),
     _NavEntry(route: 'Error Library', label: 'Error Library', icon: Icons.error_outline),

@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'beta_checklist_widget.dart';
-import '../services/beta_checklist_service.dart';
 
 class BetaWelcomeDialog extends StatelessWidget {
   const BetaWelcomeDialog({super.key});
@@ -136,61 +134,10 @@ class BetaWelcomeDialog extends StatelessWidget {
               _bulletPoint(context, 'Fun & Utility — Is managing your portfolio engaging and useful for your collection?'),
               const SizedBox(height: 24),
 
-              // Data-driven checklist callout
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: isDark ? const [Color(0xFF1E3A8A), Color(0xFF0F172A)] : const [Color(0xFFDBEAFE), Color(0xFFEFF6FF)],
-                  ),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFF3B82F6).withValues(alpha: 0.5)),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.checklist_rtl_rounded, color: Color(0xFF60A5FA), size: 32),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '${BetaChecklistService.allTasks.length}-Step Beta Testing Track',
-                            style: TextStyle(color: text, fontSize: 15, fontWeight: FontWeight.bold),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            'We created a guided ${BetaChecklistService.allTasks.length}-task checklist to walk you through every major feature.',
-                            style: TextStyle(color: sub, fontSize: 12),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 28),
-
               // Action Buttons
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  ElevatedButton.icon(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      BetaChecklistWidget.showChecklistModal(context);
-                    },
-                    icon: const Icon(Icons.playlist_add_check, size: 20),
-                    label: Text('📋 Open ${BetaChecklistService.allTasks.length}-Step Beta Checklist'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF2563EB),
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
                   OutlinedButton(
                     onPressed: () => Navigator.pop(context),
                     style: OutlinedButton.styleFrom(

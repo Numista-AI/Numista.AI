@@ -19,9 +19,7 @@ import '../services/batch_valuation_service.dart';
 import '../services/valuation_mode_service.dart';
 import '../services/market_news_service.dart';
 import '../widgets/portfolio_charts.dart';
-import '../widgets/beta_checklist_widget.dart';
 import '../widgets/collection_card_image.dart';
-import '../services/beta_checklist_service.dart';
 import '../services/coin_programs_data.dart';
 import '../models/program_model.dart';
 import '../utils/mint_helpers.dart';
@@ -200,7 +198,6 @@ class _HomeDashboardState extends State<HomeDashboard> {
     BatchValuationService.instance.restoreFromFirestore();
     // Auto-prompt Beta Welcome Dialog for new or uninitiated testers
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      BetaChecklistService.syncExistingAccountProgress();
       if (await BetaWelcomeDialog.shouldAutoShow()) {
         if (mounted) BetaWelcomeDialog.show(context);
       }
