@@ -66,6 +66,8 @@ class AiChatScreen extends StatefulWidget {
   final ValueChanged<DragUpdateDetails>? onDragUpdate;
   final VoidCallback? onDragEnd;
   final VoidCallback? onNavigateToCollection;
+  @visibleForTesting
+  final bool disableSpellCheckForTest;
 
   const AiChatScreen({
     super.key,
@@ -79,6 +81,7 @@ class AiChatScreen extends StatefulWidget {
     this.onDragUpdate,
     this.onDragEnd,
     this.onNavigateToCollection,
+    this.disableSpellCheckForTest = false,
   });
 
   @override
@@ -2137,6 +2140,9 @@ class _AiChatScreenState extends State<AiChatScreen> {
                   child: TextField(
                     controller: _controller,
                     focusNode: _focusNode,
+                    spellCheckConfiguration: widget.disableSpellCheckForTest
+                        ? const SpellCheckConfiguration.disabled()
+                        : const SpellCheckConfiguration(),
                     autocorrect: true,
                     enableSuggestions: true,
                     style: TextStyle(color: _textPrimary, fontSize: 16),
