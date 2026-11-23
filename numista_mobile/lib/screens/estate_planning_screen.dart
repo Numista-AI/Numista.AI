@@ -12,6 +12,7 @@ import '../services/estate_profile_service.dart';
 import '../services/estate_data_service.dart';
 import '../services/estate_report_service.dart';
 import '../services/estate_fiduciary_service.dart';
+import '../services/entitlement_service.dart';
 import '../services/valuation_mode_service.dart';
 import '../widgets/signed_storage_image.dart';
 
@@ -130,62 +131,56 @@ class _EstatePlanningScreenState extends State<EstatePlanningScreen>
   String get _uid =>
       FirebaseAuth.instance.currentUser?.email ?? '';
 
-  // ── Subscription tier & Flag-driven entitlements ─────────────────────────────
-  String _subscriptionTier = '';
-  bool   _isLifetime       = false;
-  bool   _isAiQc           = false;
-  bool   _isBetaTester     = false;
-  bool   _tierLoaded       = false;
-  StreamSubscription<DocumentSnapshot>? _tierSub;
+  // ── Server-authoritative entitlements (/api/stripe/subscription-status) ──────
+  bool    _estateAccess       = false;
+  bool    _neverPromptPayment = false;
+  bool    _tierLoaded         = false;
+  String? _tierError;
 
-  bool get _hasEstateAccess =>
-      _subscriptionTier == 'family_estate' ||
-      _subscriptionTier == 'estate'        ||
-      _subscriptionTier == 'pro'           ||
-      _isLifetime                           ||
-      _isAiQc                               ||
-      _isBetaTester                         ||
-      _uid.endsWith('@numista.ai');
+  bool get _hasEstateAccess => _estateAccess || _neverPromptPayment;
 
   @override
   void initState() {
     super.initState();
     _tabs = TabController(length: 4, vsync: this);
-    _listenToTier();
+    _loadEntitlements();
   }
 
-  void _listenToTier() {
-    if (_uid.isEmpty) {
-      setState(() { _tierLoaded = true; });
+  Future<void> _loadEntitlements() async {
+    final authUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    if (authUid.isEmpty) {
+      if (!mounted) return;
+      setState(() {
+        _estateAccess = false;
+        _neverPromptPayment = false;
+        _tierError = null;
+        _tierLoaded = true;
+      });
       return;
     }
-    _tierSub = FirebaseFirestore.instance
-        .collection('users')
-        .doc(_uid)
-        .snapshots()
-        .listen((snap) {
+    try {
+      final status = await EntitlementService.fetchStatus();
       if (!mounted) return;
-      final data = snap.data() ?? {};
-      final stripeTier = (data['stripe_tier'] as String?) ?? (data['tier'] as String?) ?? 'free';
-      final isLife     = data['is_lifetime_family_estate'] == true;
-      final isQc       = data['is_ai_qc_account'] == true;
-      final isBeta     = data['beta_tester'] == true;
-
       setState(() {
-        _subscriptionTier = stripeTier;
-        _isLifetime       = isLife;
-        _isAiQc           = isQc;
-        _isBetaTester     = isBeta;
-        _tierLoaded       = true;
+        _estateAccess = status.estateAccess;
+        _neverPromptPayment = status.neverPromptPayment;
+        _tierError = null;
+        _tierLoaded = true;
       });
-    }, onError: (_) {
-      if (mounted) setState(() { _subscriptionTier = 'family_estate'; _tierLoaded = true; });
-    });
+    } catch (_) {
+      // Fail closed with retry UI — never fail open and never prompt F&F/Founding Beta.
+      if (!mounted) return;
+      setState(() {
+        _estateAccess = false;
+        _neverPromptPayment = false;
+        _tierError = 'Unable to verify Estate access right now. Please try again.';
+        _tierLoaded = true;
+      });
+    }
   }
 
   @override
   void dispose() {
-    _tierSub?.cancel();
     _tabs.dispose();
     super.dispose();
   }
@@ -202,17 +197,28 @@ class _EstatePlanningScreenState extends State<EstatePlanningScreen>
             Expanded(
               child: !_tierLoaded
                   ? const Center(child: CircularProgressIndicator(color: _kGold))
-                  : _hasEstateAccess
-                      ? TabBarView(
-                          controller: _tabs,
-                          children: [
-                            _ProfileTab(uid: _uid),
-                            _CustodyTransfersTab(uid: _uid),
-                            _SpotChecksTab(uid: _uid),
-                            _DocumentRegisterTab(uid: _uid),
-                          ],
+                  : _tierError != null
+                      ? _EntitlementRetryView(
+                          message: _tierError!,
+                          onRetry: () {
+                            setState(() {
+                              _tierLoaded = false;
+                              _tierError = null;
+                            });
+                            _loadEntitlements();
+                          },
                         )
-                      : _PremiumGate(onUpgrade: _showUpgradeSheet),
+                      : (_hasEstateAccess || _neverPromptPayment)
+                          ? TabBarView(
+                              controller: _tabs,
+                              children: [
+                                _ProfileTab(uid: _uid),
+                                _CustodyTransfersTab(uid: _uid),
+                                _SpotChecksTab(uid: _uid),
+                                _DocumentRegisterTab(uid: _uid),
+                              ],
+                            )
+                          : _PremiumGate(onUpgrade: _showUpgradeSheet),
             ),
           ],
         ),
@@ -221,6 +227,7 @@ class _EstatePlanningScreenState extends State<EstatePlanningScreen>
   }
 
   void _showUpgradeSheet() {
+    if (_neverPromptPayment) return;
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: const Color(0xFF161B27),
@@ -3527,6 +3534,72 @@ class _PremiumGate extends StatelessWidget {
                         fontSize: 15, fontWeight: FontWeight.w700),
                   ),
                   child: const Text('Upgrade to Estate Tier'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+}
+
+class _EntitlementRetryView extends StatelessWidget {
+  final String message;
+  final VoidCallback onRetry;
+  const _EntitlementRetryView({required this.message, required this.onRetry});
+
+  @override
+  Widget build(BuildContext context) => Center(
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 420),
+          margin: const EdgeInsets.all(24),
+          padding: const EdgeInsets.all(28),
+          decoration: BoxDecoration(
+            color: _kCard(context),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: _kCardBorder(context)),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.cloud_off_rounded, color: _kGold, size: 44),
+              const SizedBox(height: 16),
+              Text(
+                'Verification Unavailable',
+                style: TextStyle(
+                  color: _kTextPrimary(context),
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                message,
+                style: TextStyle(
+                  color: _kTextSecondary(context),
+                  fontSize: 13,
+                  height: 1.5,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 22),
+              SizedBox(
+                width: double.infinity,
+                height: 46,
+                child: ElevatedButton.icon(
+                  onPressed: onRetry,
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: const Text('Retry'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: _kGold,
+                    foregroundColor: _kNavy(context),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    textStyle: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                 ),
               ),
             ],

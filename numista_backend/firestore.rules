@@ -95,7 +95,7 @@ service cloud.firestore {
     // On create: those fields must be absent (or default false/null).
     // On update: the diff must not include any of these keys.
     function _serverOnlyKeys() {
-      return ['tier', 'stripe_tier', 'beta_tester', 'is_lifetime_family_estate',
+      return ['tier', 'stripe_tier', 'beta_tester', 'isBetaTester', 'is_lifetime_family_estate',
               'is_ai_qc_account', 'is_bot_account', 'sandbox_cleared', 'admin',
               // AMEND-A (16 Nov 2026): every other users/{id} field the server trusts
               'power_user', 'family_group_id',

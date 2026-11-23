@@ -124,6 +124,7 @@ from routes.estate_routes import router as estate_router
 from routes.feedback_callable_route import router as feedback_router
 from routes.greysheet_error_routes import router as greysheet_error_router
 from routes.greysheet_admin_routes import router as greysheet_admin_router
+from routes.admin_beta_routes import router as admin_beta_router
 from routes.support_routes import router as support_router
 from routes.telemetry_routes import router as telemetry_router   # ITEM 4: silent error telemetry
 from routes.sandbox_routes import router as sandbox_router         # ITEM 8: demo coin clear
@@ -170,6 +171,7 @@ app.include_router(estate_router)
 app.include_router(feedback_router)
 app.include_router(greysheet_error_router)
 app.include_router(greysheet_admin_router)
+app.include_router(admin_beta_router)
 app.include_router(photo_router)
 app.include_router(support_router)
 app.include_router(telemetry_router)             # ITEM 4: silent error telemetry

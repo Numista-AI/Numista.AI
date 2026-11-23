@@ -9,15 +9,20 @@ import time
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any
 from fastapi import APIRouter, HTTPException, Request, Depends
+from firebase_admin import auth as firebase_auth
 import stripe
 from stripe_config import load_stripe_keys
 from schemas.payment_schemas import StripeCheckoutRequest
 from routes.deps import db, logger, get_current_user
 from tier_gatekeeper import (
+    BETA_CUTOFF_UTC,
+    _tier_candidates,
     get_user_profile,
     get_user_tier,
     get_user_allowance,
     get_coin_count,
+    has_estate_access,
+    is_lifetime_beta_entitled,
     TIER_COIN_LIMITS,
     unlock_user_coins,
     lock_overflow_coins,
@@ -38,19 +43,27 @@ async def api_stripe_checkout(
     """
     Creates a Stripe Checkout Session for Pro, Numismatist, Dealer, Estate, or Family Estate subscriptions.
     Accepts client_reference_id = user_uid and supports promotion/coupon codes.
-    Requires a valid Firebase ID token. Stripe failures return HTTP 502 — never a mock URL.
+    Requires a valid signed-in (non-anonymous) Firebase ID token.
+    Stripe failures return HTTP 502 — never a mock URL.
     """
+    sign_in_provider = (_user.get("firebase") or {}).get("sign_in_provider")
+    user_email = (_user.get("email") or "").strip().lower()
+    if sign_in_provider == "anonymous" or not user_email:
+        raise HTTPException(
+            status_code=403,
+            detail="Guests must sign in with an email or Google account before purchasing.",
+        )
+
     if not stripe.api_key:
         logger.error("Stripe checkout rejected: secret key is not configured")
         raise HTTPException(status_code=502, detail="Stripe is not configured")
 
     try:
         user_uid = _user.get("uid") or _user.get("user_id") or ""
-        user_email = (_user.get("email") or "").strip().lower()
         tier = req.tier.lower()
         unit_amount = 2900 if tier in ["estate", "family_estate"] else 499
         interval = "year" if tier in ["estate", "family_estate"] else "month"
-        
+
         session = stripe.checkout.Session.create(
             payment_method_types=['card'],
             mode='subscription',
@@ -71,7 +84,10 @@ async def api_stripe_checkout(
             }],
             success_url="https://numista.ai/#/settings?stripe=success",
             cancel_url="https://numista.ai/#/settings?stripe=cancel",
-            metadata={"user_uid": user_uid, "target_tier": tier}
+            metadata={"user_uid": user_uid, "user_email": user_email, "target_tier": tier},
+            subscription_data={
+                "metadata": {"user_uid": user_uid, "user_email": user_email, "target_tier": tier}
+            },
         )
         return {"checkout_url": session.url, "session_id": session.id}
     except HTTPException:
@@ -146,8 +162,14 @@ async def api_subscription_status(
         is_own = uid.strip() == caller_uid or uid.strip().lower() == caller_email
         auth_uid = caller_uid if is_own else (uid.strip() if "@" not in uid else None)
         sign_in_provider = (_user.get("firebase") or {}).get("sign_in_provider") if is_own else None
+        email_for_profile = caller_email if (is_own and caller_email) else None
         try:
-            profile = get_user_profile(uid, uid_for_auth=auth_uid, sign_in_provider=sign_in_provider)
+            profile = get_user_profile(
+                uid,
+                uid_for_auth=auth_uid,
+                sign_in_provider=sign_in_provider,
+                email_for_profile=email_for_profile,
+            )
         except AuthFactsUnavailable:
             raise HTTPException(status_code=503, detail="Account check unavailable, try again")
         tier = get_user_tier(profile)
@@ -167,6 +189,10 @@ async def api_subscription_status(
             "daily_ai_allowance": ai_allowance,
             "deepdive_count": profile.get("deepdive_count", 0),
             "invoice_scan_count": profile.get("invoice_scan_count", 0),
+            "is_beta_tester": bool("founding_beta" in _tier_candidates(profile)),
+            "estate_access": has_estate_access(profile),
+            "never_prompt_payment": is_lifetime_beta_entitled(profile),
+            "beta_cutoff_utc": BETA_CUTOFF_UTC,
         }
     except HTTPException:
         raise
@@ -214,9 +240,51 @@ async def api_stripe_webhook(request: Request):
 
     event_type = event.get("type", "")
     data_obj = event.get("data", {}).get("object", {})
-    user_uid = data_obj.get("client_reference_id") or data_obj.get("metadata", {}).get("user_uid")
-    customer_email = data_obj.get("customer_email") or data_obj.get("email")
+    metadata = data_obj.get("metadata") or {}
+    user_uid = data_obj.get("client_reference_id") or metadata.get("user_uid")
+    raw_email = data_obj.get("customer_email") or data_obj.get("email") or metadata.get("user_email")
+    customer_email = raw_email.strip().lower() if isinstance(raw_email, str) and raw_email.strip() else None
     stripe_customer_id = data_obj.get("customer")
+
+    # N3/G3: Real Stripe Subscription events (e.g. customer.subscription.deleted) carry
+    # `customer` (cus_...) without `client_reference_id` or `customer_email`. Resolve the
+    # user doc from Firestore `stripe_customer_id` first, then Stripe Customer lookup.
+    if not user_uid and stripe_customer_id:
+        try:
+            matching_docs = list(
+                db.collection("users")
+                .where("stripe_customer_id", "==", stripe_customer_id)
+                .limit(2)
+                .stream()
+            )
+            for doc in matching_docs:
+                doc_id = (getattr(doc, "id", "") or "").strip()
+                doc_data = (doc.to_dict() or {}) if hasattr(doc, "to_dict") else {}
+                if doc_id:
+                    if "@" in doc_id:
+                        customer_email = customer_email or doc_id.lower()
+                    elif not user_uid:
+                        user_uid = doc_id
+                doc_email = doc_data.get("email")
+                if not customer_email and isinstance(doc_email, str) and doc_email.strip():
+                    customer_email = doc_email.strip().lower()
+        except Exception as exc:
+            logger.warning(
+                f"[Stripe Webhook] Firestore lookup by stripe_customer_id={stripe_customer_id} failed: {exc}"
+            )
+
+    if not user_uid and not customer_email and stripe_customer_id and stripe.api_key:
+        try:
+            cust = stripe.Customer.retrieve(stripe_customer_id)
+            cust_meta = (cust.get("metadata") or {}) if hasattr(cust, "get") else {}
+            user_uid = cust_meta.get("uid") or cust_meta.get("user_uid") or user_uid
+            cust_email = cust.get("email") if hasattr(cust, "get") else getattr(cust, "email", None)
+            if isinstance(cust_email, str) and cust_email.strip():
+                customer_email = cust_email.strip().lower()
+        except Exception as exc:
+            logger.warning(
+                f"[Stripe Webhook] Stripe Customer.retrieve({stripe_customer_id}) failed: {exc}"
+            )
 
     target_id = user_uid or customer_email
 
@@ -229,7 +297,7 @@ async def api_stripe_webhook(request: Request):
             update_payload["stripe_customer_id"] = stripe_customer_id
 
         if event_type in ["checkout.session.completed", "customer.subscription.updated", "invoice.paid"]:
-            tier_val = data_obj.get("metadata", {}).get("target_tier", "pro")
+            tier_val = metadata.get("target_tier", "pro")
             update_payload["stripe_tier"] = tier_val
             update_payload["subscription_status"] = "active"
             update_payload["grace_period_until"] = None
@@ -246,7 +314,39 @@ async def api_stripe_webhook(request: Request):
             update_payload["subscription_status"] = "canceled"
             update_payload["grace_period_until"] = None
             user_doc_ref.set(update_payload, merge=True)
-            lock_overflow_coins(target_id, TIER_COIN_LIMITS["free"])
+
+            # D6 + N3/G3: Never lock coins for Founding Beta / lifetime / unresolved / Auth-down users.
+            resolved_uid = user_uid if (user_uid and "@" not in user_uid) else None
+            if not resolved_uid and customer_email:
+                try:
+                    resolved_uid = firebase_auth.get_user_by_email(customer_email).uid
+                except Exception as exc:
+                    logger.warning(
+                        f"[Stripe Webhook] Could not resolve uid for {customer_email} on cancel: {exc}"
+                    )
+                    resolved_uid = None
+
+            if resolved_uid is None:
+                logger.warning(
+                    f"[Stripe Webhook] Skipping lock_overflow_coins on cancel for target={target_id}: "
+                    "unresolved Firebase uid."
+                )
+            else:
+                try:
+                    profile = get_user_profile(
+                        resolved_uid,
+                        uid_for_auth=resolved_uid,
+                        email_for_profile=customer_email,
+                    )
+                except AuthFactsUnavailable as exc:
+                    logger.warning(
+                        f"[Stripe Webhook] Skipping lock_overflow_coins on cancel for uid={resolved_uid}: "
+                        f"AuthFactsUnavailable ({exc})."
+                    )
+                else:
+                    effective_limit = get_user_allowance(profile)["coins"]
+                    if effective_limit is not None:
+                        lock_overflow_coins(target_id, effective_limit)
 
     event_ref.set({"processed_at": datetime.now(timezone.utc).isoformat(), "type": event_type})
     return {"status": "success", "event_type": event_type}

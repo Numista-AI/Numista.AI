@@ -1,7 +1,10 @@
+import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../constants.dart';
 import '../services/beta_feedback_service.dart';
+import '../services/http_auth_client.dart';
 
 class AdminFeedbackScreen extends StatefulWidget {
   const AdminFeedbackScreen({super.key});
@@ -528,6 +531,47 @@ class _AdminFeedbackScreenState extends State<AdminFeedbackScreen>
 
   // ─── TAB 2: Manage Testers ────────────────────────────────────────────────
 
+  Future<bool> _setBetaTesterStatus(String email, bool enabled) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final resp = await HttpAuthClient.post(
+        Uri.parse('$kApiBaseUrl/api/admin/beta-tester'),
+        body: jsonEncode({'email': email.trim().toLowerCase(), 'enabled': enabled}),
+      );
+      if (!mounted) return false;
+      if (resp.statusCode == 200) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              enabled
+                  ? 'Granted Beta Tester status to $email'
+                  : 'Revoked Beta Tester status for $email',
+            ),
+          ),
+        );
+        return true;
+      }
+      String detail = 'HTTP ${resp.statusCode}';
+      try {
+        final decoded = jsonDecode(resp.body);
+        if (decoded is Map && decoded['detail'] != null) {
+          detail = decoded['detail'].toString();
+        }
+      } catch (_) {}
+      messenger.showSnackBar(
+        SnackBar(content: Text('Failed to update beta tester: $detail')),
+      );
+      return false;
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          const SnackBar(content: Text('Network error updating beta tester status.')),
+        );
+      }
+      return false;
+    }
+  }
+
   Widget _buildManageTestersTab() {
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
       stream: FirebaseFirestore.instance.collection('users').snapshots(),
@@ -570,16 +614,9 @@ class _AdminFeedbackScreenState extends State<AdminFeedbackScreen>
                         onPressed: () async {
                           final email = _testerEmailController.text.trim();
                           if (email.isNotEmpty) {
-                            final messenger = ScaffoldMessenger.of(context);
-                            await FirebaseFirestore.instance
-                                .collection('users')
-                                .doc(email)
-                                .set({'isBetaTester': true}, SetOptions(merge: true));
-                            _testerEmailController.clear();
-                            if (mounted) {
-                              messenger.showSnackBar(
-                                SnackBar(content: Text('Granted Beta Tester status to $email')),
-                              );
+                            final ok = await _setBetaTesterStatus(email, true);
+                            if (ok && mounted) {
+                              _testerEmailController.clear();
                             }
                           }
                         },
@@ -601,8 +638,14 @@ class _AdminFeedbackScreenState extends State<AdminFeedbackScreen>
                   itemCount: users.length,
                   itemBuilder: (context, index) {
                     final doc = users[index];
-                    final email = doc.id;
-                    final isBeta = (doc.data()['isBetaTester'] ?? false) as bool;
+                    final data = doc.data();
+                    final rawEmail = (data['email'] as String?)?.trim() ??
+                        (data['legacy_email'] as String?)?.trim();
+                    final email = (rawEmail != null && rawEmail.contains('@'))
+                        ? rawEmail
+                        : doc.id;
+                    final isBeta = (data['beta_tester'] == true) ||
+                        (data['isBetaTester'] == true);
 
                     return ListTile(
                       tileColor: _isDark ? Color(0xFF1E293B) : Colors.white,
@@ -612,10 +655,7 @@ class _AdminFeedbackScreenState extends State<AdminFeedbackScreen>
                         value: isBeta,
                         activeThumbColor: Colors.blueAccent,
                         onChanged: (val) async {
-                          await FirebaseFirestore.instance
-                              .collection('users')
-                              .doc(email)
-                              .set({'isBetaTester': val}, SetOptions(merge: true));
+                          await _setBetaTesterStatus(email, val);
                         },
                       ),
                     );

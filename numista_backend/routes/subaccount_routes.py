@@ -11,7 +11,14 @@ from typing import List, Optional, Dict, Any
 import time
 import logging
 from google.cloud import firestore
+from firebase_admin import auth as firebase_auth
 from routes.deps import get_current_user
+from tier_gatekeeper import (
+    AuthFactsUnavailable,
+    get_user_profile,
+    get_user_tier,
+    is_lifetime_beta_entitled,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -43,43 +50,75 @@ class SubAccountResponse(BaseModel):
     created_at: float
 
 
-def _get_parent_tier(db: firestore.Client, parent_email: str) -> str:
-    """Fetch the parent's actual subscription tier from Firestore."""
-    doc = db.collection("users").document(parent_email).get()
-    if not doc.exists:
-        return "free"
-    data = doc.to_dict() or {}
-    tier = data.get("stripe_tier") or data.get("tier") or "free"
-    return str(tier).lower().strip()
-
-
 @router.post("/subaccounts", response_model=SubAccountResponse)
 def create_subaccount(req: SubAccountCreateRequest, _user: Dict[str, Any] = Depends(get_current_user)):
     """
     Create a new family sub-account under a parent master email in Firestore.
-    Enforces tier limits: Pro tier max 5 sub-accounts, Estate/Sovereign tier unlimited.
+    Enforces server-authoritative tier limits via tier_gatekeeper:
+      - free -> max 1
+      - pro / numismatist / dealer -> max 5
+      - founding_beta / estate / family_estate / sovereign / power_user -> unlimited
+    Returns HTTP 503 on AuthFactsUnavailable.
     """
     caller_email = (_user.get("email") or "").strip().lower()
+    caller_uid = (_user.get("uid") or _user.get("user_id") or "").strip()
     is_admin = _user.get("admin") is True
-    if req.parent_email.strip().lower() != caller_email and not is_admin:
+    target_email = req.parent_email.strip().lower()
+    if target_email != caller_email and not is_admin:
         raise HTTPException(status_code=403, detail="Forbidden")
+
+    if target_email == caller_email:
+        target_uid = caller_uid
+        sign_in_provider = (_user.get("firebase") or {}).get("sign_in_provider")
+    else:
+        # Admin acting for another parent: resolve parent's uid (never pass admin's own uid).
+        try:
+            target_uid = firebase_auth.get_user_by_email(target_email).uid
+        except Exception as exc:
+            logger.warning(f"Failed to resolve Firebase UID for parent {target_email}: {exc}")
+            raise HTTPException(status_code=503, detail="Account check unavailable, try again")
+        sign_in_provider = None
+
+    if not target_uid:
+        raise HTTPException(status_code=503, detail="Account check unavailable, try again")
+
+    try:
+        profile = get_user_profile(
+            target_uid,
+            uid_for_auth=target_uid,
+            sign_in_provider=sign_in_provider,
+            email_for_profile=target_email,
+        )
+    except AuthFactsUnavailable:
+        raise HTTPException(status_code=503, detail="Account check unavailable, try again")
+
+    tier = get_user_tier(profile)
+    if is_lifetime_beta_entitled(profile) or tier in (
+        "founding_beta",
+        "estate",
+        "family_estate",
+        "sovereign",
+        "power_user",
+    ):
+        max_subaccounts = None
+    elif tier in ("pro", "numismatist", "dealer"):
+        max_subaccounts = 5
+    else:
+        max_subaccounts = 1
 
     db = get_db()
     sub_col = db.collection("users").document(req.parent_email).collection("subaccounts")
     existing_docs = list(sub_col.stream())
-    
-    tier = _get_parent_tier(db, req.parent_email)
-    
-    # Enforce tier limits server-side (Pro max 5; Free max 0 or 1)
-    if tier == "free" and len(existing_docs) >= 1:
+
+    if max_subaccounts is not None and len(existing_docs) >= max_subaccounts:
+        if max_subaccounts == 1:
+            raise HTTPException(
+                status_code=403,
+                detail="Free tier allows 1 family sub-account. Upgrade to Pro or Estate Tier for additional sub-accounts.",
+            )
         raise HTTPException(
             status_code=403,
-            detail="Free tier allows 1 family sub-account. Upgrade to Pro or Estate Tier for additional sub-accounts."
-        )
-    elif tier == "pro" and len(existing_docs) >= 5:
-        raise HTTPException(
-            status_code=403,
-            detail="Pro tier is limited to 5 sub-accounts. Upgrade to Estate Tier for unlimited family sub-accounts."
+            detail=f"{tier.capitalize()} tier is limited to {max_subaccounts} sub-accounts. Upgrade to Estate Tier for unlimited family sub-accounts.",
         )
 
     child_id = f"sub_{int(time.time() * 1000)}"
@@ -92,7 +131,7 @@ def create_subaccount(req: SubAccountCreateRequest, _user: Dict[str, Any] = Depe
         "bequest_percentage": req.bequest_percentage,
         "created_at": time.time()
     }
-    
+
     sub_col.document(child_id).set(sub_account)
     logger.info(f"Created sub-account '{req.child_alias}' ({child_id}) under parent '{req.parent_email}' in Firestore.")
     return SubAccountResponse(**sub_account)

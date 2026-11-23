@@ -9,6 +9,19 @@
     "dependencies": []
   },
   {
+    "path": "/api/admin/beta-tester",
+    "methods": [
+      "POST"
+    ],
+    "name": "set_admin_beta_tester",
+    "tags": [
+      "Admin Beta Management"
+    ],
+    "dependencies": [
+      "require_admin_user"
+    ]
+  },
+  {
     "path": "/api/admin/brain/approve",
     "methods": [
       "POST"

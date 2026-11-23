@@ -27,6 +27,12 @@ from services.analytics_tools import (
     query_vault_aggregate,
     simulate_spot_prices,
 )
+from tier_gatekeeper import (
+    AuthFactsUnavailable,
+    get_user_profile,
+    get_user_tier,
+    is_lifetime_beta_entitled,
+)
 
 logger = logging.getLogger("numista_backend.analytics_routes")
 
@@ -170,24 +176,41 @@ async def api_morgan_analytics(
     if not uid:
         raise HTTPException(status_code=401, detail="Authentication required.")
 
-    # Enforce starter quota for free users (Pro / Founding bypass handled via user claims/tier)
-    is_pro = bool(
-        user.get("is_pro")
-        or user.get("founding_member")
-        or str(user.get("tier") or "").lower() in {"pro", "founding", "admin"}
-    )
-    if not is_pro:
-        allowed, remaining = check_and_increment_dual_rate_cap(
-            uid=uid,
-            feature_key="morgan_analytics",
-            user_limit=ANALYTICS_FREE_MONTHLY_CAP,
-            global_limit=ANALYTICS_GLOBAL_DAILY_CAP,
+    # Enforce starter quota for free users via server-authoritative tier_gatekeeper
+    caller_email = (user.get("email") or "").strip().lower() or None
+    sign_in_provider = (user.get("firebase") or {}).get("sign_in_provider")
+    try:
+        profile = get_user_profile(
+            uid,
+            uid_for_auth=uid,
+            sign_in_provider=sign_in_provider,
+            email_for_profile=caller_email,
         )
-        if not allowed:
-            raise HTTPException(
-                status_code=429,
-                detail="Monthly starter quota reached for Morgan Analytics. Upgrade to Pro for unlimited queries.",
+    except AuthFactsUnavailable:
+        raise HTTPException(status_code=503, detail="Account check unavailable, try again")
+
+    is_exempt = bool(
+        is_lifetime_beta_entitled(profile)
+        or get_user_tier(profile) != "free"
+        or user.get("admin") is True
+        or user.get("is_pro")
+    )
+    if not is_exempt:
+        try:
+            check_and_increment_dual_rate_cap(
+                uid=uid,
+                endpoint="morgan_analytics",
+                per_user_limit=ANALYTICS_FREE_MONTHLY_CAP,
+                global_limit=ANALYTICS_GLOBAL_DAILY_CAP,
+                is_admin=False,
             )
+        except HTTPException as exc:
+            if exc.status_code == 429:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Monthly starter quota reached for Morgan Analytics. Upgrade to Pro for unlimited queries.",
+                ) from exc
+            raise
 
     vault_snapshot = _load_vault_snapshot(uid, advanced_mode=req.advanced_mode)
 

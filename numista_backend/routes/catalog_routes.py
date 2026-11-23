@@ -146,8 +146,14 @@ def catalog_add(request: Request, body: CollectionAddRequest, user: dict = Depen
     # creation time; None = unlimited; Auth failure = 503 (never a grant).
     from tier_gatekeeper import AuthFactsUnavailable, get_user_allowance, get_user_profile
     sign_in_provider = (user.get("firebase") or {}).get("sign_in_provider")
+    caller_email = (user.get("email") or "").strip().lower() or None
     try:
-        profile = get_user_profile(uid, uid_for_auth=uid, sign_in_provider=sign_in_provider)
+        profile = get_user_profile(
+            uid,
+            uid_for_auth=uid,
+            sign_in_provider=sign_in_provider,
+            email_for_profile=caller_email,
+        )
     except AuthFactsUnavailable:
         raise HTTPException(status_code=503, detail="Account check unavailable, try again")
     coins = get_user_allowance(profile)["coins"]

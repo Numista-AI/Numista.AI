@@ -1,6 +1,7 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'ui_variant_service.dart';
+import 'entitlement_service.dart';
 import '../widgets/auth_gate.dart';
 
 /// Wraps Firebase Auth for Numista.AI.
@@ -19,12 +20,14 @@ class AuthService {
   static bool isBetaFor({required DateTime? creationUtc, required bool isAnonymous}) {
     if (isAnonymous) return false;
     if (creationUtc == null) return false;
-    return creationUtc.isBefore(DateTime.utc(2026, 11, 26, 5));
+    return creationUtc.isBefore(DateTime.utc(2026, 12, 15, 5));
   }
 
   static bool get isBetaTester {
     final user = _auth.currentUser;
     if (user == null) return false;
+    final serverFlag = EntitlementService.cachedIsBetaTesterFor(user.uid);
+    if (serverFlag != null) return serverFlag;
     return isBetaFor(
       creationUtc: user.metadata.creationTime?.toUtc(),
       isAnonymous: user.isAnonymous,
@@ -211,6 +214,7 @@ class AuthService {
   // ─── Sign Out ─────────────────────────────────────────────────────────────
   static Future<void> signOut() async {
     _isAdminCached = false;
+    EntitlementService.reset();
     UiVariantService.reset();
     AuthGate.resetWelcome();
     await _auth.signOut();

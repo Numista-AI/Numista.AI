@@ -77,9 +77,10 @@ def within_limit(tier: str, count: int) -> bool:
 # Accounts created before 15 Dec 2026 00:00:00 America/New_York (EST, UTC-5)
 # = 2026-12-15T05:00:00Z. 14 Dec 2026 23:59:59.999 ET is the last counted instant.
 BETA_SIGNUP_CUTOFF_MS = 1797310800000
+BETA_CUTOFF_UTC = "2026-12-15T05:00:00Z"
 
 # Keys injected by the server only. Any copy read from a Firestore doc is discarded.
-_AUTH_KEYS = ("_auth_created_ms", "_auth_is_anonymous")
+_AUTH_KEYS = ("_auth_created_ms", "_auth_is_anonymous", "_merged_paid_tiers")
 
 
 class AuthFactsUnavailable(Exception):
@@ -96,7 +97,9 @@ def _auth_facts_by_uid(uid: str) -> tuple:
     if created is None:
         raise AuthFactsUnavailable("no creation time")
     is_anonymous = len(rec.provider_data or []) == 0
-    return int(created), is_anonymous
+    raw_email = getattr(rec, "email", None)
+    email = raw_email.strip().lower() if isinstance(raw_email, str) and raw_email.strip() else None
+    return int(created), is_anonymous, email
 
 
 def auth_beta_facts(uid: str, sign_in_provider: Optional[str] = None) -> dict:
@@ -104,7 +107,7 @@ def auth_beta_facts(uid: str, sign_in_provider: Optional[str] = None) -> dict:
     if not uid or "@" in uid:
         raise AuthFactsUnavailable("a Firebase uid is required")
     try:
-        created, is_anonymous = _auth_facts_by_uid(uid)
+        created, is_anonymous, _ = _auth_facts_by_uid(uid)
     except AuthFactsUnavailable:
         raise
     except Exception as e:
@@ -162,27 +165,93 @@ def migrate_legacy_collection_chunked(legacy_email: str, new_uid: str):
         print(f"[Tier Gatekeeper] Error during legacy migration for {legacy_email}: {e}")
 
 
-def get_user_profile(user_identifier: str, uid_for_auth: Optional[str] = None,
-                     sign_in_provider: Optional[str] = None) -> dict:
-    """
-    Reads the user document from Firestore.
-    Checks users/{uid} first. If missing or email-like, checks users/{email} fallback.
-    When uid_for_auth is given, adds server-derived Firebase Auth facts (Founding Beta by
-    signup date); that lookup raises AuthFactsUnavailable on failure (callers answer 503).
-    """
-    profile = {}
+_OR_MERGE_ENTITLEMENT_FLAGS = (
+    "beta_tester",
+    "is_lifetime_family_estate",
+    "is_ai_qc_account",
+)
+
+
+def _read_user_doc(doc_id: str) -> dict:
+    """Read a single users/{doc_id} document and strip server-only keys."""
+    raw = {}
     try:
-        doc_ref = db.collection("users").document(user_identifier)
+        doc_ref = db.collection("users").document(doc_id)
         doc = doc_ref.get()
         if doc.exists:
-            profile = doc.to_dict() or {}
+            raw = dict(doc.to_dict() or {})
     except Exception as e:
-        print(f"[Tier Gatekeeper] Error reading profile for {user_identifier}: {e}")
-        profile = {}
-    for k in _AUTH_KEYS:          # never trust a stored copy of a server-only key
-        profile.pop(k, None)
+        print(f"[Tier Gatekeeper] Error reading profile for {doc_id}: {e}")
+        raw = {}
+    for k in _AUTH_KEYS:
+        raw.pop(k, None)
+    return raw
+
+
+def get_user_profile(
+    user_identifier: str,
+    uid_for_auth: Optional[str] = None,
+    sign_in_provider: Optional[str] = None,
+    email_for_profile: Optional[str] = None,
+) -> dict:
+    """
+    Reads and merges the user profile from Firestore (users/{email} base + users/{uid} overlay).
+    - email_for_profile MUST come only from a verified Firebase ID token or Firebase Admin SDK.
+    - OR-merges boolean entitlement flags across both docs (beta_tester,
+      is_lifetime_family_estate, is_ai_qc_account).
+    - Collects paid tier strings from both docs into _merged_paid_tiers so bigger-wins
+      resolves safely even if one doc has a stale stripe_tier (N2/G2).
+    - Strips _AUTH_KEYS from both docs before injecting server-derived Firebase Auth facts.
+    - When uid_for_auth is given, auth_beta_facts raises AuthFactsUnavailable on failure (503).
+    """
+    auth_facts = None
+    clean_email = (
+        email_for_profile.strip().lower()
+        if isinstance(email_for_profile, str) and email_for_profile.strip()
+        else None
+    )
+
     if uid_for_auth:
-        profile.update(auth_beta_facts(uid_for_auth, sign_in_provider))
+        auth_facts = auth_beta_facts(uid_for_auth, sign_in_provider)
+        if not clean_email:
+            _, _, auth_email = _auth_facts_by_uid(uid_for_auth)
+            clean_email = auth_email
+
+    # Ordered base-first, overlay-last so users/{email} is base and users/{uid} overlays it.
+    doc_ids = []
+    if clean_email:
+        doc_ids.append(clean_email)
+    if user_identifier and user_identifier not in doc_ids:
+        doc_ids.append(user_identifier)
+    if uid_for_auth and uid_for_auth not in doc_ids:
+        doc_ids.append(uid_for_auth)
+
+    loaded_docs = [_read_user_doc(did) for did in doc_ids]
+    profile: dict = {}
+    for d in loaded_docs:
+        if d:
+            profile.update(d)
+
+    # OR-merge boolean entitlement flags across all loaded docs (D3; power_user dropped per N2/G2)
+    for flag in _OR_MERGE_ENTITLEMENT_FLAGS:
+        if any(bool(d.get(flag)) for d in loaded_docs):
+            profile[flag] = True
+
+    # Collect per-doc effective paid tier strings across docs so bigger-wins picks safely (N2/G2)
+    merged_paid_tiers = []
+    for d in reversed(loaded_docs):  # overlay/uid doc first, then base/email doc
+        if not d:
+            continue
+        doc_paid = d.get("stripe_tier") or d.get("tier")
+        if isinstance(doc_paid, str) and doc_paid.strip():
+            norm = doc_paid.lower().strip()
+            if norm not in merged_paid_tiers:
+                merged_paid_tiers.append(norm)
+    if len(merged_paid_tiers) > 1:
+        profile["_merged_paid_tiers"] = merged_paid_tiers
+
+    if auth_facts is not None:
+        profile.update(auth_facts)
     return profile
 
 
@@ -211,14 +280,24 @@ def _bigger(a, b):
 
 
 def _tier_candidates(user_profile: dict) -> list:
-    """Paid (stripe_tier -> tier), comp (lifetime / AI QC -> family_estate) and Founding Beta
-    (beta_tester flag, or a non-anonymous Firebase Auth account created before
+    """Paid (stripe_tier -> tier, across merged docs), comp (lifetime / AI QC -> family_estate)
+    and Founding Beta (beta_tester flag, or a non-anonymous Firebase Auth account created before
     BETA_SIGNUP_CUTOFF_MS -> founding_beta), in tie-break order: paid first.
     The Auth facts are injected only by get_user_profile(uid_for_auth=...); the
     client-writable 'creation_timestamp' Firestore field is not read (closes NET-827
     open risk 14 for tier resolution). Beta never expires on the server."""
+    paid_candidates = []
+    merged_paid = user_profile.get("_merged_paid_tiers")
+    if isinstance(merged_paid, list):
+        for t in merged_paid:
+            if isinstance(t, str) and t.strip():
+                norm = t.lower().strip()
+                if norm not in paid_candidates:
+                    paid_candidates.append(norm)
     paid = user_profile.get("stripe_tier") or user_profile.get("tier")
     paid = str(paid).lower().strip() if paid else None
+    if paid and paid not in paid_candidates:
+        paid_candidates.insert(0, paid)
     comp = None
     if user_profile.get("is_lifetime_family_estate") or user_profile.get("is_ai_qc_account"):
         comp = "family_estate"
@@ -227,7 +306,30 @@ def _tier_candidates(user_profile: dict) -> list:
                  and user_profile.get("_auth_is_anonymous") is False
                  and created_ms < BETA_SIGNUP_CUTOFF_MS)
     beta = "founding_beta" if (user_profile.get("beta_tester") or date_beta) else None
-    return [c for c in (paid, comp, beta) if c]
+    candidates = list(paid_candidates)
+    for c in (comp, beta):
+        if c and c not in candidates:
+            candidates.append(c)
+    return candidates
+
+
+def is_lifetime_beta_entitled(user_profile: dict) -> bool:
+    """True iff account is Founding Beta (pre-15-Dec non-anonymous or beta_tester),
+    lifetime_family_estate, ai_qc, or power_user tier (N2/G2: tier name only, never boolean flag)."""
+    if (user_profile.get("is_lifetime_family_estate")
+            or user_profile.get("is_ai_qc_account")):
+        return True
+    candidates = _tier_candidates(user_profile)
+    return "founding_beta" in candidates or "power_user" in candidates
+
+
+def has_estate_access(user_profile: dict) -> bool:
+    """Preserves existing pro Estate access while granting Estate to all Founding Beta / lifetime users."""
+    if is_lifetime_beta_entitled(user_profile):
+        return True
+    return get_user_tier(user_profile) in (
+        "pro", "estate", "family_estate", "founding_beta", "sovereign", "power_user"
+    )
 
 
 def get_user_tier(user_profile: dict) -> str:

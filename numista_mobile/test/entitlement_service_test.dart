@@ -1,0 +1,147 @@
+import 'dart:convert';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:numista_ai/constants.dart';
+import 'package:numista_ai/services/entitlement_service.dart';
+import 'package:numista_ai/services/http_auth_client.dart';
+
+void main() {
+  tearDown(() {
+    HttpAuthClient.tokenProviderOverride = null;
+    HttpAuthClient.httpClientOverride = null;
+    EntitlementService.reset();
+  });
+
+  group('EntitlementService exact-request P5 tests (T12)', () {
+    test('sends exact GET /api/stripe/subscription-status?uid=<uid> with Bearer token and parses Founding Beta', () async {
+      http.Request? captured;
+      HttpAuthClient.tokenProviderOverride = () async => 'test-firebase-id-token-123';
+      HttpAuthClient.httpClientOverride = MockClient((request) async {
+        captured = request;
+        return http.Response(
+          jsonEncode({
+            'uid': 'uid_beta_1',
+            'stripe_tier': 'founding_beta',
+            'subscription_status': 'active',
+            'coin_count': 42,
+            'coin_limit': null,
+            'unlimited': true,
+            'is_beta_tester': true,
+            'estate_access': true,
+            'never_prompt_payment': true,
+            'beta_cutoff_utc': '2026-12-15T05:00:00Z',
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      final status = await EntitlementService.fetchStatus(uidOverride: 'uid_beta_1');
+
+      expect(captured, isNotNull);
+      expect(captured!.method, equals('GET'));
+      expect(
+        captured!.url.toString(),
+        equals('$kApiBaseUrl/api/stripe/subscription-status?uid=uid_beta_1'),
+      );
+      expect(
+        captured!.headers['Authorization'],
+        equals('Bearer test-firebase-id-token-123'),
+      );
+
+      expect(status.uid, equals('uid_beta_1'));
+      expect(status.stripeTier, equals('founding_beta'));
+      expect(status.unlimited, isTrue);
+      expect(status.coinLimit, isNull);
+      expect(status.isBetaTester, isTrue);
+      expect(status.estateAccess, isTrue);
+      expect(status.neverPromptPayment, isTrue);
+      expect(status.betaCutoffUtc, equals('2026-12-15T05:00:00Z'));
+      expect(EntitlementService.cachedIsBetaTesterFor('uid_beta_1'), isTrue);
+    });
+
+    test('parses post-cutoff free user with estate_access=false and never_prompt_payment=false', () async {
+      HttpAuthClient.tokenProviderOverride = () async => 'test-free-token';
+      HttpAuthClient.httpClientOverride = MockClient((request) async {
+        expect(request.method, equals('GET'));
+        expect(
+          request.url.toString(),
+          equals('$kApiBaseUrl/api/stripe/subscription-status?uid=uid_free_1'),
+        );
+        expect(request.headers['Authorization'], equals('Bearer test-free-token'));
+        return http.Response(
+          jsonEncode({
+            'uid': 'uid_free_1',
+            'stripe_tier': 'free',
+            'subscription_status': 'active',
+            'coin_count': 3,
+            'coin_limit': 10,
+            'unlimited': false,
+            'is_beta_tester': false,
+            'estate_access': false,
+            'never_prompt_payment': false,
+            'beta_cutoff_utc': '2026-12-15T05:00:00Z',
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      final status = await EntitlementService.fetchStatus(uidOverride: 'uid_free_1');
+      expect(status.stripeTier, equals('free'));
+      expect(status.coinLimit, equals(10));
+      expect(status.unlimited, isFalse);
+      expect(status.isBetaTester, isFalse);
+      expect(status.estateAccess, isFalse);
+      expect(status.neverPromptPayment, isFalse);
+      expect(EntitlementService.cachedIsBetaTesterFor('uid_free_1'), isFalse);
+    });
+
+    test('fails closed with EntitlementException on HTTP 503', () async {
+      HttpAuthClient.tokenProviderOverride = () async => 'test-token';
+      HttpAuthClient.httpClientOverride = MockClient((request) async {
+        return http.Response('{"detail": "Account check unavailable, try again"}', 503);
+      });
+
+      await expectLater(
+        EntitlementService.fetchStatus(uidOverride: 'uid_down'),
+        throwsA(isA<EntitlementException>().having((e) => e.statusCode, 'statusCode', 503)),
+      );
+      expect(EntitlementService.cached, isNull);
+    });
+
+    test('fails closed with EntitlementException on HTTP 401', () async {
+      HttpAuthClient.tokenProviderOverride = () async => 'bad-token';
+      HttpAuthClient.httpClientOverride = MockClient((request) async {
+        return http.Response('{"detail": "Authentication token missing or invalid"}', 401);
+      });
+
+      await expectLater(
+        EntitlementService.fetchStatus(uidOverride: 'uid_unauth'),
+        throwsA(isA<EntitlementException>().having((e) => e.statusCode, 'statusCode', 401)),
+      );
+      expect(EntitlementService.cached, isNull);
+    });
+
+    test('reset() clears cached status', () async {
+      HttpAuthClient.tokenProviderOverride = () async => 'tok';
+      HttpAuthClient.httpClientOverride = MockClient((_) async => http.Response(
+            jsonEncode({
+              'uid': 'uid_reset',
+              'stripe_tier': 'founding_beta',
+              'is_beta_tester': true,
+              'estate_access': true,
+              'never_prompt_payment': true,
+            }),
+            200,
+          ));
+
+      await EntitlementService.fetchStatus(uidOverride: 'uid_reset');
+      expect(EntitlementService.cachedIsBetaTesterFor('uid_reset'), isTrue);
+      EntitlementService.reset();
+      expect(EntitlementService.cached, isNull);
+      expect(EntitlementService.cachedIsBetaTesterFor('uid_reset'), isNull);
+    });
+  });
+}
