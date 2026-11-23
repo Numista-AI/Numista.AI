@@ -1931,6 +1931,136 @@
     ]
   },
   {
+    "path": "/api/v1/inventory/config",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_inventory_config",
+    "tags": [
+      "Cyclic Inventory"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
+    "path": "/api/v1/inventory/config",
+    "methods": [
+      "PUT"
+    ],
+    "name": "update_inventory_config",
+    "tags": [
+      "Cyclic Inventory"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
+    "path": "/api/v1/inventory/cycles/generate",
+    "methods": [
+      "POST"
+    ],
+    "name": "generate_inventory_cycle",
+    "tags": [
+      "Cyclic Inventory"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
+    "path": "/api/v1/inventory/cycles/{cycle_id}/scan-upload",
+    "methods": [
+      "POST"
+    ],
+    "name": "upload_inventory_scan",
+    "tags": [
+      "Cyclic Inventory"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
+    "path": "/api/v1/inventory/cycles/{cycle_id}/scans/{scan_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "delete_inventory_scan",
+    "tags": [
+      "Cyclic Inventory"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
+    "path": "/api/v1/inventory/cycles/{cycle_id}/scans/{scan_id}/signed-url",
+    "methods": [
+      "POST"
+    ],
+    "name": "create_inventory_scan_signed_url",
+    "tags": [
+      "Cyclic Inventory"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
+    "path": "/api/v1/inventory/cycles/{cycle_id}/skip",
+    "methods": [
+      "POST"
+    ],
+    "name": "skip_inventory_cycle",
+    "tags": [
+      "Cyclic Inventory"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
+    "path": "/api/v1/inventory/cycles/{cycle_id}/snooze",
+    "methods": [
+      "POST"
+    ],
+    "name": "snooze_inventory_cycle",
+    "tags": [
+      "Cyclic Inventory"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
+    "path": "/api/v1/inventory/reminders/dispatch",
+    "methods": [
+      "POST"
+    ],
+    "name": "dispatch_inventory_reminders",
+    "tags": [
+      "Cyclic Inventory"
+    ],
+    "dependencies": [
+      "require_inventory_scheduler_or_admin"
+    ]
+  },
+  {
+    "path": "/api/v1/inventory/reminders/test-send",
+    "methods": [
+      "POST"
+    ],
+    "name": "send_test_inventory_reminder",
+    "tags": [
+      "Cyclic Inventory"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
     "path": "/api/v1/photos/signed_url",
     "methods": [
       "POST"

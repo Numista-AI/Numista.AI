@@ -33,6 +33,7 @@ import '../services/batch_valuation_service.dart';
 import '../services/coin_normalizer_service.dart';
 import '../services/photo_sharing_service.dart';
 import '../services/estate_report_service.dart';
+import 'cyclic_inventory_screen.dart';
 import '../services/estate_profile_service.dart';
 import '../models/estate_models.dart';
 import 'coin_detail_screen.dart';
@@ -1432,6 +1433,17 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                     _columnToggleButton(),
                     _buildPanButtonsToolbar(),
                   ],
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const CyclicInventoryScreen(),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.fact_check_outlined, size: 15),
+                    label: const Text('Collection Checkup'),
+                  ),
                   ElevatedButton.icon(
                     onPressed: () => _showGenerateReportModal(),
                     icon: const Icon(Icons.auto_awesome, size: 15),

@@ -142,6 +142,7 @@ class MorganConfirmRequest(BaseModel):
     proposal_id: Optional[str] = None
     confirm_token: Optional[str] = None
     user_email: Optional[str] = None
+    override_changes: Optional[Dict[str, Any]] = None
 
 
 class MorganProposeRequest(BaseModel):
@@ -445,11 +446,54 @@ async def api_morgan_confirm(
             )
         before_snapshot = target_snap.to_dict() or {}
         # snapshot for edit proposals has structure {"before": {...}, "changes": {...}}
-        raw_changes = snapshot.get("changes") if isinstance(snapshot.get("changes"), dict) else snapshot
+        raw_changes = dict(snapshot.get("changes")) if isinstance(snapshot.get("changes"), dict) else dict(snapshot)
+        if req.override_changes and isinstance(req.override_changes, dict):
+            _ALLOWED_OVERRIDE_KEYS = {
+                "Personal Notes I",
+                "personal_notes",
+                "Condition",
+                "condition",
+                "Storage Location",
+                "storage_location",
+                "photo_retake_requested",
+            }
+            for ok, ov in req.override_changes.items():
+                if ok in _ALLOWED_OVERRIDE_KEYS:
+                    raw_changes[ok] = ov
         changes = sync_review_hub_aliases(raw_changes)
         target_ref.set(changes, merge=True)
         after_snapshot = {**before_snapshot, **changes}
         final_action = "edit"
+
+    elif action == "inventory_verify":
+        coin_id = prop_data.get("coin_id") or snapshot.get("coin_id")
+        if not coin_id:
+            raise HTTPException(status_code=400, detail="Missing coin_id for inventory verification proposal")
+        target_ref = coin_col_ref.document(coin_id)
+        target_snap = target_ref.get()
+        if not target_snap.exists:
+            raise HTTPException(
+                status_code=404,
+                detail="That coin is no longer in your collection.",
+            )
+        before_snapshot = target_snap.to_dict() or {}
+        changes = {}
+        if req.override_changes and isinstance(req.override_changes, dict):
+            _ALLOWED_OVERRIDE_KEYS = {
+                "Personal Notes I",
+                "personal_notes",
+                "Condition",
+                "condition",
+                "Storage Location",
+                "storage_location",
+                "photo_retake_requested",
+            }
+            raw_ov = {k: v for k, v in req.override_changes.items() if k in _ALLOWED_OVERRIDE_KEYS}
+            if raw_ov:
+                changes = sync_review_hub_aliases(raw_ov)
+                target_ref.set(changes, merge=True)
+        after_snapshot = {**before_snapshot, **changes} if changes else dict(before_snapshot)
+        final_action = "inventory_verify"
 
     elif action in ("delete_coin", "delete"):
         coin_id = prop_data.get("coin_id")
@@ -502,6 +546,99 @@ async def api_morgan_confirm(
         "after": after_snapshot,
     }
     action_log_ref.set(action_log_entry)
+
+    # 8. Plan B Cyclic Inventory v1.2 — Before/After change_log & discrepancy logging
+    inventory_ctx = raw_snapshot.get("inventory_context") if isinstance(raw_snapshot, dict) else None
+    if isinstance(inventory_ctx, dict) and inventory_ctx.get("cycle_id"):
+        cycle_id = str(inventory_ctx["cycle_id"]).strip()
+        scan_id = inventory_ctx.get("scan_id")
+        status_read = str(inventory_ctx.get("status_read") or "").strip().lower()
+        cond_changed = bool(inventory_ctx.get("condition_changed", False))
+        accepted_iso = datetime.now(timezone.utc).isoformat()
+
+        change_log_col = (
+            db.collection("users")
+            .document(target_email)
+            .collection("inventory_cycles")
+            .document(cycle_id)
+            .collection("change_log")
+        )
+        changed_fields_logged = 0
+        if isinstance(before_snapshot, dict) and isinstance(after_snapshot, dict):
+            for field_name, after_val in after_snapshot.items():
+                before_val = before_snapshot.get(field_name)
+                if before_val != after_val:
+                    change_log_col.document().set(
+                        {
+                            "coin_id": coin_id,
+                            "field": field_name,
+                            "before_value": before_val,
+                            "after_value": after_val,
+                            "proposal_id": resolved_proposal_id,
+                            "scan_id": scan_id,
+                            "accepted_at": accepted_iso,
+                        }
+                    )
+                    changed_fields_logged += 1
+
+        if changed_fields_logged == 0:
+            change_log_col.document().set(
+                {
+                    "coin_id": coin_id,
+                    "field": "inventory_status",
+                    "before_value": "pending",
+                    "after_value": status_read or "found",
+                    "proposal_id": resolved_proposal_id,
+                    "scan_id": scan_id,
+                    "accepted_at": accepted_iso,
+                }
+            )
+
+        # Log open discrepancy for Not found / Moved / Condition changed (never delete coin!)
+        if status_read in ("not_found", "moved") or cond_changed:
+            disc_status = status_read if status_read in ("not_found", "moved") else "condition_changed"
+            disc_id = f"disc_{uuid.uuid4().hex[:12]}"
+            db.collection("users").document(target_email).collection("inventory_discrepancies").document(disc_id).set(
+                {
+                    "discrepancy_id": disc_id,
+                    "cycle_id": cycle_id,
+                    "coin_id": coin_id,
+                    "status": disc_status,
+                    "resolution_status": "open",
+                    "note": inventory_ctx.get("handwritten_note") or "",
+                    "resolution_note": "",
+                    "photo_gcs_path": None,
+                    "flagged_at": accepted_iso,
+                    "resolved_at": None,
+                    "recount_attempts": 0,
+                }
+            )
+
+        # Record confirmed Found items in counted_item_ids (and clear from skipped_item_ids)
+        if status_read == "found" and coin_id:
+            try:
+                cfg_ref = (
+                    db.collection("users")
+                    .document(target_email)
+                    .collection("inventory_settings")
+                    .document("config")
+                )
+                cfg_snap = cfg_ref.get()
+                cfg_data = cfg_snap.to_dict() if getattr(cfg_snap, "exists", False) else {}
+                counted = list((cfg_data or {}).get("counted_item_ids") or [])
+                if coin_id not in counted:
+                    counted.append(coin_id)
+                skipped = [x for x in ((cfg_data or {}).get("skipped_item_ids") or []) if x != coin_id]
+                cfg_ref.set(
+                    {
+                        "counted_item_ids": counted,
+                        "skipped_item_ids": skipped,
+                        "updated_at": accepted_iso,
+                    },
+                    merge=True,
+                )
+            except Exception as inv_err:
+                logger.warning("Non-fatal error updating counted_item_ids on confirm: %s", type(inv_err).__name__)
 
     return {
         "status": "success",

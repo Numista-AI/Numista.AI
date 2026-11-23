@@ -19,6 +19,7 @@ import '../models/program_model.dart';
 import '../utils/slot_resolver.dart';
 import '../services/display_preferences_service.dart';
 import '../widgets/morgan_owl_avatar.dart';
+import '../widgets/checkup_reminder_banner.dart';
 
 class HomeDashboard extends StatefulWidget {
   /// Called when the user taps "Ask Morgan" — routes to 'AI Deepdive'.
@@ -383,6 +384,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
                       ),
                       const SizedBox(height: 16),
                     ],
+                    const CheckupReminderBanner(),
                     _buildAskMorganCard(isNativePhone),
                     const SizedBox(height: 16),
                     if (isNativePhone) ...[

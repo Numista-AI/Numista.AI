@@ -519,3 +519,90 @@ test("DENY: authenticated getDocs (list) on .../skus and setDoc both fail", asyn
     setDoc(doc(db, "global_metadata/usmint_sku_dictionary/skus/26SQRP"), { name: "test" })
   );
 });
+
+// ── Plan B Cyclic Inventory v1.2 Firestore Rules Tests ─────────────────────────
+const { deleteDoc } = require("firebase/firestore");
+
+test("ALLOW: owner creates valid inventory_settings/config", async () => {
+  const db = ownerCtx.firestore();
+  await assertSucceeds(
+    setDoc(doc(db, `users/${ownerEmail}/inventory_settings/config`), {
+      enabled: true,
+      schedule_type: "quarterly_25",
+      high_value_threshold_usd: 500,
+    })
+  );
+});
+
+test("DENY: owner creates inventory_settings with negative threshold or invalid schedule", async () => {
+  const db = ownerCtx.firestore();
+  await assertFails(
+    setDoc(doc(db, `users/${ownerEmail}/inventory_settings/config`), {
+      enabled: true,
+      schedule_type: "quarterly_25",
+      high_value_threshold_usd: -10,
+    })
+  );
+  await assertFails(
+    setDoc(doc(db, `users/${ownerEmail}/inventory_settings/config`), {
+      enabled: true,
+      schedule_type: "weekly_invalid",
+      high_value_threshold_usd: 500,
+    })
+  );
+});
+
+test("DENY: owner deletes inventory_cycles or inventory_discrepancies", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    await setDoc(doc(adminDb, `users/${ownerEmail}/inventory_cycles/cyc1`), { status: "open" });
+    await setDoc(doc(adminDb, `users/${ownerEmail}/inventory_discrepancies/disc1`), {
+      status: "not_found",
+      resolution_status: "open",
+    });
+  });
+  const db = ownerCtx.firestore();
+  await assertFails(deleteDoc(doc(db, `users/${ownerEmail}/inventory_cycles/cyc1`)));
+  await assertFails(deleteDoc(doc(db, `users/${ownerEmail}/inventory_discrepancies/disc1`)));
+});
+
+test("DENY: client writes on change_log and inventory_reminder_logs; ALLOW owner read", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    await setDoc(doc(adminDb, `users/${ownerEmail}/inventory_cycles/cyc1/change_log/chg1`), {
+      coin_id: "c1",
+      field: "Personal Notes I",
+      before_value: "",
+      after_value: "spot on reverse",
+    });
+    await setDoc(doc(adminDb, `users/${ownerEmail}/inventory_reminder_logs/log1`), {
+      status: "sent",
+    });
+  });
+  const db = ownerCtx.firestore();
+  await assertSucceeds(getDoc(doc(db, `users/${ownerEmail}/inventory_cycles/cyc1/change_log/chg1`)));
+  await assertSucceeds(getDoc(doc(db, `users/${ownerEmail}/inventory_reminder_logs/log1`)));
+  await assertFails(
+    setDoc(doc(db, `users/${ownerEmail}/inventory_cycles/cyc1/change_log/chg2`), { coin_id: "c1" })
+  );
+  await assertFails(
+    setDoc(doc(db, `users/${ownerEmail}/inventory_reminder_logs/log2`), { status: "spoofed" })
+  );
+});
+
+test("DENY: cross-user IDOR read/write on inventory_cycles, change_log, and discrepancies", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    await setDoc(doc(adminDb, `users/${ownerEmail}/inventory_cycles/cyc1`), { status: "open" });
+    await setDoc(doc(adminDb, `users/${ownerEmail}/inventory_cycles/cyc1/change_log/chg1`), { coin_id: "c1" });
+  });
+  const otherDb = otherCtx.firestore();
+  await assertFails(getDoc(doc(otherDb, `users/${ownerEmail}/inventory_cycles/cyc1`)));
+  await assertFails(getDoc(doc(otherDb, `users/${ownerEmail}/inventory_cycles/cyc1/change_log/chg1`)));
+  await assertFails(
+    setDoc(doc(otherDb, `users/${ownerEmail}/inventory_discrepancies/disc_evil`), {
+      status: "not_found",
+      resolution_status: "open",
+    })
+  );
+});

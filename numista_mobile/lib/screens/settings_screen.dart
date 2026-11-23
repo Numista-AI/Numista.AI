@@ -21,6 +21,7 @@ import '../services/collector_profile_service.dart';
 import '../services/display_preferences_service.dart';
 import '../services/hardware_service.dart';
 import '../widgets/morgan_owl_avatar.dart';
+import 'cyclic_inventory_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -300,6 +301,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
 
           const SizedBox(height: 16),
+          // ── Collection Checkup (Plan B Cyclic Inventory v1.2) ─────
+          _buildSettingsCard(
+            context,
+            icon: Icons.fact_check_outlined,
+            title: 'Collection Checkup (Scheduled Inventory)',
+            description: 'Opt in to verify a small, organized portion of your collection each month or quarter with printable large-print Count Sheets and Morgan scan-back.',
+            actionLabel: 'Open Collection Checkup',
+            onAction: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const CyclicInventoryScreen()),
+              );
+            },
+          ),
+          const SizedBox(height: 16),
+
           // ── Dedup Sweep card ───────────────────────────────────────────────
           _buildDedupCard(context),
  

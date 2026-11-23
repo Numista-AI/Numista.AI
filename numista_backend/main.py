@@ -131,6 +131,7 @@ from routes.attorney_routes import router as attorney_router        # ITEM B: at
 from routes.cert_routes import router as cert_router, extract_cert_from_image   # P7: unified cert lookup
 from routes.hardware_routes import router as hardware_router
 from routes.photo_routes import router as photo_router
+from routes.inventory_routes import router as inventory_router
 from routes.morgan_routes import (
     morgan_router,
     NOTES_DELIMITER,
@@ -177,6 +178,7 @@ app.include_router(sandbox_router)               # ITEM 8: demo coin clear
 app.include_router(attorney_router)              # ITEM B: attorney portal token issuance + snapshot
 app.include_router(cert_router)                        # P7: unified cert lookup
 app.include_router(hardware_router)
+app.include_router(inventory_router)                   # Plan B: Cyclic Inventory v1.2
 
 
 # COA parsing endpoint extracted to routes/scan_routes.py

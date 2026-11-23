@@ -108,17 +108,57 @@ service cloud.firestore {
       // Deletes not allowed from client (would lose all data).
       allow delete: if false;
     }
+    // ── Cyclic Inventory (Plan B v1.2 — explicit rules before wildcard) ────────
+    match /users/{email}/inventory_settings/{docId} {
+      allow read: if isOwner(email);
+      allow create, update: if isOwner(email)
+        && (!('schedule_type' in request.resource.data)
+            || request.resource.data.schedule_type in ['monthly_10', 'quarterly_25', 'both_hv_monthly_rest_quarterly'])
+        && (!('high_value_threshold_usd' in request.resource.data)
+            || (request.resource.data.high_value_threshold_usd is number
+                && request.resource.data.high_value_threshold_usd >= 0));
+      allow delete: if false;
+    }
+
+    match /users/{email}/inventory_cycles/{cycleId} {
+      allow read: if isOwner(email);
+      allow create, update: if isOwner(email)
+        && (!('status' in request.resource.data)
+            || request.resource.data.status in ['open', 'in_progress', 'completed', 'skipped']);
+      allow delete: if false;
+    }
+
+    match /users/{email}/inventory_cycles/{cycleId}/change_log/{changeId} {
+      allow read: if isOwner(email);
+      allow write: if false;  // server SA only (written on POST /api/morgan/confirm)
+    }
+
+    match /users/{email}/inventory_discrepancies/{discrepancyId} {
+      allow read: if isOwner(email);
+      allow create, update: if isOwner(email)
+        && (!('status' in request.resource.data)
+            || request.resource.data.status in ['not_found', 'condition_changed', 'moved'])
+        && (!('resolution_status' in request.resource.data)
+            || request.resource.data.resolution_status in ['open', 'resolved_found', 'resolved_location_updated', 'resolved_condition_noted', 'still_missing']);
+      allow delete: if false;
+    }
+
+    match /users/{email}/inventory_reminder_logs/{logId} {
+      allow read: if isOwner(email);
+      allow write: if false;  // server SA only
+    }
+
     // Subcollections the owner CAN read+write (wishlist, review_queue, etc.)
     // coins and profile are excluded because they have more-specific blocks above.
     // server-only subcollections are excluded so writes are blocked.
     match /users/{email}/{sub}/{docId} {
       allow read, write: if isOwner(email)
-        && !(sub in ['settings', 'estate_reports', 'morgan_action_log', 'trash', 'audit_log', 'coins', 'profile', 'morgan_proposals', 'subaccounts', 'subscription', 'transferred_coins', 'transferred_currency', 'wishlist_email_logs']);
+        && !(sub in ['settings', 'estate_reports', 'morgan_action_log', 'trash', 'audit_log', 'coins', 'profile', 'morgan_proposals', 'subaccounts', 'subscription', 'transferred_coins', 'transferred_currency', 'wishlist_email_logs', 'inventory_settings', 'inventory_cycles', 'inventory_discrepancies', 'inventory_reminder_logs']);
     }
     // Nested docs within writable subcollections
     match /users/{email}/{sub}/{docId}/{rest=**} {
       allow read, write: if isOwner(email)
-        && !(sub in ['settings', 'estate_reports', 'morgan_action_log', 'trash', 'audit_log', 'coins', 'profile', 'morgan_proposals', 'subaccounts', 'subscription', 'transferred_coins', 'transferred_currency', 'wishlist_email_logs']);
+        && !(sub in ['settings', 'estate_reports', 'morgan_action_log', 'trash', 'audit_log', 'coins', 'profile', 'morgan_proposals', 'subaccounts', 'subscription', 'transferred_coins', 'transferred_currency', 'wishlist_email_logs', 'inventory_settings', 'inventory_cycles', 'inventory_discrepancies', 'inventory_reminder_logs']);
     }
     // Server-only subcollections — owner may read but NOT write (server SA only)
     match /users/{email}/settings/{docId} {
