@@ -209,8 +209,8 @@ def test_valid_batch_all_three_classes_pass(tmp_path: Path):
         [make_valid_coin(), make_valid_banknote(), make_valid_medal()],
     )
     rep = vcb.validate_catalog(p, mode="batch")
-    assert rep["verdict"] == "PASS", rep["findings"]
-    assert rep["ready_list_eligible"] is True
+    assert rep["verdict"] == "PASS_OFFLINE_ONLY", rep["findings"]
+    assert rep["ready_list_eligible"] is False
     assert rep["p10_display_scan"]["verdict"] == "PASS"
     assert rep["summary"]["error_count"] == 0
     assert rep["input_file"]["class_counts"] == {"banknote": 1, "coin": 1, "medal": 1}
@@ -285,7 +285,8 @@ def test_duplicate_detection_intra_batch_and_master(tmp_path: Path):
     assert "DUPLICATE_NAC_CODE_IN_MASTER" in finding_codes(rep_new)
 
     rep_patch_ok = vcb.validate_catalog(batch_path, mode="batch", batch_type="patch", master_path=master_path)
-    assert rep_patch_ok["verdict"] == "PASS"
+    assert rep_patch_ok["verdict"] == "PASS_OFFLINE_ONLY"
+    assert rep_patch_ok["ready_list_eligible"] is False
 
     patch_missing = write_jsonl(tmp_path / "patch_missing.jsonl", [make_valid_medal()])
     rep_patch_bad = vcb.validate_catalog(patch_missing, mode="batch", batch_type="patch", master_path=master_path)
@@ -413,7 +414,8 @@ def test_image_licence_whitelist_valid_cases(tmp_path: Path, img_obj: Dict[str, 
     row = make_valid_coin(primary_image=img_obj, secondary_image=None)
     p = write_jsonl(tmp_path / "img_ok.jsonl", [row])
     rep = vcb.validate_catalog(p, mode="batch")
-    assert rep["verdict"] == "PASS", rep["findings"]
+    assert rep["verdict"] == "PASS_OFFLINE_ONLY", rep["findings"]
+    assert rep["summary"]["error_count"] == 0
 
 
 @pytest.mark.parametrize(
@@ -499,7 +501,8 @@ def test_ai_image_label_and_never_primary_when_real_exists(tmp_path: Path):
     )
     p_ok = write_jsonl(tmp_path / "ai_ok.jsonl", [ai_ok])
     rep_ok = vcb.validate_catalog(p_ok, mode="batch")
-    assert rep_ok["verdict"] == "PASS", rep_ok["findings"]
+    assert rep_ok["verdict"] == "PASS_OFFLINE_ONLY", rep_ok["findings"]
+    assert rep_ok["summary"]["error_count"] == 0
 
     # Missing exact AI label -> FAIL
     ai_bad_label = make_valid_coin(
@@ -709,6 +712,7 @@ def test_network_checks_image_http_200_mime_and_head_fallback(tmp_path: Path):
     p_ok = write_jsonl(tmp_path / "net_ok.jsonl", [ok_row])
     rep_ok = vcb.validate_catalog(p_ok, mode="batch", check_network=True, http_client=client)
     assert rep_ok["verdict"] == "PASS", rep_ok["findings"]
+    assert rep_ok["ready_list_eligible"] is True
     assert rep_ok["muse_exception_count"] == 0
 
     # Failing rows (404 + text/html MIME)
@@ -841,7 +845,8 @@ def test_master_mode_c3_counts_and_cli_lf_outputs(tmp_path: Path):
         assert not raw.startswith(b"\xef\xbb\xbf")
 
     rep = json.loads(json_out.read_text(encoding="utf-8"))
-    assert rep["verdict"] == "PASS"
+    assert rep["verdict"] == "PASS_OFFLINE_ONLY"
+    assert rep["ready_list_eligible"] is False
     assert rep["p10_display_scan"]["verdict"] == "PASS"
     c3 = rep["c3_varieties_and_errors"]
     assert c3["generic_category_rows"] == 1
@@ -865,3 +870,146 @@ def test_cli_exit_codes_fail_and_missing_file(tmp_path: Path):
     bad_p = write_jsonl(tmp_path / "fail.jsonl", [make_valid_coin(mintage_display="12760000")])
     assert vcb.main([str(bad_p), "--mode", "batch", "--offline"]) == 1
     assert vcb.main([str(tmp_path / "does_not_exist.jsonl")]) == 2
+
+
+# =============================================================================
+# 9. Code Reviewer Fix-Batch Regression Tests (M1-M3 + m1-m5, m8, m9)
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    "field_patch",
+    [
+        {"history": "Mintage was 400000 pieces; value null; flag=false"},
+        {"series": "Mintage was 400000 pieces; value null; flag=false"},
+        {"era": "Mintage was 400000 pieces; value null; flag=false"},
+        {"designer": "Mintage was 400000 pieces; value null; flag=false"},
+        {"program": "Mintage was 400000 pieces; value null; flag=false"},
+        {"context": "Mintage was 400000 pieces; value null; flag=false"},
+        {"design_notes": "Mintage was 400000 pieces; value null; flag=false"},
+        {"pcgs_coinfacts_notes": "Mintage was 400000 pieces; value null; flag=false"},
+        {"card_text": "Mintage was 400000 pieces; value null; flag=false"},
+        {"fun_fact": "Mintage was 400000 pieces; value null; flag=false"},
+        {"needs_fact_check": "Mintage was 400000 pieces; value null; flag=false"},
+        {"badges": ["Mintage was 400000 pieces; value null; flag=false"]},
+        {"social_posts": [{"platform": "x", "text": "Mintage was 400000 pieces; value null; flag=false"}]},
+        {"figures": {"mintage": {"value": None, "label": "Mintage was 400000 pieces; value null; flag=false", "status": "NOT_YET_SOURCED"}}},
+        {"figures": {"composition": {"value": None, "label": "400000 null flag=false", "status": "CONFIRMED"}}},
+        {"figures": {"fineness": {"value": None, "label": "400000 null flag=false", "status": "CONFIRMED"}}},
+        {"figures": {"weight_g": {"value": None, "label": "400000 null flag=false", "status": "CONFIRMED"}}},
+        {"varieties": [{"name": "Mintage was 400000 pieces; value null; flag=false", "status": "SAG_PROPOSED"}]},
+        {"arbitrary_future_field": {"nested_copy": "Mintage was 400000 pieces; value null; flag=false"}},
+    ],
+)
+def test_m1_p10_recursively_scans_all_non_denied_display_fields(tmp_path: Path, field_patch: Dict[str, Any]):
+    row = make_valid_coin(**field_patch)
+    p = write_jsonl(tmp_path / "m1_probe.jsonl", [row])
+    rep = vcb.validate_catalog(p, mode="batch")
+    assert rep["verdict"] == "FAIL"
+    assert rep["ready_list_eligible"] is False
+    assert rep["p10_display_scan"]["verdict"] == "FAIL"
+    c = rep["p10_display_scan"]["counts"]
+    assert c["raw_boolean_in_display"] >= 1
+    assert c["missing_or_null_display"] >= 1
+    assert c["number_missing_commas"] >= 1
+
+
+def test_m2_offline_never_prints_pass_or_sets_ready_list_eligible(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    p = write_jsonl(tmp_path / "m2_offline.jsonl", [make_valid_coin()])
+    json_out = tmp_path / "out.json"
+    rc = vcb.main([str(p), "--mode", "batch", "--offline", "--json-out", str(json_out)])
+    assert rc == 0
+    captured = capsys.readouterr().out
+    assert "[PASS]" not in captured
+    assert "[PASS_OFFLINE_ONLY]" in captured
+    assert "OFFLINE: not ready-list eligible" in captured
+    rep = json.loads(json_out.read_text(encoding="utf-8"))
+    assert rep["verdict"] == "PASS_OFFLINE_ONLY"
+    assert rep["ready_list_eligible"] is False
+
+
+@pytest.mark.parametrize("mode", ["batch", "master"])
+@pytest.mark.parametrize("raw_content", ["", "   \n\n\t  \n"])
+def test_m3_empty_or_whitespace_input_fails_closed(tmp_path: Path, mode: str, raw_content: str):
+    p = tmp_path / f"empty_{mode}.jsonl"
+    p.write_text(raw_content, encoding="utf-8", newline="\n")
+    json_out = tmp_path / f"empty_{mode}_report.json"
+    rc = vcb.main([str(p), "--mode", mode, "--offline", "--json-out", str(json_out)])
+    assert rc == 1
+    rep = json.loads(json_out.read_text(encoding="utf-8"))
+    assert rep["verdict"] == "FAIL"
+    assert rep["ready_list_eligible"] is False
+    assert rep["p10_display_scan"]["verdict"] == "FAIL"
+    assert "EMPTY_INPUT" in finding_codes(rep)
+
+
+def test_m1_minor_nac1_trailing_newline_rejected(tmp_path: Path):
+    ok, err, _ = vcb.validate_nac1("NAC1.CN.US.1D.MORGAN.1881.S.BASE.E\n")
+    assert ok is False
+    assert err is not None
+    row = make_valid_coin(nac_code="NAC1.CN.US.1D.MORGAN.1881.S.BASE.E\n")
+    p = write_jsonl(tmp_path / "trailing_nl.jsonl", [row])
+    rep = vcb.validate_catalog(p, mode="batch")
+    assert rep["verdict"] == "FAIL"
+    assert "INVALID_NAC1" in finding_codes(rep)
+
+
+def test_m2_m3_minor_corrupt_or_empty_master_and_missing_master_guard(tmp_path: Path):
+    # Corrupt line in master -> CORRUPT_MASTER_LINE error
+    corrupt_master = tmp_path / "corrupt_master.jsonl"
+    corrupt_master.write_text("{corrupt\n" + json.dumps(make_valid_banknote()) + "\n", encoding="utf-8")
+    batch_p = write_jsonl(tmp_path / "b.jsonl", [make_valid_coin()])
+    rep_corrupt = vcb.validate_catalog(batch_p, mode="batch", master_path=corrupt_master)
+    assert rep_corrupt["verdict"] == "FAIL"
+    assert "CORRUPT_MASTER_LINE" in finding_codes(rep_corrupt)
+
+    # Empty master -> EMPTY_MASTER_FILE error
+    empty_master = tmp_path / "empty_master.jsonl"
+    empty_master.write_text("\n", encoding="utf-8")
+    rep_empty_m = vcb.validate_catalog(batch_p, mode="batch", master_path=empty_master)
+    assert rep_empty_m["verdict"] == "FAIL"
+    assert "EMPTY_MASTER_FILE" in finding_codes(rep_empty_m)
+
+    # New batch without --master -> MASTER_NOT_PROVIDED warning; patch without --master -> ERROR
+    rep_warn = vcb.validate_catalog(batch_p, mode="batch", batch_type="new", master_path=None)
+    assert "MASTER_NOT_PROVIDED" in finding_codes(rep_warn)
+    rep_patch_err = vcb.validate_catalog(batch_p, mode="batch", batch_type="patch", master_path=None)
+    assert rep_patch_err["verdict"] == "FAIL"
+    assert "PATCH_REQUIRES_MASTER" in finding_codes(rep_patch_err)
+
+
+def test_m4_m5_minor_refuse_overwrite_input_and_fixed_timestamp_determinism(tmp_path: Path):
+    p = write_jsonl(tmp_path / "in.jsonl", [make_valid_coin()])
+    orig_bytes = p.read_bytes()
+    rc = vcb.main([str(p), "--mode", "batch", "--offline", "--json-out", str(p)])
+    assert rc == 2
+    assert p.read_bytes() == orig_bytes
+
+    out1 = tmp_path / "r1.json"
+    out2 = tmp_path / "r2.json"
+    args_common = [str(p), "--mode", "batch", "--offline", "--date", "20261123", "--fixed-timestamp", "2026-11-23T12:00:00Z"]
+    assert vcb.main(args_common + ["--json-out", str(out1)]) == 0
+    assert vcb.main(args_common + ["--json-out", str(out2)]) == 0
+    assert out1.read_bytes() == out2.read_bytes()
+
+
+def test_m8_m9_minor_floats_misplaced_commas_and_private_ip_ssrf_block(tmp_path: Path):
+    r_float_str = make_valid_coin(mintage_display="Mintage: 400000.0")
+    r_float_raw = make_valid_banknote(mintage_display=400000.0)
+    r_bad_comma = make_valid_medal(mintage_display="Struck: 1,2345 pieces")
+    p = write_jsonl(tmp_path / "m8.jsonl", [r_float_str, r_float_raw, r_bad_comma])
+    rep = vcb.validate_catalog(p, mode="batch")
+    assert rep["verdict"] == "FAIL"
+    assert rep["p10_display_scan"]["counts"]["number_missing_commas"] == 3
+
+    # m9: private/link-local/cloud-metadata URLs rejected
+    for blocked in (
+        "http://169.254.169.254/latest/meta-data/",
+        "http://metadata.google.internal/computeMetadata/v1/",
+        "http://10.0.0.1/admin",
+        "http://192.168.1.5/test",
+        "http://127.0.0.1:8080/health",
+        "https://service.local/api",
+    ):
+        assert vcb.is_valid_http_url(blocked) is False
+

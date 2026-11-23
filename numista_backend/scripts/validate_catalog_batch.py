@@ -59,8 +59,10 @@ import dataclasses
 import datetime as dt
 import hashlib
 import html as html_lib
+import ipaddress
 import json
 import re
+import socket
 import sys
 import time
 import urllib.error
@@ -74,16 +76,16 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 # Constants & Canonical NAC1 Check-Character Algorithm (exact parity w/ catalog_nac1.py)
 # =============================================================================
 
-VALIDATOR_VERSION = "1.0.0-v4.3"
+VALIDATOR_VERSION = "1.1.0-v4.3"
 
 CROCKFORD_32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
-# Exact match to numista_backend/catalog_nac1.py
+# Exact match to numista_backend/catalog_nac1.py; uses \Z (not $) to reject trailing '\n' (m1)
 NAC1_REGEX = re.compile(
-    r"^(?P<payload>NAC1\.(?P<kind>CN|BN|MD|TK|ST)\.(?P<cc>US|CO|PF|CS|FS)\."
+    r"\A(?P<payload>NAC1\.(?P<kind>CN|BN|MD|TK|ST)\.(?P<cc>US|CO|PF|CS|FS)\."
     r"(?P<denom>[A-Z0-9]{2,8})\.(?P<series>[A-Z0-9_]{2,12})\."
     r"(?P<year>[0-9]{4}[A-Z]?|ND|XXXX)\.(?P<fac>P|D|S|W|CC|O|C|DD|M|MO|L|PTS|PH|BEP|NARA|XX)\."
-    r"(?P<var>[A-Z0-9_]{2,12}))\.(?P<chk>[0-9A-HJ-KM-NP-TV-Z])$"
+    r"(?P<var>[A-Z0-9_]{2,12}))\.(?P<chk>[0-9A-HJ-KM-NP-TV-Z])\Z"
 )
 
 SNAKE_CASE_KEY_RE = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -309,9 +311,11 @@ APP_STOCK_COPY_MARKERS: Tuple[str, ...] = (
     "wikimedia",
 )
 
-# Display-field configuration (Rule P10)
+# Display-field configuration (Rule P10 — M1: default-scan ALL string/scalar leaves
+# recursively, skipping ONLY the explicit technical/non-display deny-list below)
 CORE_DISPLAY_NAME_KEYS: Tuple[str, ...] = ("display_name", "title", "name")
 
+# Short label keys (where bare 'true'/'false' words and snake_case/ENUM tokens are strictly flagged)
 SHORT_DISPLAY_LABEL_KEYS: Set[str] = {
     "display_name",
     "name",
@@ -320,8 +324,10 @@ SHORT_DISPLAY_LABEL_KEYS: Set[str] = {
     "short_title",
     "long_title",
     "display",
+    "display_label",
     "label",
-    "text",
+    "public_text",
+    "card_text",
     "formatted",
     "year_display",
     "mint_display",
@@ -330,6 +336,11 @@ SHORT_DISPLAY_LABEL_KEYS: Set[str] = {
     "mintage_display",
     "mintage_label",
     "mintage_text",
+    "series",
+    "era",
+    "designer",
+    "program",
+    "badges",
     "credit",
     "image_source_credit",
     "caption",
@@ -338,17 +349,27 @@ SHORT_DISPLAY_LABEL_KEYS: Set[str] = {
     "composition",
     "designer_obverse",
     "designer_reverse",
+    "denomination",
+    "variety",
 }
 
-PROSE_DISPLAY_KEYS: Set[str] = {
-    "description",
-    "summary",
-    "historical_note",
-    "facility_note",
-    "mintage_note",
-    "mintage_reconciliation_note",
-    "notes",
-    "note",
+DISPLAY_NUMERIC_KEYS: Set[str] = {
+    "display",
+    "display_label",
+    "label",
+    "text",
+    "public_text",
+    "card_text",
+    "formatted",
+    "mintage_display",
+    "mintage_label",
+    "mintage_text",
+    "history",
+    "context",
+    "fun_fact",
+    "design_notes",
+    "pcgs_coinfacts_notes",
+    "badges",
 }
 
 DISPLAY_SUFFIXES: Tuple[str, ...] = (
@@ -358,43 +379,102 @@ DISPLAY_SUFFIXES: Tuple[str, ...] = (
     "_caption",
     "_summary",
     "_description",
+    "_text",
 )
 
-# Keys that are explicitly machine/internal (never scanned as human display labels)
+# Entire subtrees that contain citation/provenance/audit metadata rather than card display copy
+NON_DISPLAY_SUBTREES: Set[str] = {
+    "sources",
+    "primary_citations",
+    "concordance",
+    "alt_numbers",
+    "field_provenance",
+    "fact_check",
+    "facts_pending",
+    "sag_review",
+    "w3_lead_matches",
+}
+
+# Explicit technical/non-display leaf keys excluded from P10 default leaf scan (M1)
 NON_DISPLAY_KEYS: Set[str] = {
+    # Identifiers, slugs, codes, hashes
     "nac_code",
     "nac_aliases",
     "id",
     "doc_id",
     "uuid",
     "seo_slug",
+    "edanmdm_id",
+    "buffer_id",
+    "lead_id",
+    "product_code",
+    "design_number",
+    "design_number_system",
+    "accession",
+    "sha1",
+    "sha256",
+    "md5",
+    "pcgs",
+    "reused_from",
+    "variety_id",
+    # Enums, classifications, workflow/review statuses
     "kind",
     "cc",
     "country_era",
     "state_or_entity",
     "denomination_class",
     "facility_code",
+    "mint",
+    "mint_mark",
+    "class",
+    "item_class",
+    "asset_class",
+    "entry_type",
+    "entry_kind",
+    "type",
     "record_status",
     "image_status",
     "catalog_section",
     "catalog_version",
-    "last_verified_at",
-    "created_at",
-    "updated_at",
-    "verified_date",
+    "proposal_status",
+    "proposal_status_before_fold",
+    "seed_status",
+    "seed_type",
+    "source_status",
+    "status",
+    "status_label",
+    "sag_status",
+    "visibility",
+    "tier",
+    "role",
+    "platform",
+    "use",
+    "scope",
+    "origin",
+    "verdict",
+    "approval",
+    "authorization",
+    "placeholder_rule",
     "image_tier",
     "image_license",
     "image_license_type",
     "license",
     "licence",
+    "whitelist_license",
+    "underlying_license",
     "default_face",
     "precious_metal_type",
     "alignment",
-    "concordance",
-    "status",
-    "visibility",
-    "held_from_live",
+    "side",
+    "image_type",
+    "source_type",
+    "match",
+    "strike",
+    "finish",
+    "resolution",
+    # URLs, file paths, dates, timestamps, internal logs
     "url",
+    "full_url",
     "source_url",
     "document_url",
     "primary_source_url",
@@ -402,15 +482,42 @@ NON_DISPLAY_KEYS: Set[str] = {
     "matched_source_url",
     "obverse_image_url",
     "reverse_image_url",
-    "edanmdm_id",
-    "side",
-    "image_type",
-    "source_type",
-    "tier",
-    "class",
-    "item_class",
-    "asset_class",
-    "entry_type",
+    "credit_url",
+    "title_url",
+    "archived_url",
+    "original_url",
+    "product_url_mint",
+    "link",
+    "href",
+    "file",
+    "filename",
+    "path",
+    "local_path",
+    "gcs_path",
+    "original_box_path",
+    "laptop_backup_path",
+    "local_manifest",
+    "evidence_file",
+    "verdict_file",
+    "source",
+    "second_source",
+    "confirmed_by",
+    "verified_by",
+    "by",
+    "last_verified_at",
+    "created_at",
+    "updated_at",
+    "verified_date",
+    "confirmed_date",
+    "added",
+    "updated",
+    "date_et",
+    "posted_et",
+    "release_date",
+    "release_time_et",
+    "coinage_ended",
+    "catalog_write_note",
+    # Structural boolean metadata flags (legitimate JSON bools)
     "mint_mark_on_coin",
     "has_obverse_image",
     "has_reverse_image",
@@ -420,9 +527,63 @@ NON_DISPLAY_KEYS: Set[str] = {
     "image_side_ok",
     "year_and_mint_opposite_sides",
     "is_ai",
+    "ai_generated",
+    "isAiGenerated",
+    "is_primary",
     "dev_fixture",
     "reference_only",
     "published",
+    "published_on_x",
+    "held_from_live",
+    "local_exists",
+    "publish_ready",
+    "category_entry",
+    "post_independence",
+    "pre_federal",
+    "social_eligible",
+    "do_not_attribute_variety",
+    # Raw numeric measurement fields (only skipped when value is numeric, NOT string!)
+}
+
+# Suffixes for technical/non-display leaf keys (URLs, paths, hashes, timestamps, IDs)
+NON_DISPLAY_KEY_SUFFIXES: Tuple[str, ...] = (
+    "_url",
+    "_urls",
+    "_path",
+    "_file",
+    "_dir",
+    "_sha256",
+    "_sha1",
+    "_md5",
+    "_hash",
+    "_at",
+    "_utc",
+    "_timestamp",
+)
+
+# Raw numeric measurement keys where JSON int/float is raw data (not display copy),
+# though if a string is stored there it IS still scanned!
+RAW_NUMERIC_DATA_KEYS: Set[str] = {
+    "year",
+    "mintage_official_mint",
+    "mintage_commercial",
+    "mintage_proof",
+    "official",
+    "commercial",
+    "proof",
+    "weight_grams",
+    "weight_g",
+    "weight_grains",
+    "diameter_mm",
+    "height_mm",
+    "fineness",
+    "actual_metal_weight_oz",
+    "size_bytes",
+    "product_price_usd",
+    "grounding_score",
+    "value_written",
+    "position_in_denomination",
+    "value",
 }
 
 # P10 Regexes
@@ -454,11 +615,12 @@ NONE_CASE_SENSITIVE_RE = re.compile(
 )
 NULL_OR_NAN_RE = re.compile(r"\b(?:null|nan)\b", re.IGNORECASE)
 
-# P10-4: 4+ digit numbers missing commas
-# Strip dates, decimals, currency denominations, catalog/statute refs before matching
+# P10-4: 4+ digit numbers missing commas (plus m8 floats >= 1000 & misplaced commas)
+# Strip dates, <1000 decimals, currency denominations, catalog/statute refs before matching
 ISO_DATE_RE = re.compile(r"\b\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[T ]\d{2}:\d{2}(?::\d{2})?Z?)?\b")
 SLASH_DATE_RE = re.compile(r"\b\d{1,2}/\d{1,2}/\d{4}\b")
-DECIMAL_NUM_RE = re.compile(r"\b\d+\.\d+\b|\.\d+\b")
+# Only strip small decimals (< 1000, e.g. 0.9999, 26.5, .900) so 400000.0 IS still caught (m8)!
+SMALL_DECIMAL_NUM_RE = re.compile(r"(?<![\d,])\b\d{1,3}\.\d+\b|(?<!\d)\.\d+\b")
 # Currency denomination patterns: "$1000", "$5000", "$10000", "1000-Dollar", "1000 Dollars", "5000 Cents"
 DENOM_PREFIX_RE = re.compile(r"\$\s*\d{4,}\b")
 DENOM_SUFFIX_RE = re.compile(
@@ -476,8 +638,10 @@ CATALOG_REF_RE = re.compile(
     r"\b[A-Za-z]{1,6}[-_#]\d{4,}[A-Za-z0-9-]*\b|\b\d{4,}[A-Za-z]+\b)",
     re.IGNORECASE,
 )
-# Standalone unformatted 4+ digit integer (not adjacent to commas or digits)
-UNFORMATTED_INT_RE = re.compile(r"(?<![\d,])\b(\d{4,})\b(?![\d,])")
+# Standalone unformatted 4+ digit integer or float >= 1000 (e.g. 400000 or 400000.0)
+UNFORMATTED_INT_OR_FLOAT_RE = re.compile(r"(?<![\d,])\b(\d{4,}(?:\.\d+)?)\b(?![\d,])")
+# Misplaced comma grouping such as 1,2345 or 12,34 (m8)
+MISPLACED_COMMA_RE = re.compile(r"(?<![\d,])\b(\d{1,3}(?:,\d{1,2}|,\d{4,})(?:,\d+)*)\b(?![\d,])")
 
 # C3 Varieties and Errors display-name keywords (CR_INPUT §C3)
 C3_NAME_KEYWORDS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
@@ -554,11 +718,14 @@ def compute_nac1_chk(payload: str) -> str:
 def validate_nac1(nac_code: Any) -> Tuple[bool, Optional[str], Optional[Dict[str, str]]]:
     """
     Validate NAC1 syntax and Crockford-32 check character.
+    Explicitly rejects leading/trailing whitespace or newlines (m1).
     Returns (is_valid, error_reason, parsed_groups).
     """
     if not isinstance(nac_code, str) or not nac_code.strip():
         return False, "nac_code is missing or not a non-empty string", None
-    match = NAC1_REGEX.match(nac_code)
+    if nac_code != nac_code.strip() or "\n" in nac_code or "\r" in nac_code:
+        return False, f"nac_code {nac_code!r} contains leading/trailing whitespace or newline", None
+    match = NAC1_REGEX.fullmatch(nac_code)
     if not match:
         return False, f"nac_code '{nac_code}' fails NAC1 grammar regex", None
     payload = match.group("payload")
@@ -578,6 +745,52 @@ def validate_nac1(nac_code: Any) -> Tuple[bool, Optional[str], Optional[Dict[str
 # =============================================================================
 
 
+BLOCKED_HOSTS: Set[str] = {
+    "example.com",
+    "www.example.com",
+    "localhost",
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "instance-data",
+}
+
+BLOCKED_HOST_SUFFIXES: Tuple[str, ...] = (
+    ".local",
+    ".localhost",
+    ".internal",
+    ".localdomain",
+    ".home.arpa",
+)
+
+
+def _is_blocked_ip(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str.strip("[]"))
+    except ValueError:
+        return False
+    return bool(
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def is_blocked_network_host(host: str) -> bool:
+    """Return True if host is localhost, cloud metadata, local/internal, or private/link-local IP (m9)."""
+    h = (host or "").strip().lower().rstrip(".")
+    if not h:
+        return True
+    if h in BLOCKED_HOSTS or any(h.endswith(suf) for suf in BLOCKED_HOST_SUFFIXES):
+        return True
+    if _is_blocked_ip(h):
+        return True
+    return False
+
+
 def is_valid_http_url(url: Any) -> bool:
     if not isinstance(url, str):
         return False
@@ -590,7 +803,7 @@ def is_valid_http_url(url: Any) -> bool:
     if not parsed.netloc or "." not in parsed.netloc:
         return False
     host = (parsed.hostname or "").lower()
-    if host in ("example.com", "www.example.com", "localhost", "127.0.0.1"):
+    if is_blocked_network_host(host):
         return False
     return True
 
@@ -718,9 +931,28 @@ class SafeHttpClient:
                 time.sleep(wait)
         self._last_host_ts[host] = time.monotonic()
 
+    def _check_ssrf(self, url: str) -> Optional[str]:
+        """Block private, loopback, link-local, and cloud-metadata addresses before live fetch (m9)."""
+        host = url_host(url)
+        if is_blocked_network_host(host):
+            return f"Blocked private/internal/metadata host '{host}'"
+        try:
+            infos = socket.getaddrinfo(host, None)
+            for info in infos:
+                addr = info[4][0]
+                if _is_blocked_ip(addr):
+                    return f"Blocked resolved private/link-local IP '{addr}' for host '{host}'"
+        except OSError:
+            # Let the HTTP request handle DNS resolution failures cleanly
+            pass
+        return None
+
     def _do_request(self, url: str, method: str, extra_headers: Optional[Dict[str, str]] = None) -> HttpResult:
         if self._transport is not None:
             return self._transport(url, method)
+        ssrf_err = self._check_ssrf(url)
+        if ssrf_err:
+            return HttpResult(url=url, status=None, content_type="", body_text="", error=ssrf_err)
         self._throttle(url)
         headers = {"User-Agent": self.user_agent}
         if extra_headers:
@@ -728,6 +960,13 @@ class SafeHttpClient:
         req = urllib.request.Request(url, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                final_url = resp.geturl()
+                if final_url and final_url != url:
+                    redir_err = self._check_ssrf(final_url)
+                    if redir_err:
+                        return HttpResult(
+                            url=url, status=None, content_type="", body_text="", error=f"Redirect {redir_err}"
+                        )
                 status = getattr(resp, "status", None) or resp.getcode()
                 ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
                 body = ""
@@ -1885,98 +2124,114 @@ def validate_images(
 # =============================================================================
 
 
-def _is_display_key(key: str) -> Tuple[bool, bool]:
-    """Returns (is_display_field, is_short_label)."""
+def _is_denied_display_key(key: str) -> bool:
+    """True if key is explicitly on the technical/non-display deny-list (M1)."""
     if key in NON_DISPLAY_KEYS:
-        return False, False
+        return True
+    if any(key.endswith(suf) for suf in NON_DISPLAY_KEY_SUFFIXES):
+        return True
+    return False
+
+
+def _is_short_label_key(key: str) -> bool:
+    """True for short human-facing label keys where bare true/false words and snake_case tokens are strictly checked."""
     if key in SHORT_DISPLAY_LABEL_KEYS:
-        return True, True
-    if key in PROSE_DISPLAY_KEYS:
-        return True, False
+        return True
+    if any(key.endswith(suf) for suf in ("_display", "_label", "_title", "_caption")):
+        return True
+    return False
+
+
+def _is_display_numeric_key(key: str) -> bool:
+    """True when even a raw JSON int/float leaf in this key is expected to be comma-formatted display text."""
+    if key in DISPLAY_NUMERIC_KEYS:
+        return True
     if any(key.endswith(suf) for suf in DISPLAY_SUFFIXES):
-        return True, not key.endswith(("_summary", "_description"))
-    return False, False
+        return True
+    return False
 
 
 def _collect_display_fields(
     row: Dict[str, Any],
-) -> List[Tuple[str, Any, bool]]:
+) -> List[Tuple[str, str, Any, bool]]:
     """
-    Collect (field_path, value, is_short_label) for all human-facing display fields on a row.
+    M1: Recursively collect (field_path, leaf_key, value, is_short_label) for EVERY
+    leaf in the row by default, skipping ONLY the explicit non-display subtrees and
+    technical deny-list keys (URLs, nac_*, enums, IDs, licences, status fields, dates,
+    structural boolean flags).
     """
-    collected: List[Tuple[str, Any, bool]] = []
+    collected: List[Tuple[str, str, Any, bool]] = []
 
-    def walk(obj: Any, prefix: str, in_display_context: bool = False) -> None:
+    def walk(obj: Any, prefix: str, current_key: str) -> None:
         if isinstance(obj, dict):
+            # Skip reference-only image candidate entries (unpublished AI reference inputs)
+            if current_key == "image_candidates" and obj.get("reference_only") is True:
+                return
             for k, v in obj.items():
                 if not isinstance(k, str):
                     continue
-                if k in NON_DISPLAY_KEYS:
+                if k in NON_DISPLAY_SUBTREES:
+                    continue
+                if _is_denied_display_key(k):
                     continue
                 fpath = f"{prefix}.{k}" if prefix else k
-                is_disp, is_short = _is_display_key(k)
-                if is_disp:
-                    if isinstance(v, (dict, list)):
-                        walk(v, fpath, in_display_context=True)
-                    else:
-                        collected.append((fpath, v, is_short))
-                elif k in (
-                    "specifications",
-                    "mintage",
-                    "primary_image",
-                    "secondary_image",
-                    "type_image",
-                    "additional_images",
-                    "extra_images",
-                    "ai_replica_images",
-                ):
-                    walk(v, fpath, in_display_context=False)
-                elif k == "varieties" and isinstance(v, list):
-                    for idx, item in enumerate(v):
-                        vpath = f"{fpath}[{idx}]"
-                        if isinstance(item, str):
-                            collected.append((vpath, item, True))
-                        elif isinstance(item, dict):
-                            # Skip internal-only held sub-entries from display label scan?
-                            # Only scan human-facing keys (name/display_name/title/label/description/note)
-                            walk(item, vpath, in_display_context=False)
-                elif in_display_context and not isinstance(v, (dict, list)):
-                    collected.append((fpath, v, True))
+                if isinstance(v, (dict, list)):
+                    walk(v, fpath, k)
+                else:
+                    # Skip raw numeric measurement values (year: 1881, weight_grams: 8.1, official: 12760000)
+                    # while STILL scanning strings or booleans stored under those keys!
+                    if (
+                        k in RAW_NUMERIC_DATA_KEYS
+                        and isinstance(v, (int, float))
+                        and not isinstance(v, bool)
+                    ):
+                        continue
+                    collected.append((fpath, k, v, _is_short_label_key(k)))
         elif isinstance(obj, list):
             for idx, item in enumerate(obj):
-                walk(item, f"{prefix}[{idx}]", in_display_context=in_display_context)
+                fpath = f"{prefix}[{idx}]"
+                if isinstance(item, (dict, list)):
+                    walk(item, fpath, current_key)
+                else:
+                    collected.append((fpath, current_key, item, _is_short_label_key(current_key)))
 
-    walk(row, "")
+    walk(row, "", "")
     return collected
 
 
 def find_numbers_missing_commas(text: str) -> List[str]:
     """
-    Detect 4+ digit integers missing commas in display text, properly excluding:
+    Detect 4+ digit integers/floats missing commas (and misplaced commas like 1,2345 — m8)
+    in display text, properly excluding:
       - URLs
       - 4-digit years 1600-2099
       - ISO & slash dates
-      - Decimal numbers (e.g., 0.9999)
+      - Small decimals < 1000 (e.g., 0.9999, 26.5) while still catching >= 1000 floats like 400000.0
       - Denominations ($1000, $5000, 1000 Dollars, etc.)
       - Non-numeric/catalog/statute identifiers (W-6640, VAM-1001, #1234, 2017A, etc.)
     """
     cleaned = URL_STRIP_RE.sub(" ", text)
     cleaned = ISO_DATE_RE.sub(" ", cleaned)
     cleaned = SLASH_DATE_RE.sub(" ", cleaned)
-    cleaned = DECIMAL_NUM_RE.sub(" ", cleaned)
+    cleaned = SMALL_DECIMAL_NUM_RE.sub(" ", cleaned)
     cleaned = DENOM_PREFIX_RE.sub(" ", cleaned)
     cleaned = DENOM_SUFFIX_RE.sub(" ", cleaned)
     cleaned = CATALOG_REF_RE.sub(" ", cleaned)
 
     flagged: List[str] = []
-    for m in UNFORMATTED_INT_RE.finditer(cleaned):
+    for m in MISPLACED_COMMA_RE.finditer(cleaned):
+        flagged.append(m.group(1))
+    # Remove misplaced-comma matches before scanning plain unformatted runs
+    cleaned_no_misplaced = MISPLACED_COMMA_RE.sub(" ", cleaned)
+    for m in UNFORMATTED_INT_OR_FLOAT_RE.finditer(cleaned_no_misplaced):
         token = m.group(1)
+        int_part = token.split(".", 1)[0]
         # Skip leading-zero codes like 0001
-        if token.startswith("0"):
+        if int_part.startswith("0"):
             continue
-        val = int(token)
-        # Exclude 4-digit years 1600-2099
-        if len(token) == 4 and 1600 <= val <= 2099:
+        val = int(int_part)
+        # Exclude plain 4-digit years 1600-2099 (floats like 1900.0 are NOT years)
+        if "." not in token and len(int_part) == 4 and 1600 <= val <= 2099:
             continue
         flagged.append(token)
     return flagged
@@ -1989,7 +2244,7 @@ def scan_row_p10_display(
     findings: List[Finding],
     p10_counts: Counter,
 ) -> None:
-    """Run all 4 P10 All-Rows Display Scan checks on 100% of rows."""
+    """Run all 4 P10 All-Rows Display Scan checks on 100% of rows and all non-denied leaves (M1)."""
     # P10-3 (missing core display name)
     name_key, name_val = extract_display_name(row)
     if not name_val:
@@ -2007,13 +2262,13 @@ def scan_row_p10_display(
             )
         )
 
-    for fpath, val, is_short_label in _collect_display_fields(row):
+    for fpath, leaf_key, val, is_short_label in _collect_display_fields(row):
         # Optional fields explicitly stored as JSON null (None in Python) are skipped
         # except core display name which is already handled above.
         if val is None:
             continue
 
-        # P10-1: Raw JSON boolean in display field
+        # P10-1: Raw JSON boolean in any non-denied display field
         if isinstance(val, bool):
             p10_counts["raw_boolean_in_display"] += 1
             findings.append(
@@ -2030,22 +2285,25 @@ def scan_row_p10_display(
             )
             continue
 
-        # P10-4: Raw integer >= 1000 in a display-only field (e.g. mintage_display: 400000)
-        if isinstance(val, int) and not isinstance(val, bool):
-            if val >= 1000 and not (1600 <= val <= 2099 and len(str(val)) == 4):
-                p10_counts["number_missing_commas"] += 1
-                findings.append(
-                    Finding(
-                        severity="ERROR",
-                        category="P10_DISPLAY",
-                        code="P10_NUMBER_MISSING_COMMAS",
-                        message=f"Unformatted integer '{val}' in display field '{fpath}' is missing commas",
-                        line_no=line_no,
-                        nac_code=nac_code,
-                        field=fpath,
-                        sample_value=str(val),
+        # P10-4 (and m8): Raw JSON int or float >= 1000 in a display field (e.g. 400000 or 400000.0)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            if _is_display_numeric_key(leaf_key) or fpath.startswith("figures."):
+                int_val = int(val)
+                is_plain_year = isinstance(val, int) and 1600 <= val <= 2099 and len(str(val)) == 4
+                if abs(val) >= 1000 and not is_plain_year:
+                    p10_counts["number_missing_commas"] += 1
+                    findings.append(
+                        Finding(
+                            severity="ERROR",
+                            category="P10_DISPLAY",
+                            code="P10_NUMBER_MISSING_COMMAS",
+                            message=f"Unformatted number '{val}' in display field '{fpath}' is missing commas",
+                            line_no=line_no,
+                            nac_code=nac_code,
+                            field=fpath,
+                            sample_value=str(val),
+                        )
                     )
-                )
             continue
 
         if not isinstance(val, str):
@@ -2055,13 +2313,15 @@ def scan_row_p10_display(
         if not stripped:
             continue
 
+        no_url = URL_STRIP_RE.sub(" ", stripped)
+
         # P10-1: Stringified raw boolean in display field
         bool_hit = False
         if BOOL_EXACT_RE.match(stripped):
             bool_hit = True
-        elif is_short_label and BOOL_SHORT_LABEL_RE.search(URL_STRIP_RE.sub(" ", stripped)):
+        elif is_short_label and BOOL_SHORT_LABEL_RE.search(no_url):
             bool_hit = True
-        elif not is_short_label and BOOL_PROSE_INTERP_RE.search(URL_STRIP_RE.sub(" ", stripped)):
+        elif not is_short_label and BOOL_PROSE_INTERP_RE.search(no_url):
             bool_hit = True
 
         if bool_hit:
@@ -2079,8 +2339,7 @@ def scan_row_p10_display(
                 )
             )
 
-        # P10-2: Internal IDs in human-facing display labels
-        no_url = URL_STRIP_RE.sub(" ", stripped)
+        # P10-2: Internal IDs in human-facing display labels and fields
         id_hits: List[str] = []
         if NAC1_IN_LABEL_RE.search(no_url):
             id_hits.append("NAC1.*")
@@ -2103,7 +2362,7 @@ def scan_row_p10_display(
                     severity="ERROR",
                     category="P10_DISPLAY",
                     code="P10_INTERNAL_ID_IN_LABEL",
-                    message=f"Internal identifier ({', '.join(id_hits)}) leaked into display label '{fpath}'",
+                    message=f"Internal identifier ({', '.join(id_hits)}) leaked into display field '{fpath}'",
                     line_no=line_no,
                     nac_code=nac_code,
                     field=fpath,
@@ -2135,7 +2394,7 @@ def scan_row_p10_display(
                 )
             )
 
-        # P10-4: 4+ digit numbers missing commas
+        # P10-4: 4+ digit numbers missing commas (plus m8 floats >= 1000 & misplaced commas)
         bad_nums = find_numbers_missing_commas(stripped)
         if bad_nums:
             p10_counts["number_missing_commas"] += 1
@@ -2144,7 +2403,7 @@ def scan_row_p10_display(
                     severity="ERROR",
                     category="P10_DISPLAY",
                     code="P10_NUMBER_MISSING_COMMAS",
-                    message=f"Unformatted number(s) missing commas ({', '.join(bad_nums)}) in display field '{fpath}'",
+                    message=f"Unformatted number(s) missing/misplaced commas ({', '.join(bad_nums)}) in display field '{fpath}'",
                     line_no=line_no,
                     nac_code=nac_code,
                     field=fpath,
@@ -2535,21 +2794,50 @@ def load_jsonl_rows(
     return rows
 
 
-def load_master_index(master_path: Path) -> Tuple[Set[str], Set[str]]:
-    """Return (master_nac_codes, master_identity_keys) from an existing master JSONL."""
+def load_master_index(
+    master_path: Path, findings: Optional[List[Finding]] = None
+) -> Tuple[Set[str], Set[str], int]:
+    """
+    Return (master_nac_codes, master_identity_keys, valid_row_count) from an existing master JSONL.
+    Flags corrupt / non-object lines as CORRUPT_MASTER_LINE errors (m2).
+    """
     nacs: Set[str] = set()
     identities: Set[str] = set()
+    valid_rows = 0
     with master_path.open("r", encoding="utf-8") as f:
-        for line in f:
+        for line_no, line in enumerate(f, start=1):
             s = line.strip()
             if not s:
                 continue
             try:
                 row = json.loads(s)
-            except json.JSONDecodeError:
+            except json.JSONDecodeError as exc:
+                if findings is not None:
+                    findings.append(
+                        Finding(
+                            severity="ERROR",
+                            category="SCHEMA",
+                            code="CORRUPT_MASTER_LINE",
+                            message=f"Corrupt JSON on master line {line_no}: {exc}",
+                            line_no=line_no,
+                            field=master_path.name,
+                        )
+                    )
                 continue
             if not isinstance(row, dict):
+                if findings is not None:
+                    findings.append(
+                        Finding(
+                            severity="ERROR",
+                            category="SCHEMA",
+                            code="CORRUPT_MASTER_LINE",
+                            message=f"Master line {line_no} must be a JSON object, got {type(row).__name__}",
+                            line_no=line_no,
+                            field=master_path.name,
+                        )
+                    )
                 continue
+            valid_rows += 1
             nac = row.get("nac_code")
             if isinstance(nac, str) and nac.strip():
                 nacs.add(nac.strip())
@@ -2561,7 +2849,7 @@ def load_master_index(master_path: Path) -> Tuple[Set[str], Set[str]]:
             id_key = _semantic_identity_key(row)
             if id_key:
                 identities.add(id_key)
-    return nacs, identities
+    return nacs, identities, valid_rows
 
 
 def _semantic_identity_key(row: Dict[str, Any]) -> Optional[str]:
@@ -2587,6 +2875,7 @@ def validate_catalog(
     max_batch_rows: int = 250,
     batch_id: Optional[str] = None,
     date_stamp: Optional[str] = None,
+    fixed_timestamp: Optional[str] = None,
     http_client: Optional[SafeHttpClient] = None,
     http_timeout: float = 10.0,
     rate_limit_ms: int = 250,
@@ -2607,6 +2896,18 @@ def validate_catalog(
     md5_hex, sha256_hex, file_bytes = compute_file_hashes(input_path)
     rows = load_jsonl_rows(input_path, findings)
 
+    # M3: Fail closed on empty or whitespace-only input (0 parsed rows)
+    if len(rows) == 0:
+        findings.append(
+            Finding(
+                severity="ERROR",
+                category="SCHEMA",
+                code="EMPTY_INPUT",
+                message="Input JSONL contains 0 valid rows (empty or blank-lines-only input fails closed)",
+                field=input_path.name,
+            )
+        )
+
     # Batch size guard (PLAN.md §3 step 1: "Batches are at most 250 rows")
     if mode == "batch" and max_batch_rows > 0 and len(rows) > max_batch_rows:
         findings.append(
@@ -2620,6 +2921,7 @@ def validate_catalog(
 
     master_nacs: Set[str] = set()
     master_identities: Set[str] = set()
+    master_valid_rows = 0
     if master_path is not None:
         if not master_path.exists():
             findings.append(
@@ -2631,7 +2933,36 @@ def validate_catalog(
                 )
             )
         else:
-            master_nacs, master_identities = load_master_index(master_path)
+            master_nacs, master_identities, master_valid_rows = load_master_index(master_path, findings)
+            if master_valid_rows == 0:
+                findings.append(
+                    Finding(
+                        severity="ERROR",
+                        category="SCHEMA",
+                        code="EMPTY_MASTER_FILE",
+                        message=f"Master JSONL contains 0 valid rows: {master_path}",
+                        field=master_path.name,
+                    )
+                )
+    elif mode == "batch":
+        if batch_type == "patch":
+            findings.append(
+                Finding(
+                    severity="ERROR",
+                    category="SCHEMA",
+                    code="PATCH_REQUIRES_MASTER",
+                    message="Batch mode --batch-type patch requires --master <path> to verify patch targets",
+                )
+            )
+        else:
+            findings.append(
+                Finding(
+                    severity="WARNING",
+                    category="DUPLICATE",
+                    code="MASTER_NOT_PROVIDED",
+                    message="No --master file provided; cross-master duplicate check was skipped (m3)",
+                )
+            )
 
     active_http: Optional[SafeHttpClient] = None
     if check_network:
@@ -2785,14 +3116,23 @@ def validate_catalog(
     warning_count = sum(1 for f in findings if f.severity == "WARNING")
     p10_total = sum(p10_counts.values())
 
-    # Any ERROR or any P10 finding = FAIL (blocking ready list)
-    p10_verdict = "PASS" if p10_total == 0 else "FAIL"
-    overall_verdict = "PASS" if (error_count == 0 and p10_total == 0) else "FAIL"
+    # M3: 0 rows cannot PASS P10 or overall validation.
+    # M2: Offline runs NEVER emit verdict="PASS" or ready_list_eligible=True.
+    p10_verdict = "PASS" if (len(rows) > 0 and p10_total == 0) else "FAIL"
+    if len(rows) == 0 or error_count > 0 or p10_total > 0:
+        overall_verdict = "FAIL"
+        ready_list_eligible = False
+    elif not check_network:
+        overall_verdict = "PASS_OFFLINE_ONLY"
+        ready_list_eligible = False
+    else:
+        overall_verdict = "PASS"
+        ready_list_eligible = (mode == "batch")
 
     category_error_counts = Counter(f.category for f in findings if f.severity == "ERROR")
     code_counts = Counter(f.code for f in findings)
 
-    now_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now_utc = fixed_timestamp or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     stamp = date_stamp or dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d")
 
     script_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
@@ -2819,7 +3159,7 @@ def validate_catalog(
             "class_counts": dict(sorted(class_counts.items())),
         },
         "verdict": overall_verdict,
-        "ready_list_eligible": overall_verdict == "PASS",
+        "ready_list_eligible": ready_list_eligible,
         "summary": {
             "rows_scanned": len(rows),
             "error_count": error_count,
@@ -2912,10 +3252,15 @@ def format_markdown_report(report: Dict[str, Any], max_listed_findings: int = 10
     p10 = report["p10_display_scan"]
     summ = report["summary"]
 
+    ready_str = (
+        "YES"
+        if report["ready_list_eligible"]
+        else ("NO — OFFLINE: network checks skipped" if report["verdict"] == "PASS_OFFLINE_ONLY" else "NO")
+    )
     lines = [
         f"# Catalog Validation Report — `{report['batch_id']}`",
         "",
-        f"- **Verdict:** **{report['verdict']}** (Ready-List Eligible: **{'YES' if report['ready_list_eligible'] else 'NO'}**)",
+        f"- **Verdict:** **{report['verdict']}** (Ready-List Eligible: **{ready_str}**)",
         f"- **Mode:** `{report['mode']}` (`batch_type={report['batch_type']}`) | **Network Checks:** `{report['network_checks']}`",
         f"- **Timestamp (UTC):** `{report['timestamp_utc']}`",
         f"- **Input File:** `{inp['name']}` | **Rows Scanned:** **{inp['rows_scanned']:,}** | **MD5:** `{inp['md5']}` | **SHA8:** `{inp['sha8']}`",
@@ -3071,6 +3416,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional YYYYMMDD stamp for CR_WRITTEN_<YYYYMMDD> block.",
     )
     parser.add_argument(
+        "--fixed-timestamp",
+        type=str,
+        default=None,
+        help="Optional fixed ISO-8601 UTC timestamp for byte-identical deterministic reports (m5).",
+    )
+    parser.add_argument(
         "--json-out",
         type=Path,
         default=None,
@@ -3100,6 +3451,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"ERROR: Input file not found: {input_path}", file=sys.stderr)
         return 2
 
+    # m4: Refuse overwriting any input/master/csv/leads file with an output path
+    protected_inputs: Set[Path] = {input_path.resolve()}
+    for maybe_in in (args.master, args.sources_csv, args.error_leads):
+        if maybe_in is not None:
+            protected_inputs.add(maybe_in.resolve())
+    for out_flag, maybe_out in (
+        ("--json-out", args.json_out),
+        ("--md-out", args.md_out),
+        ("--muse-exceptions-out", args.muse_exceptions_out),
+    ):
+        if maybe_out is not None and maybe_out.resolve() in protected_inputs:
+            print(
+                f"ERROR: Refusing to overwrite input/reference file via {out_flag}: {maybe_out}",
+                file=sys.stderr,
+            )
+            return 2
+
     report = validate_catalog(
         input_path=input_path,
         mode=args.mode,
@@ -3112,6 +3480,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         max_batch_rows=args.max_batch_rows,
         batch_id=args.batch_id,
         date_stamp=args.date,
+        fixed_timestamp=args.fixed_timestamp,
         http_timeout=args.http_timeout,
         rate_limit_ms=args.rate_limit_ms,
     )
@@ -3145,14 +3514,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             newline="\n",
         )
 
-    # Concise deterministic stdout summary
+    # Concise deterministic stdout summary (M2: never print [PASS] offline)
     p10 = report["p10_display_scan"]
+    offline_note = " OFFLINE: not ready-list eligible |" if report["verdict"] == "PASS_OFFLINE_ONLY" else ""
     print(
-        f"[{report['verdict']}] mode={report['mode']} rows={report['summary']['rows_scanned']} "
+        f"[{report['verdict']}]{offline_note} mode={report['mode']} network={report['network_checks']} "
+        f"ready_list_eligible={str(report['ready_list_eligible']).lower()} "
+        f"rows={report['summary']['rows_scanned']} "
         f"errors={report['summary']['error_count']} warnings={report['summary']['warning_count']} "
         f"p10={p10['verdict']}({p10['total_findings']}) muse_exceptions={report['muse_exception_count']}"
     )
-    return 0 if report["verdict"] == "PASS" else 1
+    return 0 if report["verdict"] in ("PASS", "PASS_OFFLINE_ONLY") else 1
 
 
 if __name__ == "__main__":
