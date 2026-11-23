@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from catalog_models import build_catalog_snapshot
 from catalog_nac1 import KIND_TO_COLLECTION, validate_nac1
+from services.search_alias_resolver import AliasResolution, search_catalog_items
 
 CATALOG_COLLECTION = "us_numismatics_catalog"
 USER_COLLECTIONS = ("coins", "currency", "world_items")
@@ -97,7 +98,7 @@ def load_catalog(db=None, force: bool = False) -> List[dict]:
     return items
 
 
-def filter_catalog(
+def filter_catalog_with_meta(
     items: List[dict],
     kind: Optional[str] = None,
     era: Optional[str] = None,
@@ -106,9 +107,13 @@ def filter_catalog(
     max_year: Optional[int] = None,
     q: Optional[str] = None,
     cc: Optional[str] = None,
-) -> List[dict]:
-    out = []
-    ql = (q or "").lower().strip()
+) -> tuple[List[dict], AliasResolution]:
+    """
+    Filter catalog items by structured facets and unified collector search aliases.
+    Returns `(items, AliasResolution)` so callers can surface Rule 3 clarification choices
+    for ambiguous nicknames without guessing.
+    """
+    scoped = []
     for it in items:
         if kind and it.get("kind") != kind:
             continue
@@ -122,14 +127,30 @@ def filter_catalog(
             continue
         if max_year and it.get("year", 0) > max_year:
             continue
-        if ql:
-            hay = " ".join(
-                str(it.get(k, ""))
-                for k in ("title", "subtitle", "nac_code", "year_display", "series", "denomination_class")
-            )
-            if ql not in hay.lower():
-                continue
-        out.append(it)
+        scoped.append(it)
+    return search_catalog_items(scoped, q)
+
+
+def filter_catalog(
+    items: List[dict],
+    kind: Optional[str] = None,
+    era: Optional[str] = None,
+    facility: Optional[str] = None,
+    state: Optional[str] = None,
+    max_year: Optional[int] = None,
+    q: Optional[str] = None,
+    cc: Optional[str] = None,
+) -> List[dict]:
+    out, _ = filter_catalog_with_meta(
+        items,
+        kind=kind,
+        era=era,
+        facility=facility,
+        state=state,
+        max_year=max_year,
+        q=q,
+        cc=cc,
+    )
     return out
 
 

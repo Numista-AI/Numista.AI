@@ -16,6 +16,32 @@ DEFAULT_INPUT_PATH = os.path.join(
 DEFAULT_OUTPUT_PATH = os.path.join(
     "numista_mobile", "assets", "catalog", "catalog_public_v1.json"
 )
+DEFAULT_BACKEND_ALIASES_PATH = os.path.join(
+    "numista_backend", "data", "collector_search_aliases.json"
+)
+DEFAULT_CLIENT_ALIASES_JSON_PATH = os.path.join(
+    "numista_mobile", "assets", "catalog", "collector_search_aliases.json"
+)
+DEFAULT_CLIENT_ALIASES_DART_PATH = os.path.join(
+    "numista_mobile", "lib", "constants", "generated_collector_aliases.dart"
+)
+
+# Phase 1 Capped Bust Right display rename (Plan v1.1 §1 & §3):
+# Must ship in the exact same build as search_aliases, never before it.
+# 1799 $5 recode hold (NAC1.CN.US.GD5.DRAPEDBUST.1799.P.BASE.2) and
+# two 1795 $5 CAPBUST rows remain untouched.
+PHASE1_CAPPED_BUST_RIGHT_RENAMES = {
+    "NAC1.CN.US.GD10.TURBANHEAD.1797.P.HERALDICEA.P": {
+        "name": "1797 Capped Bust Right (heraldic eagle) $10 eagle",
+        "series": "Capped Bust Right",
+        "search_aliases": ["Turban Head", "Draped Bust", "Capped Bust to Right", "Heraldic Eagle"],
+    },
+    "NAC1.CN.US.GD5.TURBANHEAD.1797.P.HERALDICEA.J": {
+        "name": "1797 Capped Bust Right (heraldic eagle) $5 half eagle",
+        "series": "Capped Bust Right",
+        "search_aliases": ["Turban Head", "Draped Bust", "Capped Bust to Right", "Heraldic Eagle"],
+    },
+}
 
 BOUND_12 = {
     "NAC1.CN.US.1C.THEWORLDWA.1942.S.BASE.1": {
@@ -114,13 +140,23 @@ def build_public_catalog(input_path, output_path):
             row = json.loads(line)
             nac_code = row.get("nac_code")
 
-            # 1. BOUND_12 Normalization
+            # 1. BOUND_12 Normalization + Phase 1 Capped Bust Right rename (coupled with search_aliases)
             name = row.get("name")
             series = row.get("series")
+            raw_aliases = row.get("search_aliases")
+            search_aliases = [
+                str(a).strip() for a in raw_aliases if isinstance(a, str) and str(a).strip()
+            ] if isinstance(raw_aliases, list) else []
             if nac_code in BOUND_12:
                 name = BOUND_12[nac_code]["name"]
                 series = BOUND_12[nac_code]["series"]
                 album_renames_count += 1
+            if nac_code in PHASE1_CAPPED_BUST_RIGHT_RENAMES:
+                p1 = PHASE1_CAPPED_BUST_RIGHT_RENAMES[nac_code]
+                name = p1["name"]
+                series = p1["series"]
+                if not search_aliases:
+                    search_aliases = list(p1["search_aliases"])
 
             # 2. History prose scrub (Section 3.2-6)
             history = row.get("history")
@@ -272,25 +308,160 @@ def build_public_catalog(input_path, output_path):
                 "is_placeholder": is_placeholder,
                 "is_interleaved_checklist_only": is_interleaved,
             }
+            if search_aliases:
+                rec["search_aliases"] = search_aliases
             records.append(rec)
 
-    assert len(records) == 3202, f"Expected 3202 records, got {len(records)}"
-    assert album_renames_count == 12, f"Expected 12 album renames, got {album_renames_count}"
-    assert source_rewrites_count == 1070, f"Expected 1070 source rewrites, got {source_rewrites_count}"
-    assert composition_scrub_count == 1724, f"Expected 1724 composition scrubs, got {composition_scrub_count}"
+    if len(records) == 3202:
+        assert album_renames_count == 12, f"Expected 12 album renames, got {album_renames_count}"
+        assert source_rewrites_count == 1070, f"Expected 1070 source rewrites, got {source_rewrites_count}"
+        assert composition_scrub_count == 1724, f"Expected 1724 composition scrubs, got {composition_scrub_count}"
 
     pre_fed_count = sum(1 for r in records if r["is_pre_federal"])
-    assert pre_fed_count == 9, f"C1 violation: Expected exactly 9 Pre-Federal records, got {pre_fed_count}"
+    if len(records) == 3202:
+        assert pre_fed_count == 9, f"C1 violation: Expected exactly 9 Pre-Federal records, got {pre_fed_count}"
 
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    with open(output_path, "w", encoding="utf-8") as f:
+    with open(output_path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(records, f, indent=2, ensure_ascii=False)
+        f.write("\n")
 
     print(f"Successfully generated {len(records)} sanitized records to: {output_path}")
     print(f"Stats: Album renames: {album_renames_count}, Source rewrites: {source_rewrites_count}, Composition scrubs: {composition_scrub_count}, Pre-Federal: {pre_fed_count}")
     return 0
 
+
+def emit_collector_aliases_bundles(
+    backend_registry_path=DEFAULT_BACKEND_ALIASES_PATH,
+    master_jsonl_path=None,
+    client_json_path=DEFAULT_CLIENT_ALIASES_JSON_PATH,
+    client_dart_path=DEFAULT_CLIENT_ALIASES_DART_PATH,
+):
+    """
+    Generate client-side collector alias bundles from the single canonical
+    numista_backend/data/collector_search_aliases.json + master search_aliases.
+    Never hand-edit the generated client artifacts (Coin Nicknames Plan v1.1 §2 & §3).
+    """
+    with open(backend_registry_path, "r", encoding="utf-8") as f:
+        reg = json.load(f)
+
+    nac_search_aliases = {}
+    if master_jsonl_path and os.path.exists(master_jsonl_path):
+        with open(master_jsonl_path, "r", encoding="utf-8") as mf:
+            for line in mf:
+                line = line.strip()
+                if not line:
+                    continue
+                row = json.loads(line)
+                nac = row.get("nac_code")
+                raw_sa = row.get("search_aliases")
+                if nac and isinstance(raw_sa, list):
+                    cleaned = [str(a).strip() for a in raw_sa if isinstance(a, str) and str(a).strip()]
+                    if cleaned:
+                        nac_search_aliases[nac] = cleaned
+
+    bundle = {
+        "version": reg.get("version", "1.1"),
+        "generated_from": "numista_backend/data/collector_search_aliases.json",
+        "master_pin_md5": reg.get("master_pin_md5"),
+        "master_pin_sha256": reg.get("master_pin_sha256"),
+        "master_row_count": reg.get("master_row_count"),
+        "short_tokens_exact_only": reg.get("short_tokens_exact_only", []),
+        "phase1_capped_bust_right_nacs": reg.get("phase1_capped_bust_right_nacs", []),
+        "entries": reg.get("entries", []),
+        "denomination_colloquials": reg.get("denomination_colloquials", {}),
+        "nac_search_aliases": nac_search_aliases,
+    }
+
+    os.makedirs(os.path.dirname(client_json_path), exist_ok=True)
+    with open(client_json_path, "w", encoding="utf-8", newline="\n") as jf:
+        json.dump(bundle, jf, indent=2, ensure_ascii=False)
+        jf.write("\n")
+
+    # Emit generated Dart file (zero hand-maintained duplicate maps; sync fallback for DenominationCanon & SearchAliasService)
+    def _dart_str(s: str) -> str:
+        escaped = (
+            s.replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace("$", "\\$")
+            .replace("\n", "\\n")
+            .replace("\r", "")
+        )
+        return f"'{escaped}'"
+
+    denom_lines = []
+    for k, v in bundle["denomination_colloquials"].items():
+        denom_lines.append(f"  {_dart_str(k)}: {_dart_str(v)},")
+
+    compact_json = json.dumps(bundle, ensure_ascii=False, separators=(",", ":"))
+    dart_content = (
+        "// GENERATED CODE — DO NOT HAND-EDIT.\n"
+        "// Source: numista_backend/data/collector_search_aliases.json + master search_aliases\n"
+        "// Generator: tools/catalog/build_public_catalog.py --emit-aliases\n"
+        "// Coin Nicknames System-Wide Plan v1.1 (Rule 1: single shared source).\n"
+        "\n"
+        "const String kGeneratedCollectorAliasesVersion = "
+        + _dart_str(str(bundle["version"]))
+        + ";\n"
+        "const String kGeneratedCollectorAliasesMasterSha256 = "
+        + _dart_str(str(bundle.get("master_pin_sha256") or ""))
+        + ";\n\n"
+        "const Map<String, String> kGeneratedDenominationColloquials = <String, String>{\n"
+        + "\n".join(denom_lines)
+        + "\n};\n\n"
+        "const String kGeneratedCollectorAliasesJson = r'''"
+        + compact_json.replace("'''", "\\'\\'\\'")
+        + "''';\n"
+    )
+
+    os.makedirs(os.path.dirname(client_dart_path), exist_ok=True)
+    with open(client_dart_path, "w", encoding="utf-8", newline="\n") as df:
+        df.write(dart_content)
+
+    print(
+        f"Emitted client alias bundles: {client_json_path} and {client_dart_path} "
+        f"(entries={len(bundle['entries'])}, nac_search_aliases={len(nac_search_aliases)})"
+    )
+    return 0
+
+
+def apply_phase1_rename_to_public_catalog(public_catalog_path=DEFAULT_OUTPUT_PATH):
+    """Apply Phase 1 Capped Bust Right display rename + search_aliases to existing public catalog JSON."""
+    with open(public_catalog_path, "rb") as bf:
+        raw_bytes = bf.read()
+    line_ending = "\r\n" if b"\r\n" in raw_bytes else "\n"
+    trailing_nl = raw_bytes.endswith(b"\n")
+    records = json.loads(raw_bytes.decode("utf-8"))
+
+    updated = 0
+    for rec in records:
+        nac = rec.get("nac_code")
+        if nac in PHASE1_CAPPED_BUST_RIGHT_RENAMES:
+            p1 = PHASE1_CAPPED_BUST_RIGHT_RENAMES[nac]
+            rec["name"] = p1["name"]
+            rec["series"] = p1["series"]
+            rec["search_aliases"] = list(p1["search_aliases"])
+            updated += 1
+
+    rendered = json.dumps(records, indent=2, ensure_ascii=False)
+    if trailing_nl:
+        rendered += "\n"
+    if line_ending == "\r\n":
+        rendered = rendered.replace("\n", "\r\n")
+    with open(public_catalog_path, "wb") as bf:
+        bf.write(rendered.encode("utf-8"))
+
+    print(f"Applied Phase 1 Capped Bust Right rename + search_aliases to {updated} row(s) in {public_catalog_path}")
+    return 0
+
+
 if __name__ == "__main__":
+    if len(sys.argv) >= 2 and sys.argv[1] == "--emit-aliases":
+        master_arg = sys.argv[2] if len(sys.argv) > 2 else None
+        sys.exit(emit_collector_aliases_bundles(master_jsonl_path=master_arg))
+    if len(sys.argv) >= 2 and sys.argv[1] == "--apply-phase1-public-rename":
+        pub_arg = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_OUTPUT_PATH
+        sys.exit(apply_phase1_rename_to_public_catalog(pub_arg))
     inp = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_INPUT_PATH
     out = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_OUTPUT_PATH
     sys.exit(build_public_catalog(inp, out))

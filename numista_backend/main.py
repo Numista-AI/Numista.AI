@@ -496,120 +496,16 @@ COIN_DICTIONARY = [
 # Used by import_spreadsheet and the backfill endpoint to interpret colloquial,
 # abbreviated, or inconsistently-formatted coin data entered by collectors.
 
-# Coin nicknames -> official Program/Series name
-COIN_NICKNAMES: dict[str, str] = {
-    # America250
-    'mayflower compact quarter': 'America250 Quarters Program',
-    'mayflower quarter': 'America250 Quarters Program',
-    'valley forge quarter': 'America250 Quarters Program',
-    'revolutionary war quarter': 'America250 Quarters Program',
-    'declaration quarter': 'America250 Quarters Program',
-    'liberty bell quarter': 'America250 Quarters Program',
-    'constitution quarter': 'America250 Quarters Program',
-    'we the people quarter': 'America250 Quarters Program',
-    'gettysburg quarter': 'America250 Quarters Program',
-    'gettysburg address quarter': 'America250 Quarters Program',
-    'lincoln quarter': 'America250 Quarters Program',
-    'emerging liberty dime': 'America250 Core',
-    'enduring liberty half dollar': 'America250 Core',
-    'enduring liberty half': 'America250 Core',
-    'america250': 'America250 Core',
-    'semiquincentennial': 'America250 Core',
-    # Dollars
-    'ike': 'Eisenhower Dollar',
-    'ike dollar': 'Eisenhower Dollar',
-    'eisenhower': 'Eisenhower Dollar',
-    'morgan': 'Morgan Silver Dollar',
-    'morgan dollar': 'Morgan Silver Dollar',
-    'peace': 'Peace Dollar',
-    'peace dollar': 'Peace Dollar',
-    'sba': 'Susan B. Anthony Dollar',
-    'sba dollar': 'Susan B. Anthony Dollar',
-    'susan b anthony': 'Susan B. Anthony Dollar',
-    'sacagawea': 'Sacagawea Dollar',
-    'golden dollar': 'Sacagawea Dollar',
-    'trade dollar': 'Trade Dollar',
-    'trade': 'Trade Dollar',
-    'flowing hair': 'Flowing Hair Dollar',
-    'draped bust': 'Draped Bust Dollar',
-    'gobrecht': 'Gobrecht Dollar',
-    'presidential dollars': 'Presidential $1 Coin Program',
-    'presidential dollar': 'Presidential $1 Coin Program',
-    'presidential $1 coin': 'Presidential $1 Coin Program',
-    'presidential $1 coin program': 'Presidential $1 Coin Program',
-    'presidential $1': 'Presidential $1 Coin Program',
-    # Half Dollars
-    'walker': 'Walking Liberty Half Dollar',
-    'walking liberty': 'Walking Liberty Half Dollar',
-    'franklin': 'Franklin Half Dollar',
-    'franklin half': 'Franklin Half Dollar',
-    'kennedy': 'Kennedy Half Dollar',
-    'kennedy half': 'Kennedy Half Dollar',
-    'jfk': 'Kennedy Half Dollar',
-    'barber half': 'Barber Half Dollar',
-    'seated liberty half': 'Seated Liberty Half Dollar',
-    # Quarters
-    'barber quarter': 'Barber Quarter',
-    'seated liberty quarter': 'Seated Liberty Quarter',
-    'standing liberty': 'Standing Liberty Quarter',
-    'washington quarter': 'Washington Quarter',
-    # Dimes
-    'merc': 'Mercury Dime',
-    'mercury': 'Mercury Dime',
-    'mercury dime': 'Mercury Dime',
-    'winged liberty': 'Mercury Dime',
-    'barber dime': 'Barber Dime',
-    'seated liberty dime': 'Seated Liberty Dime',
-    'rosie': 'Roosevelt Dime',
-    'roosevelt dime': 'Roosevelt Dime',
-    'roosevelt': 'Roosevelt Dime',
-    # Nickels
-    'buffalo nickel': 'Buffalo Nickel',
-    'indian nickel': 'Buffalo Nickel',
-    'war nickel': 'Jefferson Wartime Nickel',
-    'wartime nickel': 'Jefferson Wartime Nickel',
-    'v nickel': 'Liberty V Nickel',
-    'v-nickel': 'Liberty V Nickel',
-    'liberty nickel': 'Liberty V Nickel',
-    'shield nickel': 'Shield Nickel',
-    'jefferson nickel': 'Jefferson Nickel',
-    # Cents
-    'wheat penny': 'Lincoln Wheat Cent',
-    'wheat cent': 'Lincoln Wheat Cent',
-    'wheatie': 'Lincoln Wheat Cent',
-    'wheats': 'Lincoln Wheat Cent',
-    'indian cent': 'Indian Head Cent',
-    'indian penny': 'Indian Head Cent',
-    'flying eagle': 'Flying Eagle Cent',
-    'large cent': 'Large Cent',
-    'half cent': 'Half Cent',
-    'steel penny': 'Lincoln Steel Cent',
-    'steelie': 'Lincoln Steel Cent',
-    'memorial cent': 'Lincoln Memorial Cent',
-    'bicentennial cent': 'Lincoln Bicentennial Cent',
-    # Gold
-    'ase': 'American Eagle Silver Dollar',
-    'silver eagle': 'American Eagle Silver Dollar',
-    'american silver eagle': 'American Eagle Silver Dollar',
-    'age': 'American Eagle Gold Coin',
-    'gold eagle': 'American Eagle Gold Coin',
-    'american gold eagle': 'American Eagle Gold Coin',
-    'st. gaudens': 'Saint-Gaudens Double Eagle',
-    'saint gaudens': 'Saint-Gaudens Double Eagle',
-    'st gaudens': 'Saint-Gaudens Double Eagle',
-    'double eagle': 'Saint-Gaudens Double Eagle',
-    'gold buffalo': 'Gold Buffalo',
-    'buffalo gold': 'Gold Buffalo',
-    'platinum eagle': 'Platinum Eagle',
-    'palladium eagle': 'Palladium Eagle',
-    'liberty gold': 'Liberty Head Gold',
-    'indian head gold': 'Indian Head Gold',
-    # Misc
-    'commem': 'Commemorative',
-    'commemorative': 'Commemorative',
-    'proof set': 'Proof Set',
-    'mint set': 'Uncirculated Mint Set',
-}
+# Coin nicknames -> RETIRED hardcoded dict (102 keys folded into
+# numista_backend/data/collector_search_aliases.json per Coin Nicknames Plan v1.1 Rule 1).
+# All runtime lookups now route through services/search_alias_resolver.py.
+from services.search_alias_resolver import (
+    build_morgan_alias_context as _build_morgan_alias_context,
+    expand_rag_query_with_aliases as _expand_rag_query_with_aliases,
+    expand_series_safe as _expand_series_safe,
+    get_canonical_nickname_entries as _get_canonical_nickname_entries,
+    resolve_alias_query as _resolve_alias_query,
+)
 
 # Mint place-names / abbreviations -> mint mark code
 MINT_NAMES: dict[str, str] = {
@@ -956,37 +852,18 @@ def _norm_condition(raw: str) -> str:
 
 import time as _time
 
-# -- Community nickname cache (refreshed every 60 s) ---------------------------
-_community_cache: dict[str, str] = {}
-_community_cache_ts: float = 0.0
+# -- Unified Series Expansion (Coin Nicknames Plan v1.1) -----------------------
+# Runtime _community_cache Firestore bypass removed (Rule 1 & Rule 8).
+# Community submissions in coin_nickname_suggestions are intake-only until
+# promoted into collector_search_aliases.json by Catalog Research + Morgan/SAG.
 
-def _community_nicknames() -> dict[str, str]:
-    """Returns approved community nicknames merged with the hardcoded dict."""
-    global _community_cache, _community_cache_ts
-    if _time.time() - _community_cache_ts > 60:
-        try:
-            docs = db.collection('coin_nickname_suggestions') \
-                     .where('status', '==', 'approved').stream()
-            _community_cache = {
-                d.to_dict()['nickname'].strip().lower(): d.to_dict()['maps_to']
-                for d in docs
-            }
-        except Exception as e:
-            logger.error(f"Community cache refresh error: {e}")
-        _community_cache_ts = _time.time()
-    return {**COIN_NICKNAMES, **_community_cache}
-
-
-def _expand_series(text: str) -> str:
+def _expand_series(text: str, denomination: Optional[str] = None) -> str:
     """
-    Expand a colloquial coin name to the official Program/Series name.
-    Checks hardcoded dict + live community-approved terms.
-    Case-insensitive. Returns original text if no match found.
+    Expand an unambiguous colloquial coin name to its canonical official series
+    using the shared collector_search_aliases.json resolver.
+    Never silently guesses on ambiguous multi-denomination nicknames (Rule 3).
     """
-    if not text:
-        return text
-    key = str(text).strip().lower()
-    return _community_nicknames().get(key, text)
+    return _expand_series_safe(text, denomination=denomination)
 
 
 PRESIDENTIAL_DOLLARS_MAP: dict[str, str] = {
@@ -1560,14 +1437,15 @@ async def normalize_backfill(user_email: str = Form(...), _admin: dict = Depends
             updates['Condition'] = norm_cond
 
         # -- Program/Series -----------------------------------------------
+        row_denom   = str(updates.get('Denomination') or d.get('Denomination') or d.get('denomination') or '').strip()
         raw_series  = str(d.get('Program/Series', '')).strip()
-        exp_series  = _expand_series(raw_series)
+        exp_series  = _expand_series(raw_series, denomination=row_denom or None)
         if exp_series != raw_series:
             updates['Program/Series'] = exp_series
 
         # -- Theme/Subject ------------------------------------------------
         raw_theme  = str(d.get('Theme/Subject', '')).strip()
-        exp_theme  = _expand_series(raw_theme)
+        exp_theme  = _expand_series(raw_theme, denomination=row_denom or None)
         series_for_theme_check = exp_series if (exp_series != raw_series) else raw_series
         if "presidential" in str(series_for_theme_check).lower():
             theme_yr = updates.get('Year') or d.get('Year')
@@ -1684,13 +1562,26 @@ async def submit_nickname(
         }
     # -- End sanity filter ----------------------------------------------------
 
-    # -- Check hardcoded dictionary first ------------------------------------
-    if key in COIN_NICKNAMES:
-        official = COIN_NICKNAMES[key]
+    # -- Check shared canonical registry first (Rule 1 & Rule 8) --------------
+    alias_res = _resolve_alias_query(nickname_clean)
+    if alias_res.matched_entries:
+        if alias_res.ambiguous:
+            choices_str = ", ".join(alias_res.clarification_choices)
+            return {
+                "status":  "already_known",
+                "message": (
+                    f'"{nickname_clean}" is already tracked in the shared collector registry '
+                    f'as a multi-denomination term ({choices_str}). No need to submit it again.'
+                ),
+                "maps_to": alias_res.canonical_series or choices_str,
+                "ambiguous": True,
+                "clarification_choices": alias_res.clarification_choices,
+            }
+        official = alias_res.canonical_label or alias_res.canonical_series or ""
         return {
             "status":  "already_known",
             "message": f'✨ Great minds think alike! "{nickname_clean}" is already in the '
-                       f'Numista.AI dictionary -- it maps to "{official}". '
+                       f'Numista.AI shared registry -- it maps to "{official}". '
                        f'No need to submit it again.',
             "maps_to": official,
         }
@@ -1785,15 +1676,28 @@ def list_nicknames(status: str = 'pending', limit: int = 50, offset: int = 0):
             'is_builtin':   False,
         })
 
-    # When requesting approved -- also include a sample of built-ins for context
+    # When requesting approved -- also include a sample of canonical shared registry entries
     if status == 'approved':
-        builtin_sample = [
-            {'id': f'builtin_{k}', 'nickname': k.title(), 'maps_to': v,
-             'category': 'Built-In', 'example': '', 'notes': '',
-             'submitted_by': 'Numista.AI', 'status': 'approved',
-             'avg_rating': 5.0, 'vote_count': 0, 'in_ai_dict': True, 'is_builtin': True}
-            for k, v in list(COIN_NICKNAMES.items())[:20]
-        ]
+        builtin_sample = []
+        for entry in _get_canonical_nickname_entries()[:20]:
+            aliases = entry.get("aliases") or []
+            if not aliases:
+                continue
+            target_label = entry.get("official_series") or ", ".join(entry.get("clarification_choices") or [])
+            builtin_sample.append({
+                'id': f'canonical_{entry.get("canonical_id", aliases[0])}',
+                'nickname': aliases[0],
+                'maps_to': target_label,
+                'category': entry.get("denomination") or 'Shared Registry',
+                'example': '',
+                'notes': 'Ambiguous — prompts denomination choice' if entry.get("ambiguous") else '',
+                'submitted_by': 'Catalog Research',
+                'status': 'approved',
+                'avg_rating': 5.0,
+                'vote_count': 0,
+                'in_ai_dict': True,
+                'is_builtin': True,
+            })
         results = builtin_sample + results
 
     return {"status": "ok", "results": results, "count": len(results)}
@@ -1840,16 +1744,20 @@ async def vote_nickname(
     vote_count = len(ratings)
     avg_rating = sum(ratings.values()) / vote_count
 
-    # Determine new status
+    # Determine new status (Rule 8 Intake-Only: no runtime _community_cache bypass;
+    # approved suggestions are queued for Catalog Research + Morgan/SAG promotion
+    # into collector_search_aliases.json).
     new_status  = d.get('status', 'pending')
-    in_ai_dict  = d.get('in_ai_dict', False)
+    in_ai_dict  = False
     status_msg  = 'Vote recorded.'
 
     if avg_rating >= 4.0 and vote_count >= 3:
         new_status = 'approved'
-        in_ai_dict = True
-        _community_cache_ts_reset()   # bust cache immediately
-        status_msg = f'🎉 AUTO-APPROVED! "{d["nickname"]}" is now in the AI dictionary!'
+        in_ai_dict = False
+        status_msg = (
+            f'"{d["nickname"]}" reached community approval and is queued for '
+            f'Catalog Research + Morgan/SAG review before promotion into the shared alias registry.'
+        )
     elif avg_rating < 2.5 and vote_count >= 5:
         new_status = 'rejected'
         status_msg = f'"{d["nickname"]}" was rejected by community vote.'
@@ -1860,6 +1768,7 @@ async def vote_nickname(
         'vote_count': vote_count,
         'status':     new_status,
         'in_ai_dict': in_ai_dict,
+        'intake_only': True,
     }, merge=True)
 
     return {
@@ -1869,13 +1778,8 @@ async def vote_nickname(
         "new_status":  new_status,
         "message":     status_msg,
         "your_rating": rating,
+        "intake_only": True,
     }
-
-
-def _community_cache_ts_reset():
-    """Force immediate cache refresh on next _expand_series call."""
-    global _community_cache_ts
-    _community_cache_ts = 0.0
 
 
 @app.get("/api/nicknames/stats")
@@ -1899,7 +1803,7 @@ def nickname_stats():
         "pending":  pending,
         "approved": approved,
         "rejected": rejected,
-        "builtin":  len(COIN_NICKNAMES),
+        "builtin":  len(_get_canonical_nickname_entries()),
         "top_contributor": top_user.split('@')[0] if top_user else '--',
     }
 
@@ -3314,11 +3218,22 @@ COUNTING RULES (follow these exactly for any counting or inventory question):
                 threading.Thread(target=scrape_url, args=(search_term, False), daemon=True).start()
                 knowledge_block += f"\n\n[SYSTEM NOTIFICATION] The user asked about a coin currently missing from the database: '{search_term}'. The system has automatically launched a background scraping task to find, scrape, and ingest this coin from the US Mint or Wikipedia. Acknowledge this action warmly and reassure the user that it will be ingested momentarily."
 
+        # -- 3b2. Shared Collector Alias Resolution BEFORE Vector RAG (Rule 1, 3, 7) --
+        alias_context_block = ""
+        rag_query_text = request.query
+        try:
+            alias_ctx = _build_morgan_alias_context(request.query)
+            if alias_ctx:
+                alias_context_block = f"\n\n{alias_ctx}"
+            rag_query_text = _expand_rag_query_with_aliases(request.query)
+        except Exception as alias_err:
+            logger.warning(f"deep_dive alias context error: {alias_err}")
+
         # -- 3c. Vector RAG: semantic numismatic reference chunks ------------------
         rag_block = ""
         try:
             from services.vector_rag_service import vector_rag_service
-            rag_context = vector_rag_service.build_rag_prompt_context(request.query)
+            rag_context = vector_rag_service.build_rag_prompt_context(rag_query_text)
             if rag_context:
                 rag_block = f"\n\n{rag_context}"
         except Exception as rag_err:
@@ -3331,7 +3246,7 @@ You have encyclopedic knowledge of US coinage history, mint marks, designers, er
 {name_line}
 
 Here is the user's current coin collection data:
-{context}{knowledge_block}{rag_block}{history_block}
+{context}{knowledge_block}{alias_context_block}{rag_block}{history_block}
 
 User's Input: {request.query}
 
@@ -6687,7 +6602,7 @@ async def identify_coin_photo(
         rev_mime     = mime_b  if obverse_is_a else mime_a
 
     # Apply user overrides (from review screen)
-    resolved_series = _expand_series(override_series or final_series)
+    resolved_series = _expand_series(override_series or final_series, denomination=(override_denom or final_denom or None))
     resolved_theme = override_theme or pass1.get("theme_subject", "")
     if "presidential" in str(resolved_series).lower():
         resolved_theme = _normalize_presidential_theme(resolved_theme, override_year or final_year)
@@ -10009,22 +9924,53 @@ def reference_search(request: Request, q: Optional[str] = "", page_size: int = 1
         }
         
     q = q.strip() if q else ""
+    alias_res = _resolve_alias_query(q) if q else None
     conn = None
     try:
         owned_ids = _get_user_owned_doc_ids(user_email) if user_email else set()
-        
+
         conn = sqlite3.connect(DB_PATH)
         conn.row_factory = sqlite3.Row
         cur = conn.cursor()
-        
+
         params = {}
         if q:
-            terms = q.lower().split()
-            conditions = []
-            for idx, term in enumerate(terms):
-                conditions.append(f"(year LIKE :t{idx} OR denomination LIKE :t{idx} OR variety LIKE :t{idx} OR series LIKE :t{idx} OR note LIKE :t{idx})")
-                params[f"t{idx}"] = f"%{term}%"
-            where_clause = " AND ".join(conditions)
+            # Build official SQL predicate, expanding unambiguous collector aliases via shared resolver
+            # while keeping ambiguous queries multi-denomination (Rule 2 & Rule 3: never guess a single series).
+            query_variants = [q.lower()]
+            if alias_res and alias_res.matched_entries:
+                if not alias_res.ambiguous:
+                    canon_terms = " ".join(
+                        p for p in (alias_res.canonical_series, alias_res.canonical_denomination) if p
+                    ).strip().lower()
+                    if canon_terms and canon_terms not in query_variants:
+                        query_variants.append(canon_terms)
+                else:
+                    for entry in alias_res.matched_entries:
+                        for al in (entry.get("aliases") or [])[:2]:
+                            al_l = str(al).strip().lower()
+                            if al_l and al_l not in query_variants:
+                                query_variants.append(al_l)
+                        if entry.get("official_series"):
+                            os_l = str(entry["official_series"]).strip().lower()
+                            if os_l not in query_variants:
+                                query_variants.append(os_l)
+
+            or_clauses = []
+            p_idx = 0
+            for variant in query_variants:
+                terms = variant.split()
+                if not terms:
+                    continue
+                and_parts = []
+                for term in terms:
+                    and_parts.append(
+                        f"(year LIKE :t{p_idx} OR denomination LIKE :t{p_idx} OR variety LIKE :t{p_idx} OR series LIKE :t{p_idx} OR note LIKE :t{p_idx})"
+                    )
+                    params[f"t{p_idx}"] = f"%{term}%"
+                    p_idx += 1
+                or_clauses.append("(" + " AND ".join(and_parts) + ")")
+            where_clause = " OR ".join(or_clauses) if or_clauses else "1=1"
         else:
             # Default empty search lists coins chronologically from 1776 onwards, including Fugio/pattern base coin types (year is empty)
             where_clause = "(year >= '1776' OR year = '')"
@@ -10076,7 +10022,9 @@ def reference_search(request: Request, q: Optional[str] = "", page_size: int = 1
             "query": q,
             "total": total,
             "offset": offset,
-            "results": results
+            "results": results,
+            "ambiguous": bool(alias_res and alias_res.ambiguous),
+            "clarification_choices": list(alias_res.clarification_choices) if alias_res else [],
         }
     except Exception:
         logger.exception("GET /api/reference/search failed (q=%r, offset=%s, page_size=%s)", q, offset, page_size)
@@ -10272,8 +10220,15 @@ def search_reference(request: ReferenceSearchRequest):
             data["illustration_url"] = _gcs_to_http_url(data["illustration_url"])
             terms_list.append(data)
             
-        # Step 1: SQLite case-insensitive exact/substring matching
+        # Step 1: SQLite case-insensitive exact/substring matching (+ shared alias registry expansion)
         query_lower = query.lower()
+        alias_res = _resolve_alias_query(query)
+        alias_targets = []
+        if alias_res.matched_entries and not alias_res.ambiguous:
+            if alias_res.canonical_series:
+                alias_targets.append(alias_res.canonical_series.lower())
+            if alias_res.canonical_label:
+                alias_targets.append(alias_res.canonical_label.lower())
         
         # 1.1: Exact match on term
         for t in terms_list:
@@ -10285,9 +10240,12 @@ def search_reference(request: ReferenceSearchRequest):
             if any(m.lower() == query_lower for m in t["colloquial_mappings"]):
                 return {"matched": True, "source": "sqlite", "term": t}
                 
-        # 1.3: Substring match on term or colloquial mappings
+        # 1.3: Substring match on term or colloquial mappings (or unambiguous shared alias target)
         for t in terms_list:
-            if query_lower in t["term"].lower() or any(query_lower in m.lower() for m in t["colloquial_mappings"]):
+            t_low = t["term"].lower()
+            if query_lower in t_low or any(query_lower in m.lower() for m in t["colloquial_mappings"]):
+                return {"matched": True, "source": "sqlite", "term": t}
+            if any(at in t_low or t_low in at for at in alias_targets):
                 return {"matched": True, "source": "sqlite", "term": t}
 
         # Step 2: AI Quest Fallback (Gemini 3.5 Flash)
@@ -10567,10 +10525,13 @@ async def littleton_sync(request: Request, payload: LittletonSyncRequest, curren
             raw_cond = new_doc.get("Condition") or ""
             new_doc["Condition"] = _norm_condition(raw_cond) if raw_cond else "Uncirculated"
 
-            # Program/Series nickname expansion
+            # Program/Series nickname expansion (denomination-aware, never guesses on ambiguous terms)
             raw_series = new_doc.get("Program/Series") or ""
             if raw_series:
-                new_doc["Program/Series"] = _expand_series(raw_series)
+                new_doc["Program/Series"] = _expand_series(
+                    raw_series,
+                    denomination=(new_doc.get("Denomination") or None),
+                )
 
             # -- Write to Firestore batch --------------------------------------
             doc_ref = review_queue_ref.document(str(uuid.uuid4()))
@@ -12887,29 +12848,10 @@ async def api_detect_variety(
 # 🚀 SPRINT 3 ENDPOINTS -- MONETIZATION, PUBLIC WISHLIST, NEWS PROXY & ATTORNEY URLS
 # ==============================================================================
 
-# 1. EPN Query Normalization with Static Nickname Cache
-NICKNAME_DICT = {
-    "wheatie": "Lincoln Wheat Cent",
-    "wheat cent": "Lincoln Wheat Cent",
-    "wheat penny": "Lincoln Wheat Cent",
-    "jfk half": "Kennedy Half Dollar",
-    "kennedy half": "Kennedy Half Dollar",
-    "mercury dime": "Mercury Dime",
-    "merc dime": "Mercury Dime",
-    "morgan": "Morgan Silver Dollar",
-    "morgan dollar": "Morgan Silver Dollar",
-    "peace dollar": "Peace Silver Dollar",
-    "buffalo nickel": "Buffalo Nickel",
-    "standing liberty": "Standing Liberty Quarter",
-    "walker": "Walking Liberty Half Dollar",
-    "walking liberty": "Walking Liberty Half Dollar",
-    "barber": "Barber Quarter",
-    "franklin": "Franklin Half Dollar",
-    "ike": "Eisenhower Dollar",
-    "eisenhower": "Eisenhower Dollar",
-    "silver eagle": "American Silver Eagle",
-    "ase": "American Silver Eagle",
-}
+# 1. EPN Query Normalization via Shared Collector Alias Registry
+# Hardcoded NICKNAME_DICT (20 keys) RETIRED per Coin Nicknames Plan v1.1 Section 2 & Rule 1.
+# All valid entries were folded into numista_backend/data/collector_search_aliases.json
+# without silent guesses (e.g. 'barber' now returns Rule 3 clarification_choices).
 
 class EpnNormalizeRequest(BaseModel):
     query: str
@@ -12918,27 +12860,66 @@ class EpnNormalizeRequest(BaseModel):
 async def api_normalize_epn_search(req: EpnNormalizeRequest):
     """
     Normalizes informal collector coin slang ('Wheatie', 'JFK half') to official
-    US Mint nomenclatures for accurate eBay Partner Network (EPN) search links.
-    Uses zero-latency static dictionary lookup with Gemini LLM fallback.
+    US Mint nomenclatures for ephemeral outbound eBay Partner Network (EPN) search links.
+    Uses the shared search_aliases resolver first (Rules 1-3), with P5/P5a-governed Gemini
+    fallback only for unrecognized long-tail queries. Output is strictly ephemeral and never
+    rendered as an official catalog title, card label, or HTML <meta> tag (Rule 5).
     """
     raw_query = req.query.strip()
     if not raw_query:
-        return {"normalized_query": "", "source": "empty"}
+        return {
+            "normalized_query": "",
+            "source": "empty",
+            "ambiguous": False,
+            "clarification_choices": [],
+            "ephemeral_only": True,
+        }
 
-    lower_query = raw_query.lower()
-    
-    # 1. Static Dictionary Match
-    for nickname, standard_name in NICKNAME_DICT.items():
-        if nickname in lower_query:
-            normalized = lower_query.replace(nickname, standard_name).title()
-            logger.info(f"[EPN Normalize] Dictionary match: '{raw_query}' -> '{normalized}'")
-            return {"normalized_query": normalized, "source": "dictionary"}
+    # 1. Shared Canonical Resolver Match (Rules 1, 2, 3 — zero silent guessing)
+    res = _resolve_alias_query(raw_query)
+    if res.matched_entries:
+        if res.ambiguous:
+            logger.info(
+                f"[EPN Normalize] Ambiguous term '{raw_query}' -> clarification required ({len(res.clarification_choices)} choices)"
+            )
+            return {
+                "normalized_query": raw_query,
+                "source": "ambiguous_clarification",
+                "ambiguous": True,
+                "clarification_choices": res.clarification_choices,
+                "ephemeral_only": True,
+            }
 
-    # 2. AI Fallback via Gemini
+        # Preserve any non-alias qualifiers (e.g., year/mint/grade) alongside canonical series + denomination
+        canonical_target = res.canonical_series or ""
+        if res.canonical_denomination and res.canonical_denomination.lower() not in canonical_target.lower():
+            canonical_target = f"{canonical_target} {res.canonical_denomination}".strip()
+        if res.matched_alias_term:
+            pattern = re.compile(re.escape(res.matched_alias_term), re.IGNORECASE)
+            if pattern.search(raw_query):
+                normalized = pattern.sub(canonical_target, raw_query).strip()
+            else:
+                normalized = canonical_target
+        else:
+            normalized = canonical_target or raw_query
+
+        logger.info(f"[EPN Normalize] Shared registry match: '{raw_query}' -> '{normalized}'")
+        return {
+            "normalized_query": normalized,
+            "source": "shared_registry",
+            "ambiguous": False,
+            "clarification_choices": [],
+            "ephemeral_only": True,
+        }
+
+    # 2. AI Fallback via Gemini (P5/P5a-governed; Rules 2, 3, & 5 enforced)
     try:
         prompt = (
-            f"Convert this coin search query into a concise, official US Mint denomination "
-            f"and series search term suitable for eBay: '{raw_query}'. Output ONLY the normalized search string."
+            "Convert this coin search query into a concise, official US Mint denomination "
+            "and series search term suitable ONLY for an ephemeral eBay search link: "
+            f"'{raw_query}'. Enforce denomination+series matching; if the query is ambiguous "
+            "across multiple denominations, do NOT guess one series — return the original query unchanged. "
+            "Output ONLY the normalized search string."
         )
         response = genai_client.models.generate_content(
             model=GEMINI_FLASH_MODEL,
@@ -12949,10 +12930,22 @@ async def api_normalize_epn_search(req: EpnNormalizeRequest):
         )
         normalized = response.text.strip().replace("\n", " ") if response and response.text else raw_query
         logger.info(f"[EPN Normalize] Gemini match: '{raw_query}' -> '{normalized}'")
-        return {"normalized_query": normalized, "source": "ai"}
+        return {
+            "normalized_query": normalized,
+            "source": "ai",
+            "ambiguous": False,
+            "clarification_choices": [],
+            "ephemeral_only": True,
+        }
     except Exception as e:
         logger.warning(f"[EPN Normalize] Fallback to raw query due to error: {e}")
-        return {"normalized_query": raw_query, "source": "raw_fallback"}
+        return {
+            "normalized_query": raw_query,
+            "source": "raw_fallback",
+            "ambiguous": False,
+            "clarification_choices": [],
+            "ephemeral_only": True,
+        }
 
 
 # 2. Opaque Wishlist Snapshot & Token Sharing (Backend-Only Firestore Write)

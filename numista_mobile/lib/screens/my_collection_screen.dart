@@ -41,9 +41,9 @@ import '../services/morgan_screen_state_registry.dart';
 import '../widgets/header_stats_bar.dart';
 import '../services/set_expansion_helper.dart';
 import '../services/set_grouping_service.dart';
+import '../services/search_alias_service.dart';
 import '../models/collection_row.dart';
 import '../constants.dart';
-import '../constants/denomination_canon.dart';
 import '../widgets/collection_card_valuation_row.dart';
 import '../widgets/collection_card_image.dart';
 
@@ -951,34 +951,27 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
         : originFiltered.where((row) => _morganCoinIdsFilter!.contains(row.id)).toList();
 
     // Phase 3: Search filter (both PascalCase _F keys and snake_case helper keys)
+    // Uses shared SearchAliasService bundle (Rule 1) with explicit Collection Separation Guard
+    // scoping coin nickname expansion strictly to users/{uid}/coins rows (never currency/world_items).
     if (_searchQuery.isEmpty) return idFiltered;
-    final trimmedQuery = _searchQuery.trim();
-    final denomCanonical = DenominationCanon.colloquialMap[trimmedQuery];
-    return idFiltered.where((row) {
-      final m = row.data;
-      return [
-        _F.year, 'year',
-        _F.denomination, 'denomination',
-        _F.mintMark, 'mint_mark',
-        _F.country, 'country',
-        _F.programSeries, 'program_series',
-        _F.themeSubject, 'theme_subject',
-        _F.variety, 'variety',
-        _F.condition, 'condition',
-        _F.pcgsNumber,
-        _F.meltValue,
-        _F.aiValue, 'ai_estimated_value',
-        _F.storageLocation, 'storage_location',
-      ].any((k) {
-        final val = (m[k]?.toString().toLowerCase() ?? '');
-        if (val.contains(_searchQuery)) return true;
-        if (denomCanonical != null &&
-            (k == _F.denomination || k == 'denomination')) {
-          return val.contains(denomCanonical.toLowerCase());
-        }
-        return false;
-      });
-    }).toList();
+    const rowSearchKeys = <String>[
+      _F.year, 'year',
+      _F.denomination, 'denomination',
+      _F.mintMark, 'mint_mark',
+      _F.country, 'country',
+      _F.programSeries, 'program_series',
+      _F.themeSubject, 'theme_subject',
+      _F.variety, 'variety',
+      _F.condition, 'condition',
+      _F.pcgsNumber,
+      _F.meltValue,
+      _F.aiValue, 'ai_estimated_value',
+      _F.storageLocation, 'storage_location',
+    ];
+    return idFiltered
+        .where((row) => SearchAliasService.instance
+            .matchesCollectionRow(row.data, _searchQuery, rowSearchKeys))
+        .toList();
   }
 
   /// Sort CollectionRows — adapted from _sorted() for the CollectionRow pipeline.
@@ -1074,32 +1067,24 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
     }).toList();
 
     if (_searchQuery.isEmpty) return originFiltered;
-    final trimmedQuery = _searchQuery.trim();
-    final denomCanonical = DenominationCanon.colloquialMap[trimmedQuery];
+    const docSearchKeys = <String>[
+      _F.year,
+      _F.denomination, 'denomination',
+      _F.mintMark,
+      _F.country,
+      _F.programSeries,
+      _F.themeSubject,
+      _F.variety,
+      _F.condition,
+      _F.pcgsNumber,
+      _F.meltValue,
+      _F.aiValue,
+      _F.storageLocation,
+    ];
     return originFiltered.where((doc) {
       final m = (doc.data() as Map<String, dynamic>?) ?? {};
-      return [
-        _F.year,
-        _F.denomination, 'denomination',
-        _F.mintMark,
-        _F.country,
-        _F.programSeries,
-        _F.themeSubject,
-        _F.variety,
-        _F.condition,
-        _F.pcgsNumber,
-        _F.meltValue,
-        _F.aiValue,
-        _F.storageLocation,
-      ].any((k) {
-        final val = (m[k]?.toString().toLowerCase() ?? '');
-        if (val.contains(_searchQuery)) return true;
-        if (denomCanonical != null &&
-            (k == _F.denomination || k == 'denomination')) {
-          return val.contains(denomCanonical.toLowerCase());
-        }
-        return false;
-      });
+      return SearchAliasService.instance
+          .matchesCollectionRow(m, _searchQuery, docSearchKeys);
     }).toList();
   }
 

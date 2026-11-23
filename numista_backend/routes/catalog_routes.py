@@ -27,6 +27,7 @@ from catalog_service import (
     add_catalog_item_in_txn,
     check_guest_search_rate_limit,
     filter_catalog,
+    filter_catalog_with_meta,
     find_by_slug,
     load_catalog,
     toggle_personal_photo_in_txn,
@@ -68,8 +69,15 @@ def browse_catalog(
                 check_guest_search_rate_limit(client_ip)
             except CatalogError as e:
                 raise HTTPException(status_code=e.status_code, detail={"error": e.code, **e.extra})
-    items = filter_catalog(_items(), kind=kind, era=era, facility=facility, state=state, max_year=max_year, q=q, cc=cc)
-    return {"count": len(items), "items": items}
+    items, resolution = filter_catalog_with_meta(
+        _items(), kind=kind, era=era, facility=facility, state=state, max_year=max_year, q=q, cc=cc
+    )
+    return {
+        "count": len(items),
+        "items": items,
+        "ambiguous": resolution.ambiguous,
+        "clarification_choices": resolution.clarification_choices,
+    }
 
 
 @public_router.get("/resolve")

@@ -14,6 +14,7 @@ import '../services/auth_service.dart';
 import '../services/epn_service.dart';
 import '../services/http_auth_client.dart';
 import '../services/reference_service.dart';
+import '../services/search_alias_service.dart';
 import '../services/set_expansion_helper.dart';
 import '../services/wishlist_service.dart';
 import '../utils/mint_helpers.dart';
@@ -594,19 +595,14 @@ class _WishlistScreenState extends State<WishlistScreen> {
       ),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) {
-          final q = searchCtrl.text.trim().toLowerCase();
-          final filteredCatalog = catalogItems
-              .where((it) {
-                final name = (it['name'] ?? '').toString().toLowerCase();
-                final year = (it['year'] ?? '').toString().toLowerCase();
-                final series = (it['series'] ?? '').toString().toLowerCase();
-                return q.isEmpty ||
-                    name.contains(q) ||
-                    year.contains(q) ||
-                    series.contains(q);
-              })
-              .take(25)
-              .toList();
+          final q = searchCtrl.text.trim();
+          final aliasSearch = q.isEmpty
+              ? CatalogMapSearchResult(
+                  items: catalogItems,
+                  resolution: const AliasResolutionResult(rawQuery: '', normalizedQuery: ''),
+                )
+              : SearchAliasService.instance.searchCatalogMaps(catalogItems, q);
+          final filteredCatalog = aliasSearch.items.take(25).toList();
 
           return Padding(
             padding: EdgeInsets.fromLTRB(

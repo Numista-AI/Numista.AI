@@ -3324,11 +3324,11 @@
   },
   {
     "nac_code": "NAC1.CN.US.GD10.TURBANHEAD.1797.P.HERALDICEA.P",
-    "name": "1797 Turban Head (heraldic eagle)",
+    "name": "1797 Capped Bust Right (heraldic eagle) $10 eagle",
     "type": "coin",
     "year": 1797,
     "denomination": "$10 eagle",
-    "series": "Turban Head",
+    "series": "Capped Bust Right",
     "mint_facility": null,
     "mint_mark_on_coin": null,
     "composition": null,
@@ -3402,15 +3402,21 @@
     "status_badge": null,
     "is_pre_federal": false,
     "is_placeholder": false,
-    "is_interleaved_checklist_only": false
+    "is_interleaved_checklist_only": false,
+    "search_aliases": [
+      "Turban Head",
+      "Draped Bust",
+      "Capped Bust to Right",
+      "Heraldic Eagle"
+    ]
   },
   {
     "nac_code": "NAC1.CN.US.GD5.TURBANHEAD.1797.P.HERALDICEA.J",
-    "name": "1797 Turban Head (heraldic eagle)",
+    "name": "1797 Capped Bust Right (heraldic eagle) $5 half eagle",
     "type": "coin",
     "year": 1797,
     "denomination": "$5 half eagle",
-    "series": "Turban Head",
+    "series": "Capped Bust Right",
     "mint_facility": null,
     "mint_mark_on_coin": null,
     "composition": null,
@@ -3484,7 +3490,13 @@
     "status_badge": null,
     "is_pre_federal": false,
     "is_placeholder": false,
-    "is_interleaved_checklist_only": false
+    "is_interleaved_checklist_only": false,
+    "search_aliases": [
+      "Turban Head",
+      "Draped Bust",
+      "Capped Bust to Right",
+      "Heraldic Eagle"
+    ]
   },
   {
     "nac_code": "NAC1.CN.US.D1.DRAPEDBUST.1798.P.HERALDICEA.N",

@@ -73,6 +73,7 @@ class CatalogItem(BaseModel):
 
     nac_code: str
     nac_aliases: List[str] = Field(default_factory=list)
+    search_aliases: List[str] = Field(default_factory=list)
     seo_slug: str
     kind: Kind
     cc: Polity

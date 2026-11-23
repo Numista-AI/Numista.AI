@@ -928,6 +928,12 @@ async def api_morgan_copilot(
         else:
             model_used = MODEL_FLASH
             safe_ctx = wrap_user_data(payload.collection_context or "")
+            alias_guidance = ""
+            try:
+                from services.search_alias_resolver import build_morgan_alias_context
+                alias_guidance = build_morgan_alias_context(clean_query)
+            except Exception:
+                alias_guidance = ""
             system_instruction = (
                 "You are Morgan, a patient, plain-English numismatic Co-Pilot inside Numista.AI. "
                 "Respond with JSON: {\"response\": str, \"actions\": list}. "
@@ -935,6 +941,8 @@ async def api_morgan_copilot(
                 f"{[a.value for a in MorganAllowedActionId]}. "
                 f"Allowed routes: {[r.value for r in MorganAllowedRoute]}."
             )
+            if alias_guidance:
+                system_instruction += f"\n\n{alias_guidance}"
             prompt_text = (
                 f"{system_instruction}\n\n"
                 f"Screen State: {json.dumps(screen_state, default=str)}\n"

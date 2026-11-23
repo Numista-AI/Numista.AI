@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../models/coin_model.dart';
 import '../../services/melt_value_service.dart';
+import '../../services/search_alias_service.dart';
 import '../../services/wishlist_service.dart';
 import '../../utils/catalog_image_guard.dart';
 import '../../utils/mint_helpers.dart';
@@ -27,6 +28,7 @@ class CatalogBrowseScreen extends StatefulWidget {
 class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
   List<Map<String, dynamic>> _allEntries = [];
   List<Map<String, dynamic>> _filteredEntries = [];
+  List<String> _clarificationChoices = const [];
   bool _isLoading = true;
   String _searchQuery = '';
   String _selectedType = 'coin'; // 'coin', 'note', 'medal', 'foreign'
@@ -65,6 +67,7 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
 
   Future<void> _loadCatalog() async {
     try {
+      await SearchAliasService.instance.ensureLoaded();
       final jsonString = await rootBundle.loadString('assets/catalog/catalog_public_v1.json');
       final List<dynamic> raw = json.decode(jsonString);
       final List<Map<String, dynamic>> entries = raw.map((e) => Map<String, dynamic>.from(e as Map)).toList();
@@ -150,65 +153,44 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
       return true;
     }).toList();
 
-    // 2. Two-pass list-level search resolution
+    // 2. Shared collector alias + official ranking search resolution (Rules 1-5)
     List<Map<String, dynamic>> result = filtered;
+    _clarificationChoices = const [];
     if (query.isNotEmpty) {
-      // Pass 1: Direct substring matches across metadata fields
-      final directMatches = filtered.where((item) {
-        final name = (item['name'] as String? ?? '').toLowerCase();
-        final series = (item['series'] as String? ?? '').toLowerCase();
-        final denom = (item['denomination'] as String? ?? '').toLowerCase();
-        final nac = (item['nac_code'] as String? ?? '').toLowerCase();
-        final yearStr = item['year']?.toString() ?? '';
-        return name.contains(query) ||
-            series.contains(query) ||
-            denom.contains(query) ||
-            nac.contains(query) ||
-            yearStr.contains(query);
-      }).toList();
-
-      if (directMatches.isNotEmpty) {
-        result = directMatches;
-      } else {
-        // Pass 2: Multi-token fallback across combined metadata haystack
-        final tokens = query.split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
-        result = filtered.where((item) {
-          final name = (item['name'] as String? ?? '').toLowerCase();
-          final series = (item['series'] as String? ?? '').toLowerCase();
-          final denom = (item['denomination'] as String? ?? '').toLowerCase();
-          final nac = (item['nac_code'] as String? ?? '').toLowerCase();
-          final yearStr = item['year']?.toString() ?? '';
-          final haystack = '$name $series $denom $nac $yearStr';
-          return tokens.every((token) => haystack.contains(token));
-        }).toList();
+      final searchRes = SearchAliasService.instance.searchCatalogMaps(filtered, _searchQuery);
+      result = searchRes.items;
+      if (searchRes.resolution.ambiguous) {
+        _clarificationChoices = searchRes.resolution.clarificationChoices;
       }
     }
 
-    // Sort order
-    if (_chronological) {
-      result.sort((a, b) {
-        final yA = a['year'] as int? ?? 9999;
-        final yB = b['year'] as int? ?? 9999;
-        if (yA != yB) return yA.compareTo(yB);
-        final nA = a['name'] as String? ?? '';
-        final nB = b['name'] as String? ?? '';
-        return nA.compareTo(nB);
-      });
-    } else {
-      // Default: Images + Sourced first
-      result.sort((a, b) {
-        final hasImgA = (a['primary_image'] != null || a['type_image'] != null) ? 1 : 0;
-        final hasImgB = (b['primary_image'] != null || b['type_image'] != null) ? 1 : 0;
-        if (hasImgA != hasImgB) return hasImgB.compareTo(hasImgA);
+    // Sort order (preserve Rule 4 official-above-alias ranking when an active search query is present)
+    if (query.isEmpty) {
+      if (_chronological) {
+        result.sort((a, b) {
+          final yA = a['year'] as int? ?? 9999;
+          final yB = b['year'] as int? ?? 9999;
+          if (yA != yB) return yA.compareTo(yB);
+          final nA = a['name'] as String? ?? '';
+          final nB = b['name'] as String? ?? '';
+          return nA.compareTo(nB);
+        });
+      } else {
+        // Default: Images + Sourced first
+        result.sort((a, b) {
+          final hasImgA = (a['primary_image'] != null || a['type_image'] != null) ? 1 : 0;
+          final hasImgB = (b['primary_image'] != null || b['type_image'] != null) ? 1 : 0;
+          if (hasImgA != hasImgB) return hasImgB.compareTo(hasImgA);
 
-        final yA = a['year'] as int? ?? 9999;
-        final yB = b['year'] as int? ?? 9999;
-        if (yA != yB) return yB.compareTo(yA); // newest year first
+          final yA = a['year'] as int? ?? 9999;
+          final yB = b['year'] as int? ?? 9999;
+          if (yA != yB) return yB.compareTo(yA); // newest year first
 
-        final nA = a['name'] as String? ?? '';
-        final nB = b['name'] as String? ?? '';
-        return nA.compareTo(nB);
-      });
+          final nA = a['name'] as String? ?? '';
+          final nB = b['name'] as String? ?? '';
+          return nA.compareTo(nB);
+        });
+      }
     }
 
     _filteredEntries = result;
@@ -421,6 +403,47 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
 
                             // Filter Controls Row
                             if (_selectedType != 'foreign') _buildFilterControls(),
+                            if (_selectedType != 'foreign' && _clarificationChoices.isNotEmpty) ...[
+                              const SizedBox(height: 12),
+                              Container(
+                                key: const Key('catalog_clarification_banner'),
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF0F6FF),
+                                  border: Border.all(color: const Color(0xFFBFDBFE)),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '"$_searchQuery" spans multiple denominations — choose one to narrow results:',
+                                      style: const TextStyle(
+                                        color: Color(0xFF0B2545),
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    Wrap(
+                                      spacing: 8,
+                                      runSpacing: 6,
+                                      children: _clarificationChoices.map((choice) {
+                                        return ActionChip(
+                                          label: Text(choice),
+                                          onPressed: () {
+                                            final next = '${_searchQuery.trim()} $choice'.trim();
+                                            _searchController.text = next;
+                                            _onSearchChanged(next);
+                                          },
+                                        );
+                                      }).toList(),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),

@@ -1,0 +1,1383 @@
+{
+  "version": "1.1",
+  "master_pin_md5": "4198cd31d5938a82cfbe70d8d1f413fc",
+  "master_pin_sha256": "d51e88d8e91d8a241922c14e7096b330936132985ecc2dd616ad6d4db29aa442",
+  "master_row_count": 4602,
+  "governance": "Catalog Research writes; Morgan/SAG fact-checks under standing catalog-write YES (Rule 8).",
+  "short_tokens_exact_only": [
+    "ike",
+    "sba",
+    "tr",
+    "vam",
+    "merc",
+    "ddo",
+    "ddr",
+    "ase",
+    "age",
+    "jfk"
+  ],
+  "phase1_capped_bust_right_nacs": [
+    "NAC1.CN.US.GD5.DRAPEDBUST.1796.P.OD17965.7",
+    "NAC1.CN.US.GD5.TURBANHEAD.1797.P.SMALLEAGLE.3",
+    "NAC1.CN.US.GD5.TURBANHEAD.1798.P.SMALLEAGLE.0",
+    "NAC1.CN.US.GD5.TURBANHEAD.1797.P.HERALDICEA.J",
+    "NAC1.CN.US.GD5.TURBANHEAD.1798.P.HERALDICEA.F",
+    "NAC1.CN.US.GD5.TURBANHEAD.1799.P.HERALDICEA.C",
+    "NAC1.CN.US.GD5.DRAPEDBUST.1800.P.BASE.7",
+    "NAC1.CN.US.GD5.DRAPEDBUST.1802.P.OD18021.T",
+    "NAC1.CN.US.GD5.DRAPEDBUST.1803.P.OD18032.K",
+    "NAC1.CN.US.GD5.DRAPEDBUST.1804.P.BASE.3",
+    "NAC1.CN.US.GD5.DRAPEDBUST.1805.P.BASE.5",
+    "NAC1.CN.US.GD5.DRAPEDBUST.1806.P.BASE.C",
+    "NAC1.CN.US.GD5.DRAPEDBUST.1807.P.BASE.K",
+    "NAC1.CN.US.GD10.TURBANHEAD.1797.P.HERALDICEA.P",
+    "NAC1.CN.US.GD10.TURBANHEAD.1798.P.HERALDICEA.K",
+    "NAC1.CN.US.GD10.TURBANHEAD.1799.P.HERALDICEA.G",
+    "NAC1.CN.US.GD10.TURBANHEAD.1800.P.HERALDICEA.3",
+    "NAC1.CN.US.GD10.TURBANHEAD.1801.P.HERALDICEA.0"
+  ],
+  "entries": [
+    {
+      "canonical_id": "AMBIGUOUS.TURBAN_HEAD",
+      "denomination": null,
+      "official_series": "Capped Bust Right",
+      "aliases": [
+        "Turban Head",
+        "Capped Bust to Right",
+        "Capped Bust Right"
+      ],
+      "misspellings": [
+        "turbin head",
+        "turbanhead",
+        "turban-head",
+        "capped bust to right",
+        "capped-bust-right"
+      ],
+      "ambiguous": true,
+      "clarification_choices": [
+        "$2.50 Quarter Eagle — Capped Bust Right",
+        "$5 Half Eagle — Capped Bust Right",
+        "$10 Eagle — Capped Bust Right"
+      ],
+      "exclude_nacs": [
+        "NAC1.CN.US.GD5.CAPPEDBUST.1807.P.BASE.A"
+      ]
+    },
+    {
+      "canonical_id": "US.GD2H.CAPPED_BUST_RIGHT",
+      "denomination": "$2.50 quarter eagle",
+      "official_series": "Capped Bust Right",
+      "aliases": [
+        "$2.50 Turban Head",
+        "Turban Head $2.50",
+        "Turban Head quarter eagle",
+        "$2.50 Capped Bust Right",
+        "Capped Bust Right quarter eagle"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": []
+    },
+    {
+      "canonical_id": "US.GD5.CAPPED_BUST_RIGHT",
+      "denomination": "$5 half eagle",
+      "official_series": "Capped Bust Right",
+      "aliases": [
+        "$5 Turban Head",
+        "Turban Head $5",
+        "Turban Head half eagle",
+        "$5 Capped Bust Right",
+        "$5 Capped Bust to Right",
+        "Capped Bust Right $5",
+        "Capped Bust Right half eagle",
+        "Capped Bust to Right $5",
+        "Capped Bust to Right half eagle"
+      ],
+      "misspellings": [
+        "$5 turbin head",
+        "turbin head half eagle",
+        "turbanhead $5",
+        "turban-head $5"
+      ],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "exclude_nacs": [
+        "NAC1.CN.US.GD5.CAPPEDBUST.1807.P.BASE.A"
+      ]
+    },
+    {
+      "canonical_id": "US.GD10.CAPPED_BUST_RIGHT",
+      "denomination": "$10 eagle",
+      "official_series": "Capped Bust Right",
+      "aliases": [
+        "$10 Turban Head",
+        "Turban Head $10",
+        "Turban Head eagle",
+        "$10 Capped Bust Right",
+        "$10 Capped Bust to Right",
+        "Capped Bust Right $10",
+        "Capped Bust Right eagle",
+        "Capped Bust to Right $10",
+        "Capped Bust to Right eagle"
+      ],
+      "misspellings": [
+        "$10 turbin head",
+        "turbin head eagle",
+        "turbanhead $10",
+        "turban-head $10"
+      ],
+      "ambiguous": false,
+      "clarification_choices": []
+    },
+    {
+      "canonical_id": "AMBIGUOUS.DRAPED_BUST",
+      "denomination": null,
+      "official_series": null,
+      "aliases": [
+        "Draped Bust"
+      ],
+      "misspellings": [
+        "drapped bust",
+        "draped-bust"
+      ],
+      "ambiguous": true,
+      "clarification_choices": [
+        "Half Cent",
+        "Cent",
+        "Half Dime",
+        "Dime",
+        "Quarter Dollar",
+        "Half Dollar",
+        "$1",
+        "$5 Half Eagle",
+        "$10 Eagle"
+      ]
+    },
+    {
+      "canonical_id": "AMBIGUOUS.SMALL_EAGLE",
+      "denomination": null,
+      "official_series": null,
+      "aliases": [
+        "Small Eagle"
+      ],
+      "misspellings": [
+        "sm eagle",
+        "small-eagle"
+      ],
+      "ambiguous": true,
+      "clarification_choices": [
+        "Half Dime",
+        "Dime",
+        "Quarter Dollar",
+        "Half Dollar",
+        "$1",
+        "$5 Half Eagle",
+        "$10 Eagle"
+      ]
+    },
+    {
+      "canonical_id": "AMBIGUOUS.HERALDIC_EAGLE",
+      "denomination": null,
+      "official_series": null,
+      "aliases": [
+        "Heraldic Eagle"
+      ],
+      "misspellings": [
+        "heraldic",
+        "heraldic-eagle"
+      ],
+      "ambiguous": true,
+      "clarification_choices": [
+        "Half Dime",
+        "Dime",
+        "Quarter Dollar",
+        "Half Dollar",
+        "$1",
+        "$5 Half Eagle",
+        "$10 Eagle"
+      ]
+    },
+    {
+      "canonical_id": "AMBIGUOUS.LIBERTY_HEAD",
+      "denomination": null,
+      "official_series": null,
+      "aliases": [
+        "Liberty Head"
+      ],
+      "misspellings": [
+        "liberty-head"
+      ],
+      "ambiguous": true,
+      "clarification_choices": [
+        "Five Cents (Liberty Head V Nickel)",
+        "$1 Gold",
+        "$2.50 Quarter Eagle",
+        "$5 Half Eagle",
+        "$10 Eagle",
+        "$20 Double Eagle"
+      ]
+    },
+    {
+      "canonical_id": "AMBIGUOUS.BARBER",
+      "denomination": null,
+      "official_series": null,
+      "aliases": [
+        "Barber"
+      ],
+      "misspellings": [
+        "barbour"
+      ],
+      "ambiguous": true,
+      "clarification_choices": [
+        "Dime (10c)",
+        "Quarter Dollar (25c)",
+        "Half Dollar (50c)"
+      ]
+    },
+    {
+      "canonical_id": "AMBIGUOUS.SEATED",
+      "denomination": null,
+      "official_series": null,
+      "aliases": [
+        "Seated",
+        "Seated Liberty",
+        "Liberty Seated"
+      ],
+      "misspellings": [
+        "seated-liberty",
+        "liberty-seated"
+      ],
+      "ambiguous": true,
+      "clarification_choices": [
+        "Half Dime",
+        "Dime",
+        "Twenty Cents (20c)",
+        "Quarter Dollar",
+        "Half Dollar",
+        "$1"
+      ]
+    },
+    {
+      "canonical_id": "AMBIGUOUS.VAM",
+      "denomination": "Dollar",
+      "official_series": null,
+      "aliases": [
+        "VAM",
+        "VAM-"
+      ],
+      "misspellings": [],
+      "ambiguous": true,
+      "clarification_choices": [
+        "Morgan Dollar ($1)",
+        "Peace Dollar ($1)"
+      ]
+    },
+    {
+      "canonical_id": "AMBIGUOUS.DDO_DDR",
+      "denomination": null,
+      "official_series": null,
+      "aliases": [
+        "DDO",
+        "DDR",
+        "DDO/DDR",
+        "double die",
+        "doubled die",
+        "doubled die obverse",
+        "doubled die reverse"
+      ],
+      "misspellings": [
+        "ddo-ddr",
+        "double-die",
+        "doubled-die"
+      ],
+      "ambiguous": true,
+      "clarification_choices": [
+        "Specify denomination, year, and series (e.g., 1955 Lincoln Cent DDO)"
+      ]
+    },
+    {
+      "canonical_id": "AMBIGUOUS.TR",
+      "denomination": null,
+      "official_series": null,
+      "aliases": [
+        "TR",
+        "Theodore Roosevelt",
+        "Teddy Roosevelt"
+      ],
+      "misspellings": [],
+      "ambiguous": true,
+      "clarification_choices": [
+        "Dollar ($1) — Presidential Dollar (Theodore Roosevelt)",
+        "Quarter Dollar (25c) — America the Beautiful Quarter (Theodore Roosevelt National Park)"
+      ]
+    },
+    {
+      "canonical_id": "AMBIGUOUS.ROOSEVELT",
+      "denomination": null,
+      "official_series": null,
+      "aliases": [
+        "Roosevelt"
+      ],
+      "misspellings": [],
+      "ambiguous": true,
+      "clarification_choices": [
+        "Dime (10c) — Roosevelt Dime (Franklin D. Roosevelt)",
+        "Dollar ($1) — Presidential Dollar (Theodore Roosevelt / Franklin D. Roosevelt)",
+        "Quarter Dollar (25c) — America the Beautiful Quarter (Theodore Roosevelt National Park)"
+      ]
+    },
+    {
+      "canonical_id": "AMBIGUOUS.FLOWING_HAIR",
+      "denomination": null,
+      "official_series": null,
+      "aliases": [
+        "Flowing Hair"
+      ],
+      "misspellings": [
+        "flowing-hair"
+      ],
+      "ambiguous": true,
+      "clarification_choices": [
+        "Half Dime",
+        "Half Dollar",
+        "$1"
+      ]
+    },
+    {
+      "canonical_id": "AMBIGUOUS.DOUBLE_EAGLE",
+      "denomination": "$20 double eagle",
+      "official_series": null,
+      "aliases": [
+        "Double Eagle"
+      ],
+      "misspellings": [
+        "double-eagle"
+      ],
+      "ambiguous": true,
+      "clarification_choices": [
+        "$20 Liberty Head (Coronet) Double Eagle",
+        "$20 Saint-Gaudens Double Eagle"
+      ]
+    },
+    {
+      "canonical_id": "AMBIGUOUS.LIBERTY_GOLD",
+      "denomination": null,
+      "official_series": null,
+      "aliases": [
+        "Liberty Gold"
+      ],
+      "misspellings": [],
+      "ambiguous": true,
+      "clarification_choices": [
+        "$1 Liberty Head Gold",
+        "$2.50 Liberty Head Quarter Eagle",
+        "$5 Liberty Head Half Eagle",
+        "$10 Liberty Head Eagle",
+        "$20 Liberty Head Double Eagle"
+      ]
+    },
+    {
+      "canonical_id": "AMBIGUOUS.INDIAN_HEAD_GOLD",
+      "denomination": null,
+      "official_series": null,
+      "aliases": [
+        "Indian Head Gold"
+      ],
+      "misspellings": [],
+      "ambiguous": true,
+      "clarification_choices": [
+        "$2.50 Indian Head Quarter Eagle",
+        "$5 Indian Head Half Eagle",
+        "$10 Indian Head Eagle"
+      ]
+    },
+    {
+      "canonical_id": "US.1D.THEODORE_ROOSEVELT",
+      "denomination": "Dollar",
+      "official_series": "Presidential Dollars",
+      "aliases": [
+        "TR $1",
+        "TR dollar",
+        "Theodore Roosevelt $1",
+        "Theodore Roosevelt dollar",
+        "Teddy Roosevelt $1",
+        "Teddy Roosevelt dollar"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "theodore roosevelt"
+      ],
+      "required_text_terms": [
+        "theodore roosevelt"
+      ],
+      "exclude_terms": [
+        "quarter",
+        "25c",
+        "national park",
+        "atb"
+      ]
+    },
+    {
+      "canonical_id": "US.25C.THEODORE_ROOSEVELT_NP",
+      "denomination": "Quarter Dollar",
+      "official_series": "America the Beautiful Quarters",
+      "aliases": [
+        "TR NP quarter",
+        "TR quarter",
+        "Theodore Roosevelt quarter",
+        "Theodore Roosevelt National Park quarter",
+        "Teddy Roosevelt quarter",
+        "Teddy Roosevelt National Park quarter"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "theodore roosevelt"
+      ],
+      "required_text_terms": [
+        "theodore roosevelt"
+      ],
+      "exclude_terms": [
+        "dollar",
+        "$1",
+        "presidential"
+      ]
+    },
+    {
+      "canonical_id": "US.10C.MERCURY",
+      "denomination": "Dime",
+      "official_series": "Winged Liberty Head (Mercury)",
+      "aliases": [
+        "Merc dime",
+        "Merc",
+        "Mercury dime",
+        "Mercury",
+        "Winged Liberty",
+        "Winged Liberty dime",
+        "Winged Liberty Head"
+      ],
+      "misspellings": [
+        "mercery dime",
+        "mercery"
+      ],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "mercury",
+        "winged liberty"
+      ]
+    },
+    {
+      "canonical_id": "US.5C.BUFFALO",
+      "denomination": "Five Cents",
+      "official_series": "Buffalo (Indian Head)",
+      "aliases": [
+        "Buffalo nickel",
+        "Buffalo",
+        "Indian Head nickel",
+        "Indian nickel"
+      ],
+      "misspellings": [
+        "bufflo",
+        "bufflo nickel",
+        "indian head nickle",
+        "buffalo nickle"
+      ],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "buffalo",
+        "indian head"
+      ]
+    },
+    {
+      "canonical_id": "US.50C.WALKING_LIBERTY",
+      "denomination": "Half Dollar",
+      "official_series": "Walking Liberty",
+      "aliases": [
+        "Walker",
+        "Walker half",
+        "Walking Liberty",
+        "Walking Liberty half",
+        "Walking Liberty Half Dollar"
+      ],
+      "misspellings": [
+        "walkng liberty",
+        "walkng liberty half"
+      ],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "walking liberty"
+      ]
+    },
+    {
+      "canonical_id": "US.50C.FRANKLIN",
+      "denomination": "Half Dollar",
+      "official_series": "Franklin",
+      "aliases": [
+        "Franklin",
+        "Franklin half",
+        "Franklin Half Dollar",
+        "Ben Franklin",
+        "Ben Franklin half"
+      ],
+      "misspellings": [
+        "franklyn",
+        "franklyn half"
+      ],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "franklin"
+      ]
+    },
+    {
+      "canonical_id": "US.1D.EISENHOWER",
+      "denomination": "Dollar",
+      "official_series": "Eisenhower",
+      "aliases": [
+        "Ike",
+        "Ike dollar",
+        "Eisenhower",
+        "Eisenhower dollar"
+      ],
+      "misspellings": [
+        "isenhower",
+        "isenhower dollar"
+      ],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "eisenhower"
+      ]
+    },
+    {
+      "canonical_id": "US.1D.SUSAN_B_ANTHONY",
+      "denomination": "Dollar",
+      "official_series": "Susan B. Anthony",
+      "aliases": [
+        "SBA",
+        "SBA dollar",
+        "Susan B",
+        "Susan B Anthony",
+        "Susan B. Anthony",
+        "Susan B Anthony dollar",
+        "Susan B. Anthony dollar",
+        "Susie B"
+      ],
+      "misspellings": [
+        "susie b anthony"
+      ],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "susan b. anthony",
+        "susan b anthony"
+      ]
+    },
+    {
+      "canonical_id": "US.1C.LINCOLN_WHEAT",
+      "denomination": "Cent",
+      "official_series": "Lincoln (Wheat Reverse)",
+      "aliases": [
+        "Wheatie",
+        "Wheaties",
+        "Wheats",
+        "Wheat penny",
+        "Wheat cent",
+        "Lincoln Wheat Cent"
+      ],
+      "misspellings": [
+        "wheaty"
+      ],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "wheat"
+      ]
+    },
+    {
+      "canonical_id": "US.1C.LINCOLN_STEEL",
+      "denomination": "Cent",
+      "official_series": "Lincoln (1943 Zinc-Coated Steel)",
+      "aliases": [
+        "Steelie",
+        "Steel penny",
+        "Steel cent",
+        "1943 steel",
+        "Lincoln Steel Cent"
+      ],
+      "misspellings": [
+        "steely",
+        "steelies"
+      ],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "steel"
+      ]
+    },
+    {
+      "canonical_id": "US.1D.TRADE_DOLLAR",
+      "denomination": "Dollar",
+      "official_series": "Trade Dollar",
+      "aliases": [
+        "Trade dollar",
+        "Trade $1",
+        "Trade dol"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "trade"
+      ]
+    },
+    {
+      "canonical_id": "US.50C.KENNEDY",
+      "denomination": "Half Dollar",
+      "official_series": "Kennedy",
+      "aliases": [
+        "Kennedy half",
+        "Kennedy",
+        "Kennedy Half Dollar",
+        "JFK",
+        "JFK half",
+        "JFK 50 cent piece",
+        "Kennedy 50c"
+      ],
+      "misspellings": [
+        "kenedy",
+        "kenedy half"
+      ],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "kennedy"
+      ]
+    },
+    {
+      "canonical_id": "US.5C.JEFFERSON_WAR_NICKEL",
+      "denomination": "Five Cents",
+      "official_series": "Jefferson (1942-1945 35% Silver)",
+      "aliases": [
+        "war nickel",
+        "wartime nickel",
+        "silver war nickel",
+        "Jefferson Wartime Nickel"
+      ],
+      "misspellings": [
+        "war nickle",
+        "wartime nickle"
+      ],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "jefferson",
+        "war"
+      ]
+    },
+    {
+      "canonical_id": "US.1D.MORGAN",
+      "denomination": "Dollar",
+      "official_series": "Morgan",
+      "aliases": [
+        "Morgan",
+        "Morgan dollar",
+        "Morgan $1",
+        "Morgan Silver Dollar"
+      ],
+      "misspellings": [
+        "morgon",
+        "morgon dollar"
+      ],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "chat_disambiguation_note": "In chat context, distinguish the Morgan Silver Dollar ($1) coin series from the AI assistant Morgan based on user intent.",
+      "match_series_terms": [
+        "morgan"
+      ]
+    },
+    {
+      "canonical_id": "US.1D.PEACE",
+      "denomination": "Dollar",
+      "official_series": "Peace",
+      "aliases": [
+        "Peace",
+        "Peace dollar",
+        "Peace Silver Dollar"
+      ],
+      "misspellings": [
+        "peice dollar",
+        "peice"
+      ],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "peace"
+      ]
+    },
+    {
+      "canonical_id": "US.10C.BARBER",
+      "denomination": "Dime",
+      "official_series": "Barber",
+      "aliases": [
+        "Barber dime",
+        "Barber 10c"
+      ],
+      "misspellings": [
+        "barbour dime"
+      ],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "barber"
+      ]
+    },
+    {
+      "canonical_id": "US.25C.BARBER",
+      "denomination": "Quarter Dollar",
+      "official_series": "Barber",
+      "aliases": [
+        "Barber quarter",
+        "Barber 25c"
+      ],
+      "misspellings": [
+        "barbour quarter"
+      ],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "barber"
+      ]
+    },
+    {
+      "canonical_id": "US.50C.BARBER",
+      "denomination": "Half Dollar",
+      "official_series": "Barber",
+      "aliases": [
+        "Barber half",
+        "Barber Half Dollar",
+        "Barber 50c"
+      ],
+      "misspellings": [
+        "barbour half"
+      ],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "barber"
+      ]
+    },
+    {
+      "canonical_id": "US.10C.SEATED_LIBERTY",
+      "denomination": "Dime",
+      "official_series": "Liberty Seated",
+      "aliases": [
+        "Seated dime",
+        "Seated Liberty dime",
+        "Liberty Seated dime"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "seated"
+      ]
+    },
+    {
+      "canonical_id": "US.25C.SEATED_LIBERTY",
+      "denomination": "Quarter Dollar",
+      "official_series": "Liberty Seated",
+      "aliases": [
+        "Seated quarter",
+        "Seated Liberty quarter",
+        "Liberty Seated quarter"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "seated"
+      ]
+    },
+    {
+      "canonical_id": "US.50C.SEATED_LIBERTY",
+      "denomination": "Half Dollar",
+      "official_series": "Liberty Seated",
+      "aliases": [
+        "Seated half",
+        "Seated Liberty half",
+        "Seated Liberty Half Dollar",
+        "Liberty Seated half",
+        "Liberty Seated Half Dollar"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "seated"
+      ]
+    },
+    {
+      "canonical_id": "US.1D.SEATED_LIBERTY",
+      "denomination": "Dollar",
+      "official_series": "Liberty Seated",
+      "aliases": [
+        "Seated dollar",
+        "Seated Liberty dollar",
+        "Liberty Seated dollar"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "seated"
+      ]
+    },
+    {
+      "canonical_id": "US.25C.STANDING_LIBERTY",
+      "denomination": "Quarter Dollar",
+      "official_series": "Standing Liberty",
+      "aliases": [
+        "Standing Liberty",
+        "Standing Liberty quarter",
+        "SLQ"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "standing liberty"
+      ]
+    },
+    {
+      "canonical_id": "US.25C.WASHINGTON",
+      "denomination": "Quarter Dollar",
+      "official_series": "Washington",
+      "aliases": [
+        "Washington quarter"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "washington"
+      ]
+    },
+    {
+      "canonical_id": "US.10C.ROOSEVELT",
+      "denomination": "Dime",
+      "official_series": "Roosevelt",
+      "aliases": [
+        "Rosie",
+        "Roosevelt dime"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "roosevelt"
+      ]
+    },
+    {
+      "canonical_id": "US.5C.LIBERTY_HEAD_V",
+      "denomination": "Five Cents",
+      "official_series": "Liberty Head (V Nickel)",
+      "aliases": [
+        "V nickel",
+        "V-nickel",
+        "Liberty nickel",
+        "Liberty V nickel",
+        "Liberty Head nickel"
+      ],
+      "misspellings": [
+        "v nickle"
+      ],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "liberty head",
+        "v nickel"
+      ]
+    },
+    {
+      "canonical_id": "US.5C.SHIELD",
+      "denomination": "Five Cents",
+      "official_series": "Shield",
+      "aliases": [
+        "Shield nickel"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "shield"
+      ]
+    },
+    {
+      "canonical_id": "US.5C.JEFFERSON",
+      "denomination": "Five Cents",
+      "official_series": "Jefferson",
+      "aliases": [
+        "Jefferson nickel"
+      ],
+      "misspellings": [
+        "jefferson nickle"
+      ],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "jefferson"
+      ]
+    },
+    {
+      "canonical_id": "US.1C.INDIAN_HEAD",
+      "denomination": "Cent",
+      "official_series": "Indian Head",
+      "aliases": [
+        "Indian cent",
+        "Indian penny",
+        "Indian Head cent",
+        "Indian Head penny"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "indian head",
+        "indian"
+      ]
+    },
+    {
+      "canonical_id": "US.1C.FLYING_EAGLE",
+      "denomination": "Cent",
+      "official_series": "Flying Eagle",
+      "aliases": [
+        "Flying Eagle",
+        "Flying Eagle cent"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "flying eagle"
+      ]
+    },
+    {
+      "canonical_id": "US.1C.LARGE_CENT",
+      "denomination": "Cent",
+      "official_series": "Large Cent",
+      "aliases": [
+        "Large cent"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "large cent"
+      ]
+    },
+    {
+      "canonical_id": "US.0.5C.HALF_CENT",
+      "denomination": "Half Cent",
+      "official_series": "Half Cent",
+      "aliases": [
+        "Half cent"
+      ],
+      "misspellings": [
+        "halfcent"
+      ],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "half cent"
+      ]
+    },
+    {
+      "canonical_id": "US.1C.LINCOLN_MEMORIAL",
+      "denomination": "Cent",
+      "official_series": "Lincoln Memorial Cent",
+      "aliases": [
+        "Memorial cent",
+        "Lincoln Memorial cent"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "memorial"
+      ]
+    },
+    {
+      "canonical_id": "US.1C.LINCOLN_BICENTENNIAL",
+      "denomination": "Cent",
+      "official_series": "Lincoln Bicentennial Cent",
+      "aliases": [
+        "Bicentennial cent",
+        "Lincoln Bicentennial cent"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "bicentennial"
+      ]
+    },
+    {
+      "canonical_id": "US.1D.SACAGAWEA",
+      "denomination": "Dollar",
+      "official_series": "Sacagawea",
+      "aliases": [
+        "Sacagawea",
+        "Sacagawea dollar",
+        "Golden dollar"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "sacagawea"
+      ]
+    },
+    {
+      "canonical_id": "US.1D.GOBRECHT",
+      "denomination": "Dollar",
+      "official_series": "Gobrecht Dollar",
+      "aliases": [
+        "Gobrecht",
+        "Gobrecht dollar"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "gobrecht"
+      ]
+    },
+    {
+      "canonical_id": "US.1D.PRESIDENTIAL",
+      "denomination": "Dollar",
+      "official_series": "Presidential $1 Coin Program",
+      "aliases": [
+        "Presidential dollars",
+        "Presidential dollar",
+        "Presidential $1 coin",
+        "Presidential $1 coin program",
+        "Presidential $1"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "presidential"
+      ]
+    },
+    {
+      "canonical_id": "US.1D.AMERICAN_SILVER_EAGLE",
+      "denomination": "Dollar",
+      "official_series": "American Eagle Silver Dollar",
+      "aliases": [
+        "ASE",
+        "Silver Eagle",
+        "American Silver Eagle"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "american eagle",
+        "silver eagle"
+      ]
+    },
+    {
+      "canonical_id": "US.BULLION.AMERICAN_GOLD_EAGLE",
+      "denomination": "$50 (1 oz gold)",
+      "official_series": "American Eagle Gold Coin",
+      "aliases": [
+        "AGE",
+        "Gold Eagle",
+        "American Gold Eagle"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "gold eagle",
+        "american eagle"
+      ]
+    },
+    {
+      "canonical_id": "US.GD20.SAINT_GAUDENS",
+      "denomination": "$20 double eagle",
+      "official_series": "Saint-Gaudens Double Eagle",
+      "aliases": [
+        "St. Gaudens",
+        "Saint Gaudens",
+        "St Gaudens",
+        "Saint-Gaudens"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "saint-gaudens",
+        "saint gaudens"
+      ]
+    },
+    {
+      "canonical_id": "US.BULLION.GOLD_BUFFALO",
+      "denomination": "$50 (1 oz gold)",
+      "official_series": "Gold Buffalo",
+      "aliases": [
+        "Gold Buffalo",
+        "Buffalo Gold"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "gold buffalo",
+        "american buffalo"
+      ]
+    },
+    {
+      "canonical_id": "US.BULLION.PLATINUM_EAGLE",
+      "denomination": "Platinum Eagle",
+      "official_series": "Platinum Eagle",
+      "aliases": [
+        "Platinum Eagle"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "platinum eagle"
+      ]
+    },
+    {
+      "canonical_id": "US.BULLION.PALLADIUM_EAGLE",
+      "denomination": "$25 (1 oz palladium)",
+      "official_series": "Palladium Eagle",
+      "aliases": [
+        "Palladium Eagle"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "palladium eagle"
+      ]
+    },
+    {
+      "canonical_id": "US.25C.AMERICA250_QUARTERS",
+      "denomination": "Quarter Dollar",
+      "official_series": "America250 Quarters Program",
+      "aliases": [
+        "Mayflower Compact quarter",
+        "Mayflower quarter",
+        "Valley Forge quarter",
+        "Revolutionary War quarter",
+        "Declaration quarter",
+        "Liberty Bell quarter",
+        "Constitution quarter",
+        "We the People quarter",
+        "Gettysburg quarter",
+        "Gettysburg Address quarter",
+        "Lincoln quarter"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "america250",
+        "semiquincentennial"
+      ]
+    },
+    {
+      "canonical_id": "US.MULTI.AMERICA250_CORE",
+      "denomination": null,
+      "official_series": "America250 Core",
+      "aliases": [
+        "Emerging Liberty dime",
+        "Enduring Liberty half dollar",
+        "Enduring Liberty half",
+        "America250",
+        "Semiquincentennial"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "america250",
+        "semiquincentennial"
+      ]
+    },
+    {
+      "canonical_id": "US.MULTI.COMMEMORATIVE",
+      "denomination": null,
+      "official_series": "Commemorative",
+      "aliases": [
+        "Commem",
+        "Commemorative"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "commemorative"
+      ]
+    },
+    {
+      "canonical_id": "US.SET.PROOF_SET",
+      "denomination": null,
+      "official_series": "Proof Set",
+      "aliases": [
+        "Proof set"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "proof set"
+      ]
+    },
+    {
+      "canonical_id": "US.SET.MINT_SET",
+      "denomination": null,
+      "official_series": "Uncirculated Mint Set",
+      "aliases": [
+        "Mint set"
+      ],
+      "misspellings": [],
+      "ambiguous": false,
+      "clarification_choices": [],
+      "match_series_terms": [
+        "mint set"
+      ]
+    }
+  ],
+  "denomination_colloquials": {
+    "penny": "Cent",
+    "pennies": "Cent",
+    "one cent": "Cent",
+    "1 cent": "Cent",
+    "1c": "Cent",
+    "1¢": "Cent",
+    "1₵": "Cent",
+    "$0.01": "Cent",
+    "0.01": "Cent",
+    ".01": "Cent",
+    ".01¢": "Cent",
+    ".01₵": "Cent",
+    "wheatie": "Cent",
+    "wheat penny": "Cent",
+    "wheat cent": "Cent",
+    "lincoln penny": "Cent",
+    "lincoln cent": "Cent",
+    "indian head penny": "Cent",
+    "flying eagle cent": "Cent",
+    "cent": "Cent",
+    "nickel": "Five Cents",
+    "nickels": "Five Cents",
+    "nickles": "Five Cents",
+    "5 cents": "Five Cents",
+    "5c": "Five Cents",
+    "5¢": "Five Cents",
+    "5₵": "Five Cents",
+    "$0.05": "Five Cents",
+    "0.05": "Five Cents",
+    ".05": "Five Cents",
+    ".05¢": "Five Cents",
+    ".05₵": "Five Cents",
+    "five cent": "Five Cents",
+    "five cents": "Five Cents",
+    "jefferson nickel": "Five Cents",
+    "buffalo nickel": "Five Cents",
+    "indian head nickel": "Five Cents",
+    "v nickel": "Five Cents",
+    "liberty nickel": "Five Cents",
+    "shield nickel": "Five Cents",
+    "one dime": "Dime",
+    "10c": "Dime",
+    "10¢": "Dime",
+    "10₵": "Dime",
+    "$0.10": "Dime",
+    "0.10": "Dime",
+    ".10": "Dime",
+    ".10¢": "Dime",
+    ".10₵": "Dime",
+    "ten cents": "Dime",
+    "10 cents": "Dime",
+    "roosevelt dime": "Dime",
+    "mercury dime": "Dime",
+    "winged liberty dime": "Dime",
+    "barber dime": "Dime",
+    "seated dime": "Dime",
+    "dime": "Dime",
+    "quarter": "Quarter Dollar",
+    "quarters": "Quarter Dollar",
+    "25c": "Quarter Dollar",
+    "25¢": "Quarter Dollar",
+    "25₵": "Quarter Dollar",
+    "25 cents": "Quarter Dollar",
+    ".25¢": "Quarter Dollar",
+    ".25₵": "Quarter Dollar",
+    "0.25¢": "Quarter Dollar",
+    "0.25₵": "Quarter Dollar",
+    "$0.25": "Quarter Dollar",
+    "0.25": "Quarter Dollar",
+    ".25": "Quarter Dollar",
+    "washington quarter": "Quarter Dollar",
+    "state quarter": "Quarter Dollar",
+    "atb quarter": "Quarter Dollar",
+    "standing liberty quarter": "Quarter Dollar",
+    "barber quarter": "Quarter Dollar",
+    "two bits": "Quarter Dollar",
+    "quarter dollar": "Quarter Dollar",
+    "half": "Half Dollar",
+    "halves": "Half Dollar",
+    "50c": "Half Dollar",
+    "50¢": "Half Dollar",
+    "50₵": "Half Dollar",
+    "50 cents": "Half Dollar",
+    ".50¢": "Half Dollar",
+    ".50₵": "Half Dollar",
+    "$0.50": "Half Dollar",
+    "0.50": "Half Dollar",
+    ".50": "Half Dollar",
+    "fifty cent piece": "Half Dollar",
+    "50 cent piece": "Half Dollar",
+    "jfk 50 cent piece": "Half Dollar",
+    "jfk half": "Half Dollar",
+    "kennedy half": "Half Dollar",
+    "kennedy half dollar": "Half Dollar",
+    "franklin half": "Half Dollar",
+    "walking liberty half": "Half Dollar",
+    "barber half": "Half Dollar",
+    "half dollar": "Half Dollar",
+    "dollar coin": "Dollar",
+    "one dollar": "Dollar",
+    "$1": "Dollar",
+    "$1 coin": "Dollar",
+    "$1.00": "Dollar",
+    "1.00": "Dollar",
+    "1 dollar": "Dollar",
+    "buck": "Dollar",
+    "dollar": "Dollar",
+    "silver dollar": "Dollar",
+    "morgan dollar": "Dollar",
+    "peace dollar": "Dollar",
+    "eisenhower dollar": "Dollar",
+    "ike dollar": "Dollar",
+    "susan b anthony dollar": "Dollar",
+    "sacagawea dollar": "Dollar",
+    "presidential dollar": "Dollar",
+    "native american dollar": "Dollar",
+    "american innovation dollar": "Dollar"
+  }
+}

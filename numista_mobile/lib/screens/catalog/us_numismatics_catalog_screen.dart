@@ -55,8 +55,8 @@ class _UsNumismaticsCatalogScreenState
     }
   }
 
-  List<CatalogItemModel> get _filteredItems {
-    return UsNumismaticsCatalogService.filterItems(
+  CatalogFilterResult get _filterResult {
+    return UsNumismaticsCatalogService.filterItemsWithResolution(
       _allItems,
       kind: _selectedKind,
       cc: _selectedCc,
@@ -154,7 +154,11 @@ class _UsNumismaticsCatalogScreenState
 
   @override
   Widget build(BuildContext context) {
-    final filtered = _filteredItems;
+    final filterRes = _filterResult;
+    final filtered = filterRes.items;
+    final clarificationChoices = filterRes.resolution.ambiguous
+        ? filterRes.resolution.clarificationChoices
+        : const <String>[];
     final activeInspectorItem =
         (filtered.contains(_selectedItem) ? _selectedItem : null) ??
             (filtered.isNotEmpty ? filtered.first : _selectedItem);
@@ -169,6 +173,42 @@ class _UsNumismaticsCatalogScreenState
             children: [
               // 1. Top Header Bar: Brand, Search, and Flip All Cards toggle
               _buildTopHeaderBar(filtered.length),
+              if (clarificationChoices.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Container(
+                  key: const Key('us_catalog_clarification_banner'),
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF17253B),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: CatalogVaultPalette.bullionGold),
+                  ),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        '"$_searchQuery" spans multiple denominations:',
+                        style: const TextStyle(
+                          color: CatalogVaultPalette.bullionGold,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      ...clarificationChoices.map(
+                        (choice) => ActionChip(
+                          label: Text(choice, style: const TextStyle(fontSize: 11)),
+                          onPressed: () => setState(() {
+                            _searchQuery = '${_searchQuery.trim()} $choice'.trim();
+                          }),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 10),
 
               // 2. 1776-2026 Timeline & Era Quick-Jump Bar

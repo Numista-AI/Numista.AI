@@ -4,6 +4,7 @@
 /// Spec: Plan.v2.1 sections 2.3, 3.1-3.3, 6.1-6.5.
 library;
 
+import '../search_alias_service.dart';
 import 'nac_code_parser.dart';
 
 class CatalogSpecifications {
@@ -53,6 +54,7 @@ class CatalogCitation {
 class CatalogItemModel {
   final String nacCode;
   final List<String> nacAliases;
+  final List<String> searchAliases;
   final String seoSlug;
   final String kind;
   final String cc;
@@ -87,6 +89,7 @@ class CatalogItemModel {
   const CatalogItemModel({
     required this.nacCode,
     this.nacAliases = const [],
+    this.searchAliases = const [],
     required this.seoSlug,
     required this.kind,
     required this.cc,
@@ -174,9 +177,20 @@ class CollectionEntryState {
   }
 }
 
+class CatalogFilterResult {
+  final List<CatalogItemModel> items;
+  final AliasResolutionResult resolution;
+
+  const CatalogFilterResult({
+    required this.items,
+    required this.resolution,
+  });
+}
+
 class UsNumismaticsCatalogService {
-  /// Filtering helper matching backend `/api/v1/catalog` parameters.
-  static List<CatalogItemModel> filterItems(
+  /// Filtering helper matching backend `/api/v1/catalog` parameters with
+  /// unified `search_aliases` ranking and Rule 3 clarification metadata.
+  static CatalogFilterResult filterItemsWithResolution(
     List<CatalogItemModel> items, {
     String? kind,
     String? cc,
@@ -187,8 +201,7 @@ class UsNumismaticsCatalogService {
     String? query,
     String? denominationClass,
   }) {
-    final q = (query ?? '').trim().toLowerCase();
-    return items.where((item) {
+    final scoped = items.where((item) {
       if (kind != null && kind.isNotEmpty && item.kind != kind) {
         return false;
       }
@@ -214,22 +227,66 @@ class UsNumismaticsCatalogService {
       if (maxYear != null && item.year > maxYear) {
         return false;
       }
-      if (q.isNotEmpty) {
-        final haystack = [
-          item.title,
-          item.subtitle,
-          item.nacCode,
-          item.yearDisplay,
-          item.series,
-          item.denominationClass,
-          item.facilityNote ?? '',
-        ].join(' ').toLowerCase();
-        if (!haystack.contains(q)) {
-          return false;
-        }
-      }
       return true;
     }).toList();
+
+    final rawQ = (query ?? '').trim();
+    if (rawQ.isEmpty) {
+      return CatalogFilterResult(
+        items: scoped,
+        resolution: const AliasResolutionResult(rawQuery: '', normalizedQuery: ''),
+      );
+    }
+
+    final byNac = <String, CatalogItemModel>{};
+    final maps = <Map<String, dynamic>>[];
+    for (final it in scoped) {
+      byNac[it.nacCode] = it;
+      maps.add({
+        'nac_code': it.nacCode,
+        'title': it.title,
+        'name': it.title,
+        'subtitle': '${it.subtitle} ${it.facilityNote ?? ''}'.trim(),
+        'series': it.series,
+        'denomination_class': it.denominationClass,
+        'year': it.year,
+        'year_display': it.yearDisplay,
+        'search_aliases': it.searchAliases,
+      });
+    }
+
+    final searchRes = SearchAliasService.instance.searchCatalogMaps(maps, rawQ);
+    final ordered = <CatalogItemModel>[];
+    for (final m in searchRes.items) {
+      final hit = byNac[m['nac_code']];
+      if (hit != null) ordered.add(hit);
+    }
+    return CatalogFilterResult(items: ordered, resolution: searchRes.resolution);
+  }
+
+  /// Filtering helper matching backend `/api/v1/catalog` parameters.
+  static List<CatalogItemModel> filterItems(
+    List<CatalogItemModel> items, {
+    String? kind,
+    String? cc,
+    String? era,
+    String? facility,
+    String? state,
+    int? maxYear,
+    String? query,
+    String? denominationClass,
+  }) {
+    return filterItemsWithResolution(
+      items,
+      kind: kind,
+      cc: cc,
+      era: era,
+      facility: facility,
+      state: state,
+      maxYear: maxYear,
+      query: query,
+      denominationClass: denominationClass,
+    ).items;
   }
 
   /// Founder Q4 policy: Unauthenticated guests cannot download catalog images.

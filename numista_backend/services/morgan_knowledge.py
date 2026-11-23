@@ -36,11 +36,26 @@ def get_morgan_system_knowledge_context(user_query: str = "") -> str:
     except Exception as fe:
         logger.warning(f"Feature registry context load error: {fe}")
 
-    # Append semantic Vector RAG reference chunks if query text is provided
+    # Resolve collector nicknames via shared search_aliases registry BEFORE Vector RAG (Rule 1, 3, 7)
+    rag_query = user_query
     if user_query and user_query.strip():
         try:
+            from services.search_alias_resolver import (
+                build_morgan_alias_context,
+                expand_rag_query_with_aliases,
+            )
+            alias_context = build_morgan_alias_context(user_query)
+            if alias_context:
+                prompt += f"\n{alias_context}\n"
+            rag_query = expand_rag_query_with_aliases(user_query)
+        except Exception as ae:
+            logger.warning(f"Search alias context error: {ae}")
+
+    # Append semantic Vector RAG reference chunks if query text is provided
+    if rag_query and rag_query.strip():
+        try:
             from services.vector_rag_service import vector_rag_service
-            rag_context = vector_rag_service.build_rag_prompt_context(user_query)
+            rag_context = vector_rag_service.build_rag_prompt_context(rag_query)
             if rag_context:
                 prompt += f"\n{rag_context}\n"
         except Exception as ve:

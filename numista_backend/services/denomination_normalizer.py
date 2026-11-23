@@ -372,10 +372,24 @@ def infer_denomination_from_program(program_str: Optional[str]) -> Optional[str]
     """
     Infers the coin denomination from a known US Mint Program/Series string.
     Used ONLY when the row's denomination is empty or marked 'Denomination Missing?'.
+    Delegates collector nickname/series lookup to the shared search_aliases resolver first
+    (Rule 1 & Rule 3: never silently guesses on ambiguous multi-denomination terms).
     """
     _load_canon()
     if not program_str:
         return None
+
+    try:
+        from services.search_alias_resolver import resolve_alias_query
+        res = resolve_alias_query(program_str)
+        if res.matched_entries:
+            if res.ambiguous:
+                return None
+            if res.canonical_denomination:
+                canon_d, _, _ = normalize_denomination(res.canonical_denomination)
+                return canon_d or res.canonical_denomination
+    except Exception:
+        pass
 
     p_clean = str(program_str).strip().lower()
     for prog_key, canonical_denom in _PROGRAM_INFERENCE_MAP.items():
