@@ -23,12 +23,23 @@ class AuthService {
     return creationUtc.isBefore(DateTime.utc(2026, 12, 15, 5));
   }
 
+  /// Resolves beta tester UI status: uses cached server flag when present for [uid],
+  /// otherwise falls back to [isBetaFor] (safe under old-backend skew where nothing is cached).
+  static bool resolveIsBetaTester({
+    required String uid,
+    required DateTime? creationUtc,
+    required bool isAnonymous,
+  }) {
+    final serverFlag = EntitlementService.cachedIsBetaTesterFor(uid);
+    if (serverFlag != null) return serverFlag;
+    return isBetaFor(creationUtc: creationUtc, isAnonymous: isAnonymous);
+  }
+
   static bool get isBetaTester {
     final user = _auth.currentUser;
     if (user == null) return false;
-    final serverFlag = EntitlementService.cachedIsBetaTesterFor(user.uid);
-    if (serverFlag != null) return serverFlag;
-    return isBetaFor(
+    return resolveIsBetaTester(
+      uid: user.uid,
       creationUtc: user.metadata.creationTime?.toUtc(),
       isAnonymous: user.isAnonymous,
     );

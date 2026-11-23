@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 import '../constants.dart';
 import '../services/beta_feedback_service.dart';
@@ -8,6 +9,26 @@ import '../services/http_auth_client.dart';
 
 class AdminFeedbackScreen extends StatefulWidget {
   const AdminFeedbackScreen({super.key});
+
+  /// Sends the server-authoritative admin beta-tester update request:
+  /// `POST $kApiBaseUrl/api/admin/beta-tester` with Bearer auth and JSON `{"email": ..., "enabled": ...}`.
+  static Future<http.Response> postBetaTesterStatus({
+    required String email,
+    required bool enabled,
+    String? apiBaseOverride,
+    http.Client? client,
+  }) {
+    final base = (apiBaseOverride ?? kApiBaseUrl).replaceAll(RegExp(r'/+$'), '');
+    final uri = Uri.parse('$base/api/admin/beta-tester');
+    return HttpAuthClient.post(
+      uri,
+      client: client,
+      body: jsonEncode({
+        'email': email.trim().toLowerCase(),
+        'enabled': enabled,
+      }),
+    );
+  }
 
   @override
   State<AdminFeedbackScreen> createState() => _AdminFeedbackScreenState();
@@ -534,9 +555,9 @@ class _AdminFeedbackScreenState extends State<AdminFeedbackScreen>
   Future<bool> _setBetaTesterStatus(String email, bool enabled) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      final resp = await HttpAuthClient.post(
-        Uri.parse('$kApiBaseUrl/api/admin/beta-tester'),
-        body: jsonEncode({'email': email.trim().toLowerCase(), 'enabled': enabled}),
+      final resp = await AdminFeedbackScreen.postBetaTesterStatus(
+        email: email,
+        enabled: enabled,
       );
       if (!mounted) return false;
       if (resp.statusCode == 200) {

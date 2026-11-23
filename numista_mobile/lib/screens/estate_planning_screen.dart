@@ -11,6 +11,7 @@ import '../models/coin_model.dart';
 import '../services/estate_profile_service.dart';
 import '../services/estate_data_service.dart';
 import '../services/estate_report_service.dart';
+import '../services/auth_service.dart';
 import '../services/estate_fiduciary_service.dart';
 import '../services/entitlement_service.dart';
 import '../services/valuation_mode_service.dart';
@@ -119,7 +120,28 @@ class _StateInfo {
 // EstatePlanningScreen — main entry point
 // ─────────────────────────────────────────────────────────────────────────────
 class EstatePlanningScreen extends StatefulWidget {
-  const EstatePlanningScreen({super.key});
+  @visibleForTesting
+  final Future<EntitlementStatus> Function()? entitlementFetcherOverride;
+  @visibleForTesting
+  final String? authUidOverride;
+  @visibleForTesting
+  final String? userEmailOverride;
+  @visibleForTesting
+  final DateTime? creationUtcOverride;
+  @visibleForTesting
+  final bool? isAnonymousOverride;
+  @visibleForTesting
+  final Widget? entitledBodyOverride;
+
+  const EstatePlanningScreen({
+    super.key,
+    this.entitlementFetcherOverride,
+    this.authUidOverride,
+    this.userEmailOverride,
+    this.creationUtcOverride,
+    this.isAnonymousOverride,
+    this.entitledBodyOverride,
+  });
 
   @override
   State<EstatePlanningScreen> createState() => _EstatePlanningScreenState();
@@ -129,7 +151,7 @@ class _EstatePlanningScreenState extends State<EstatePlanningScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabs;
   String get _uid =>
-      FirebaseAuth.instance.currentUser?.email ?? '';
+      widget.userEmailOverride ?? FirebaseAuth.instance.currentUser?.email ?? '';
 
   // ── Server-authoritative entitlements (/api/stripe/subscription-status) ──────
   bool    _estateAccess       = false;
@@ -147,7 +169,10 @@ class _EstatePlanningScreenState extends State<EstatePlanningScreen>
   }
 
   Future<void> _loadEntitlements() async {
-    final authUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    final user = widget.authUidOverride == null
+        ? FirebaseAuth.instance.currentUser
+        : null;
+    final authUid = (widget.authUidOverride ?? user?.uid ?? '').trim();
     if (authUid.isEmpty) {
       if (!mounted) return;
       setState(() {
@@ -159,12 +184,43 @@ class _EstatePlanningScreenState extends State<EstatePlanningScreen>
       return;
     }
     try {
-      final status = await EntitlementService.fetchStatus();
+      final status = widget.entitlementFetcherOverride != null
+          ? await widget.entitlementFetcherOverride!()
+          : await EntitlementService.fetchStatus();
       if (!mounted) return;
       setState(() {
         _estateAccess = status.estateAccess;
         _neverPromptPayment = status.neverPromptPayment;
         _tierError = null;
+        _tierLoaded = true;
+      });
+    } on EntitlementException catch (e) {
+      if (!mounted) return;
+      // V1 old-backend skew guard: if an older backend returns 200 without the new
+      // entitlement keys, verified pre-15-Dec Founding Beta users keep Estate access
+      // (and never see a paywall), while non-beta users fail closed to retry UI.
+      if (e.isSchemaSkew) {
+        final creationUtc =
+            widget.creationUtcOverride ?? user?.metadata.creationTime?.toUtc();
+        final isAnonymous =
+            widget.isAnonymousOverride ?? (user?.isAnonymous ?? true);
+        if (AuthService.isBetaFor(
+          creationUtc: creationUtc,
+          isAnonymous: isAnonymous,
+        )) {
+          setState(() {
+            _estateAccess = true;
+            _neverPromptPayment = true;
+            _tierError = null;
+            _tierLoaded = true;
+          });
+          return;
+        }
+      }
+      setState(() {
+        _estateAccess = false;
+        _neverPromptPayment = false;
+        _tierError = 'Unable to verify Estate access right now. Please try again.';
         _tierLoaded = true;
       });
     } catch (_) {
@@ -209,15 +265,16 @@ class _EstatePlanningScreenState extends State<EstatePlanningScreen>
                           },
                         )
                       : (_hasEstateAccess || _neverPromptPayment)
-                          ? TabBarView(
-                              controller: _tabs,
-                              children: [
-                                _ProfileTab(uid: _uid),
-                                _CustodyTransfersTab(uid: _uid),
-                                _SpotChecksTab(uid: _uid),
-                                _DocumentRegisterTab(uid: _uid),
-                              ],
-                            )
+                          ? (widget.entitledBodyOverride ??
+                              TabBarView(
+                                controller: _tabs,
+                                children: [
+                                  _ProfileTab(uid: _uid),
+                                  _CustodyTransfersTab(uid: _uid),
+                                  _SpotChecksTab(uid: _uid),
+                                  _DocumentRegisterTab(uid: _uid),
+                                ],
+                              ))
                           : _PremiumGate(onUpgrade: _showUpgradeSheet),
             ),
           ],

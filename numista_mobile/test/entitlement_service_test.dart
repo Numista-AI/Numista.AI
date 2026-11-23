@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:numista_ai/constants.dart';
+import 'package:numista_ai/services/auth_service.dart';
 import 'package:numista_ai/services/entitlement_service.dart';
 import 'package:numista_ai/services/http_auth_client.dart';
 
@@ -13,7 +14,7 @@ void main() {
     EntitlementService.reset();
   });
 
-  group('EntitlementService exact-request P5 tests (T12)', () {
+  group('EntitlementService exact-request P5 tests (T12 + V1 skew)', () {
     test('sends exact GET /api/stripe/subscription-status?uid=<uid> with Bearer token and parses Founding Beta', () async {
       http.Request? captured;
       HttpAuthClient.tokenProviderOverride = () async => 'test-firebase-id-token-123';
@@ -98,6 +99,73 @@ void main() {
       expect(EntitlementService.cachedIsBetaTesterFor('uid_free_1'), isFalse);
     });
 
+    test('V1 old-shape 200 (missing new keys) throws EntitlementException(isSchemaSkew: true), does not cache, and preserves AuthService date fallback', () async {
+      HttpAuthClient.tokenProviderOverride = () async => 'test-token';
+      HttpAuthClient.httpClientOverride = MockClient((request) async {
+        // Legacy Cloud Run rev 00494 payload: no estate_access, never_prompt_payment, or is_beta_tester
+        return http.Response(
+          jsonEncode({
+            'uid': 'uid_old_backend',
+            'stripe_tier': 'free',
+            'subscription_status': 'active',
+            'coin_count': 5,
+            'coin_limit': 10,
+            'unlimited': false,
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      await expectLater(
+        EntitlementService.fetchStatus(uidOverride: 'uid_old_backend'),
+        throwsA(
+          isA<EntitlementException>()
+              .having((e) => e.statusCode, 'statusCode', 200)
+              .having((e) => e.isSchemaSkew, 'isSchemaSkew', isTrue),
+        ),
+      );
+      expect(EntitlementService.cached, isNull);
+      expect(EntitlementService.cachedIsBetaTesterFor('uid_old_backend'), isNull);
+
+      // Date fallback still works for pre-15-Dec Founding Beta tester tools
+      expect(
+        AuthService.resolveIsBetaTester(
+          uid: 'uid_old_backend',
+          creationUtc: DateTime.utc(2026, 12, 15, 4, 59, 59),
+          isAnonymous: false,
+        ),
+        isTrue,
+      );
+      expect(
+        AuthService.resolveIsBetaTester(
+          uid: 'uid_old_backend',
+          creationUtc: DateTime.utc(2026, 12, 15, 5, 0, 0),
+          isAnonymous: false,
+        ),
+        isFalse,
+      );
+    });
+
+    test('V1 partial or non-boolean entitlement fields throw EntitlementException and do not cache', () async {
+      HttpAuthClient.tokenProviderOverride = () async => 'test-token';
+      HttpAuthClient.httpClientOverride = MockClient((_) async => http.Response(
+            jsonEncode({
+              'uid': 'uid_partial',
+              'estate_access': true,
+              'never_prompt_payment': null,
+              'is_beta_tester': true,
+            }),
+            200,
+          ));
+
+      await expectLater(
+        EntitlementService.fetchStatus(uidOverride: 'uid_partial'),
+        throwsA(isA<EntitlementException>().having((e) => e.isSchemaSkew, 'isSchemaSkew', isTrue)),
+      );
+      expect(EntitlementService.cached, isNull);
+    });
+
     test('fails closed with EntitlementException on HTTP 503', () async {
       HttpAuthClient.tokenProviderOverride = () async => 'test-token';
       HttpAuthClient.httpClientOverride = MockClient((request) async {
@@ -106,7 +174,11 @@ void main() {
 
       await expectLater(
         EntitlementService.fetchStatus(uidOverride: 'uid_down'),
-        throwsA(isA<EntitlementException>().having((e) => e.statusCode, 'statusCode', 503)),
+        throwsA(
+          isA<EntitlementException>()
+              .having((e) => e.statusCode, 'statusCode', 503)
+              .having((e) => e.isSchemaSkew, 'isSchemaSkew', isFalse),
+        ),
       );
       expect(EntitlementService.cached, isNull);
     });
@@ -119,7 +191,11 @@ void main() {
 
       await expectLater(
         EntitlementService.fetchStatus(uidOverride: 'uid_unauth'),
-        throwsA(isA<EntitlementException>().having((e) => e.statusCode, 'statusCode', 401)),
+        throwsA(
+          isA<EntitlementException>()
+              .having((e) => e.statusCode, 'statusCode', 401)
+              .having((e) => e.isSchemaSkew, 'isSchemaSkew', isFalse),
+        ),
       );
       expect(EntitlementService.cached, isNull);
     });
