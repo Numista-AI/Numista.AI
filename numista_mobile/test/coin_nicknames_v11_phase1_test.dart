@@ -151,6 +151,27 @@ void main() {
       );
     });
 
+    test('1799 \$5 recode hold: zero recoded 1799 \$5 NACs in client alias bundles or public catalog', () {
+      const held1799 = 'NAC1.CN.US.GD5.DRAPEDBUST.1799.P.BASE.2';
+      const recoded1799 = 'NAC1.CN.US.GD5.TURBANHEAD.1799.P.HERALDICEA.C';
+      final recoded1799Pattern = RegExp(
+        r'NAC1\.CN\.US\.(?:GD5|5D)\.[A-Z0-9_]+\.1799\.[A-Z0-9_]+\.[A-Z0-9_]+\.[0-9A-Z]',
+      );
+
+      final clientJson = File('assets/catalog/collector_search_aliases.json').readAsStringSync();
+      final publicJson = File('assets/catalog/catalog_public_v1.json').readAsStringSync();
+
+      for (final source in [clientJson, kGeneratedCollectorAliasesJson, publicJson]) {
+        expect(source.contains(recoded1799), isFalse);
+        final matches = recoded1799Pattern
+            .allMatches(source)
+            .map((m) => m.group(0)!)
+            .where((code) => code != held1799)
+            .toList();
+        expect(matches, isEmpty, reason: 'Found forbidden recoded 1799 \$5 NAC(s): $matches');
+      }
+    });
+
     test('UsNumismaticsCatalogService.filterItemsWithResolution reads searchAliases without leaking into title', () {
       final result = UsNumismaticsCatalogService.filterItemsWithResolution(
         UsNumismaticsCatalogService.seedItems,

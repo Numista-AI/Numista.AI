@@ -775,3 +775,79 @@ def strip_search_aliases_for_display(item: Dict[str, Any]) -> Dict[str, Any]:
     out = dict(item)
     out.pop("search_aliases", None)
     return out
+
+
+# ── Standing 1799 $5 Recode Hold Guard (Plan v1.1 §1 & CoS D1) ───────────────
+
+HELD_1799_5D_NAC = "NAC1.CN.US.GD5.DRAPEDBUST.1799.P.BASE.2"
+_RECODED_1799_5D_RE = re.compile(r"NAC1\.CN\.US\.(?:GD5|5D)\.[A-Z0-9_]+\.1799\.[A-Z0-9_]+\.[A-Z0-9_]+\.[0-9A-Z]")
+
+
+def find_recoded_1799_5d_nacs_in_text(text: str) -> List[str]:
+    """Return every 1799 $5 NAC found in text other than the held NAC."""
+    return sorted({m for m in _RECODED_1799_5D_RE.findall(text or "") if m != HELD_1799_5D_NAC})
+
+
+def check_1799_5d_hold(
+    *,
+    snapshot_rows: Optional[Sequence[Dict[str, Any]]] = None,
+    registry_payloads: Sequence[Tuple[str, Dict[str, Any]]] = (),
+) -> List[str]:
+    """
+    Validate the standing 1799 $5 recode hold (`NAC1.CN.US.GD5.DRAPEDBUST.1799.P.BASE.2`).
+    Returns a list of human-readable violation strings (empty == PASS):
+      (a) Fails if `snapshot_rows` is missing `NAC1.CN.US.GD5.DRAPEDBUST.1799.P.BASE.2`,
+          or if any other 1799 $5 NAC (e.g. `NAC1.CN.US.GD5.TURBANHEAD.1799.P.HERALDICEA.C`)
+          replaces it in `snapshot_rows`.
+      (b) Fails if any 1799 $5 NAC other than `NAC1.CN.US.GD5.DRAPEDBUST.1799.P.BASE.2`
+          appears anywhere in any alias registry payload.
+    """
+    violations: List[str] = []
+
+    if snapshot_rows is not None:
+        held_rows = [r for r in snapshot_rows if r.get("nac_code") == HELD_1799_5D_NAC]
+        recoded_in_snapshot = sorted({
+            str(r.get("nac_code") or "")
+            for r in snapshot_rows
+            if _RECODED_1799_5D_RE.fullmatch(str(r.get("nac_code") or ""))
+            and r.get("nac_code") != HELD_1799_5D_NAC
+        })
+        if not held_rows:
+            violations.append(
+                f"SNAPSHOT_HOLD_VIOLATION: held NAC {HELD_1799_5D_NAC} is missing from snapshot"
+                + (f" (replaced by {recoded_in_snapshot})" if recoded_in_snapshot else "")
+            )
+        elif recoded_in_snapshot:
+            violations.append(
+                f"SNAPSHOT_HOLD_VIOLATION: recoded 1799 $5 NAC(s) present alongside held NAC: {recoded_in_snapshot}"
+            )
+        else:
+            # Verify the held row itself has not been recoded/mutated in series/recode_note
+            held = held_rows[0]
+            if held.get("recode_note"):
+                violations.append(
+                    f"SNAPSHOT_HOLD_VIOLATION: held NAC {HELD_1799_5D_NAC} carries a recode_note"
+                )
+
+    for label, payload in registry_payloads:
+        serialized = json.dumps(payload, ensure_ascii=False)
+        bad_nacs = find_recoded_1799_5d_nacs_in_text(serialized)
+        if bad_nacs:
+            violations.append(
+                f"REGISTRY_HOLD_VIOLATION ({label}): recoded 1799 $5 NAC(s) forbidden in alias registry: {bad_nacs}"
+            )
+
+    return violations
+
+
+def assert_1799_5d_hold_intact(
+    *,
+    snapshot_rows: Optional[Sequence[Dict[str, Any]]] = None,
+    registry_payloads: Sequence[Tuple[str, Dict[str, Any]]] = (),
+) -> None:
+    violations = check_1799_5d_hold(
+        snapshot_rows=snapshot_rows,
+        registry_payloads=registry_payloads,
+    )
+    if violations:
+        raise AssertionError("; ".join(violations))

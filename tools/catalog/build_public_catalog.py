@@ -30,6 +30,22 @@ DEFAULT_CLIENT_ALIASES_DART_PATH = os.path.join(
 # Must ship in the exact same build as search_aliases, never before it.
 # 1799 $5 recode hold (NAC1.CN.US.GD5.DRAPEDBUST.1799.P.BASE.2) and
 # two 1795 $5 CAPBUST rows remain untouched.
+HELD_1799_5D_NAC = "NAC1.CN.US.GD5.DRAPEDBUST.1799.P.BASE.2"
+
+
+def is_recoded_1799_5d_nac(nac_code):
+    """Return True if nac_code is any 1799 $5 NAC other than the standing hold NAC."""
+    if not nac_code or not isinstance(nac_code, str):
+        return False
+    code = nac_code.strip()
+    if code == HELD_1799_5D_NAC:
+        return False
+    parts = code.split(".")
+    if len(parts) >= 6 and parts[3] in ("GD5", "5D") and parts[5].startswith("1799"):
+        return True
+    return False
+
+
 PHASE1_CAPPED_BUST_RIGHT_RENAMES = {
     "NAC1.CN.US.GD10.TURBANHEAD.1797.P.HERALDICEA.P": {
         "name": "1797 Capped Bust Right (heraldic eagle) $10 eagle",
@@ -346,6 +362,7 @@ def emit_collector_aliases_bundles(
         reg = json.load(f)
 
     nac_search_aliases = {}
+    skipped_recoded_1799 = []
     if master_jsonl_path and os.path.exists(master_jsonl_path):
         with open(master_jsonl_path, "r", encoding="utf-8") as mf:
             for line in mf:
@@ -354,11 +371,24 @@ def emit_collector_aliases_bundles(
                     continue
                 row = json.loads(line)
                 nac = row.get("nac_code")
+                if is_recoded_1799_5d_nac(nac):
+                    # Standing 1799 $5 recode hold (Plan v1.1 §1 & CoS D1):
+                    # never fold any recoded 1799 $5 NAC into the Phase 1 alias bundle.
+                    skipped_recoded_1799.append(nac)
+                    continue
                 raw_sa = row.get("search_aliases")
                 if nac and isinstance(raw_sa, list):
                     cleaned = [str(a).strip() for a in raw_sa if isinstance(a, str) and str(a).strip()]
                     if cleaned:
                         nac_search_aliases[nac] = cleaned
+
+    phase1_nacs = [
+        nac for nac in reg.get("phase1_capped_bust_right_nacs", [])
+        if not is_recoded_1799_5d_nac(nac)
+    ]
+    assert len(phase1_nacs) == len(reg.get("phase1_capped_bust_right_nacs", [])), (
+        "Backend collector_search_aliases.json must not contain any recoded 1799 $5 NAC"
+    )
 
     bundle = {
         "version": reg.get("version", "1.1"),
@@ -367,7 +397,7 @@ def emit_collector_aliases_bundles(
         "master_pin_sha256": reg.get("master_pin_sha256"),
         "master_row_count": reg.get("master_row_count"),
         "short_tokens_exact_only": reg.get("short_tokens_exact_only", []),
-        "phase1_capped_bust_right_nacs": reg.get("phase1_capped_bust_right_nacs", []),
+        "phase1_capped_bust_right_nacs": phase1_nacs,
         "entries": reg.get("entries", []),
         "denomination_colloquials": reg.get("denomination_colloquials", {}),
         "nac_search_aliases": nac_search_aliases,

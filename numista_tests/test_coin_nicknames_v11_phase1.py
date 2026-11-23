@@ -41,8 +41,12 @@ from catalog_service import filter_catalog, filter_catalog_with_meta  # noqa: E4
 from services.denomination_normalizer import infer_denomination_from_program  # noqa: E402
 from services.morgan_knowledge import get_morgan_system_knowledge_context  # noqa: E402
 from services.search_alias_resolver import (  # noqa: E402
+    HELD_1799_5D_NAC,
+    assert_1799_5d_hold_intact,
     build_morgan_alias_context,
+    check_1799_5d_hold,
     expand_series_safe,
+    find_recoded_1799_5d_nacs_in_text,
     get_phase1_capped_bust_right_nacs,
     load_alias_registry,
     normalize_alias_query,
@@ -53,8 +57,10 @@ from services.search_alias_resolver import (  # noqa: E402
 
 BACKEND_ALIASES_PATH = BACKEND_DIR / "data" / "collector_search_aliases.json"
 CLIENT_ALIASES_PATH = MOBILE_DIR / "assets" / "catalog" / "collector_search_aliases.json"
+CLIENT_DART_ALIASES_PATH = MOBILE_DIR / "lib" / "constants" / "generated_collector_aliases.dart"
 PUBLIC_CATALOG_PATH = MOBILE_DIR / "assets" / "catalog" / "catalog_public_v1.json"
 DEV_FIXTURE_PATH = BACKEND_DIR / "data" / "catalog_dev_fixture.json"
+RECODED_1799_5D_NAC = "NAC1.CN.US.GD5.TURBANHEAD.1799.P.HERALDICEA.C"
 
 _DEFAULT_MASTER_SNAPSHOT = pathlib.Path(
     os.environ.get(
@@ -99,10 +105,13 @@ def test_shared_registry_schema_and_client_bundle_parity():
     assert client_reg["denomination_colloquials"] == backend_reg["denomination_colloquials"]
     assert client_reg["master_pin_sha256"] == backend_reg["master_pin_sha256"]
 
-    # All 18 Phase 1 Capped Bust Right NACs present in registry & client nac_search_aliases
+    # All 17 non-held Phase 1 Capped Bust Right NACs present in registry & client nac_search_aliases
+    # (recoded 1799 $5 NAC1.CN.US.GD5.TURBANHEAD.1799.P.HERALDICEA.C is strictly excluded under D1 hold)
     p1_nacs = get_phase1_capped_bust_right_nacs()
-    assert len(p1_nacs) == 18
+    assert len(p1_nacs) == 17
+    assert RECODED_1799_5D_NAC not in p1_nacs
     if client_reg.get("nac_search_aliases"):
+        assert RECODED_1799_5D_NAC not in client_reg["nac_search_aliases"]
         for nac in p1_nacs:
             assert nac in client_reg["nac_search_aliases"], f"Missing Phase 1 NAC in client bundle: {nac}"
 
@@ -128,11 +137,71 @@ def test_legacy_dictionaries_retired_and_nac_aliases_untouched():
 
 
 def test_holds_preserved_1799_and_1795_capbust():
-    # 1799 $5 recode hold stands: NAC1.CN.US.GD5.DRAPEDBUST.1799.P.BASE.2 never appears in registry or renames
-    reg_text = BACKEND_ALIASES_PATH.read_text(encoding="utf-8")
-    assert "NAC1.CN.US.GD5.DRAPEDBUST.1799.P.BASE.2" not in reg_text
+    backend_reg = json.loads(BACKEND_ALIASES_PATH.read_text(encoding="utf-8"))
+    client_reg = json.loads(CLIENT_ALIASES_PATH.read_text(encoding="utf-8"))
 
-    # Two 1795 $5 CAPBUST rows must NOT be silently mutated
+    # (a) Guard unit verification: MUST PASS when snapshot retains the held NAC intact and registry is clean
+    compliant_snapshot = [
+        {"nac_code": HELD_1799_5D_NAC, "year": 1799, "denomination": "$5 half eagle", "series": "Capped Bust Right"},
+    ]
+    assert_1799_5d_hold_intact(
+        snapshot_rows=compliant_snapshot,
+        registry_payloads=[("backend", backend_reg), ("client", client_reg)],
+    )
+
+    # (a1) Guard MUST FAIL if the held NAC is missing from a snapshot
+    missing_held_snapshot = [
+        {"nac_code": "NAC1.CN.US.GD5.TURBANHEAD.1798.P.HERALDICEA.F", "year": 1798, "denomination": "$5 half eagle"},
+    ]
+    with pytest.raises(AssertionError, match=r"SNAPSHOT_HOLD_VIOLATION.*DRAPEDBUST\.1799\.P\.BASE\.2.*missing"):
+        assert_1799_5d_hold_intact(snapshot_rows=missing_held_snapshot)
+
+    # (a2) Guard MUST FAIL if the held NAC was replaced by a recoded 1799 $5 code or carries a recode_note
+    recoded_snapshot = [
+        {"nac_code": RECODED_1799_5D_NAC, "year": 1799, "denomination": "$5 half eagle", "nac_aliases": [HELD_1799_5D_NAC]},
+    ]
+    with pytest.raises(AssertionError, match=r"SNAPSHOT_HOLD_VIOLATION.*TURBANHEAD\.1799\.P\.HERALDICEA\.C"):
+        assert_1799_5d_hold_intact(snapshot_rows=recoded_snapshot)
+
+    mutated_held_snapshot = [
+        {"nac_code": HELD_1799_5D_NAC, "year": 1799, "recode_note": "Recoded in violation of hold"},
+    ]
+    with pytest.raises(AssertionError, match=r"SNAPSHOT_HOLD_VIOLATION.*recode_note"):
+        assert_1799_5d_hold_intact(snapshot_rows=mutated_held_snapshot)
+
+    # (b) Guard MUST FAIL if ANY 1799 $5 code other than the held NAC appears in any alias registry
+    tainted_registry = {**backend_reg, "phase1_capped_bust_right_nacs": [*backend_reg["phase1_capped_bust_right_nacs"], RECODED_1799_5D_NAC]}
+    with pytest.raises(AssertionError, match=r"REGISTRY_HOLD_VIOLATION.*TURBANHEAD\.1799\.P\.HERALDICEA\.C"):
+        assert_1799_5d_hold_intact(registry_payloads=[("tainted_backend", tainted_registry)])
+
+    # (c) Live built artifacts check: ZERO recoded 1799 $5 codes anywhere in backend/client registries, generated Dart, or public catalog
+    assert_1799_5d_hold_intact(
+        registry_payloads=[("backend", backend_reg), ("client", client_reg)],
+    )
+    assert find_recoded_1799_5d_nacs_in_text(BACKEND_ALIASES_PATH.read_text(encoding="utf-8")) == []
+    assert find_recoded_1799_5d_nacs_in_text(CLIENT_ALIASES_PATH.read_text(encoding="utf-8")) == []
+    assert find_recoded_1799_5d_nacs_in_text(CLIENT_DART_ALIASES_PATH.read_text(encoding="utf-8")) == []
+    assert find_recoded_1799_5d_nacs_in_text(PUBLIC_CATALOG_PATH.read_text(encoding="utf-8")) == []
+
+    # (d) Live pinned snapshot check: MASTER_SNAPSHOT_d51e88d8.jsonl is KNOWN to have recoded the 1799 $5 on
+    # 22 Nov 2026 12:42 PM ET (recode_note citing Code Reviewer chat t163u); confirm the hold guard FAILS on d51e88d8
+    # instead of falsely reporting the snapshot hold as intact.
+    if _DEFAULT_MASTER_SNAPSHOT.exists():
+        master_rows = _load_master_rows()
+        violations = check_1799_5d_hold(
+            snapshot_rows=master_rows,
+            registry_payloads=[("backend", backend_reg), ("client", client_reg)],
+        )
+        # Registry itself has 0 violations; snapshot triggers the exact expected SNAPSHOT_HOLD_VIOLATION
+        assert not any(v.startswith("REGISTRY_HOLD_VIOLATION") for v in violations), f"Registry violated hold: {violations}"
+        assert any(
+            v.startswith("SNAPSHOT_HOLD_VIOLATION")
+            and HELD_1799_5D_NAC in v
+            and RECODED_1799_5D_NAC in v
+            for v in violations
+        ), f"Hold guard failed to detect missing held NAC in MASTER_SNAPSHOT_d51e88d8.jsonl: {violations}"
+
+    # (e) Two 1795 $5 CAPBUST rows must NOT be silently mutated
     pub_rows = json.loads(PUBLIC_CATALOG_PATH.read_text(encoding="utf-8"))
     by_nac = {r["nac_code"]: r for r in pub_rows}
     for cap1795 in ("NAC1.CN.US.5D.CAPBUST.1795.P.BASE.M", "NAC1.CN.US.5D.CAPBUST.1795.P.V2.4"):
@@ -203,21 +272,30 @@ def test_rule3_ambiguous_queries_and_phase1_inclusion_from_master():
     master = _load_master_rows()
     assert len(master) == 4602
 
-    # Compute Phase 1 Capped Bust Right sets programmatically from pinned master (never hard-typed)
-    cbr_all = {r["nac_code"] for r in master if r.get("series") == "Capped Bust Right"}
+    # Compute non-held Phase 1 Capped Bust Right sets programmatically from pinned master (never hard-typed).
+    # Explicitly exclude the recoded 1799 $5 (NAC1.CN.US.GD5.TURBANHEAD.1799.P.HERALDICEA.C) per standing 1799 $5 hold (CoS D1).
+    cbr_all = {
+        r["nac_code"]
+        for r in master
+        if r.get("series") == "Capped Bust Right" and r["nac_code"] != RECODED_1799_5D_NAC
+    }
     cbr_small_eagle = {
         r["nac_code"]
         for r in master
-        if r.get("series") == "Capped Bust Right" and "Small Eagle" in (r.get("search_aliases") or [])
+        if r.get("series") == "Capped Bust Right"
+        and r["nac_code"] != RECODED_1799_5D_NAC
+        and "Small Eagle" in (r.get("search_aliases") or [])
     }
     cbr_heraldic_eagle = {
         r["nac_code"]
         for r in master
-        if r.get("series") == "Capped Bust Right" and "Heraldic Eagle" in (r.get("search_aliases") or [])
+        if r.get("series") == "Capped Bust Right"
+        and r["nac_code"] != RECODED_1799_5D_NAC
+        and "Heraldic Eagle" in (r.get("search_aliases") or [])
     }
-    assert len(cbr_all) == 18  # 17 plan baseline + 1801 $10 added in d51e88d8
+    assert len(cbr_all) == 17  # 17 non-held rows (3 Small Eagle $5 + 9 non-held Heraldic $5 + 5 Heraldic $10)
     assert len(cbr_small_eagle) == 3
-    assert len(cbr_heraldic_eagle) == 15
+    assert len(cbr_heraldic_eagle) == 14
 
     # Programmatically compute official multi-denomination sets from master
     official_draped_bust = {

@@ -22,7 +22,6 @@
     "NAC1.CN.US.GD5.TURBANHEAD.1798.P.SMALLEAGLE.0",
     "NAC1.CN.US.GD5.TURBANHEAD.1797.P.HERALDICEA.J",
     "NAC1.CN.US.GD5.TURBANHEAD.1798.P.HERALDICEA.F",
-    "NAC1.CN.US.GD5.TURBANHEAD.1799.P.HERALDICEA.C",
     "NAC1.CN.US.GD5.DRAPEDBUST.1800.P.BASE.7",
     "NAC1.CN.US.GD5.DRAPEDBUST.1802.P.OD18021.T",
     "NAC1.CN.US.GD5.DRAPEDBUST.1803.P.OD18032.K",
@@ -1442,12 +1441,6 @@
       "Small Eagle"
     ],
     "NAC1.CN.US.GD5.TURBANHEAD.1798.P.HERALDICEA.F": [
-      "Turban Head",
-      "Draped Bust",
-      "Capped Bust to Right",
-      "Heraldic Eagle"
-    ],
-    "NAC1.CN.US.GD5.TURBANHEAD.1799.P.HERALDICEA.C": [
       "Turban Head",
       "Draped Bust",
       "Capped Bust to Right",
