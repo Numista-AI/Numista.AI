@@ -39,8 +39,7 @@ void main() {
     });
 
     test('no hardcoded fontSize below 14 in login_screen.dart login form section', () {
-      // T3 V3 Fix 3 + T3 F1: scopes the LoginScreen state class AND FreeScanPreviewScreen.
-      // Scoped by class boundary to avoid catching chart/drawer widgets in same file.
+      // T3 V3 Fix 3 + T3 F1: scans LoginScreen file for hardcoded fontSize < 14.
       File loginFile = File('lib/screens/login_screen.dart');
       if (!loginFile.existsSync()) {
         loginFile = File('numista_mobile/lib/screens/login_screen.dart');
@@ -48,7 +47,7 @@ void main() {
       expect(loginFile.existsSync(), isTrue,
           reason: 'login_screen.dart must exist');
 
-      // Scan the ENTIRE file — both LoginScreen and FreeScanPreviewScreen sections.
+      // Scan login_screen.dart.
       final content = loginFile.readAsStringSync();
       final regex = RegExp(r'fontSize:\s*([0-9]+(?:\.[0-9]+)?)');
       final matches = regex.allMatches(content);
@@ -64,7 +63,7 @@ void main() {
       }
       expect(violations, isEmpty,
           reason:
-              'Found hardcoded font sizes below 14 in login_screen.dart (includes FreeScanPreviewScreen): $violations');
+              'Found hardcoded font sizes below 14 in login_screen.dart: $violations');
     });
 
     test('NumistaTheme tokens are defined with required constants', () {

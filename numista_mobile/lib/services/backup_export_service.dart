@@ -60,7 +60,7 @@ class BackupExportService {
     }
 
     final user = FirebaseAuth.instance.currentUser;
-    final email = user?.email ?? 'guest@numista.ai';
+    final email = user?.email ?? '';
     final fs = FirebaseFirestore.instance;
 
     // Helper: strip non-exportable bid/ask fields per NET-372
@@ -101,7 +101,7 @@ class BackupExportService {
       return null;
     }
 
-    if (AuthService.isGuest || user == null) {
+    if (user == null || user.isAnonymous) {
       return {
         'schemaVersion': 2,
         'exported_at': DateTime.now().toUtc().toIso8601String(),

@@ -12,7 +12,6 @@ class AuthService {
   // ─── Current user convenience ────────────────────────────────────────────
   static User? get currentUser => _auth.currentUser;
 
-  static bool get isGuest => _auth.currentUser?.isAnonymous == true;
   static bool get isSignedIn => _auth.currentUser != null && !_auth.currentUser!.isAnonymous;
 
   /// Pure helper — testable without Firebase. Used by isBetaTester getter.
@@ -62,7 +61,7 @@ class AuthService {
 
   static String get userEmail {
     final user = _auth.currentUser;
-    if (user?.isAnonymous == true) return 'guest';
+    if (user?.isAnonymous == true) return '';
     final rawEmail = user?.email ?? '';  // never return placeholder email
     return rawEmail.trim().toLowerCase();
   }
@@ -79,7 +78,7 @@ class AuthService {
 
   static String get displayName {
     final user = _auth.currentUser;
-    if (user?.isAnonymous == true) return 'Guest';
+    if (user?.isAnonymous == true) return 'Visitor';
     return user?.displayName?.isNotEmpty == true
         ? user!.displayName!
         : userEmail.split('@').first;
@@ -194,19 +193,6 @@ class AuthService {
   /// Legacy alias kept so any code still calling resetPin() continues to work.
   @Deprecated('Use resetCredential() instead')
   static Future<AuthResult> resetPin(String email) => resetCredential(email);
-
-  // ─── Guest / Anonymous Sign-In ───────────────────────────────────────────
-  static Future<AuthResult> signInAsGuest() async {
-    try {
-      await _auth.signInAnonymously();
-      await UiVariantService.refresh();
-      return AuthResult.success();
-    } on FirebaseAuthException catch (e) {
-      return AuthResult.failure(_friendlyError(e.code));
-    } catch (e) {
-      return AuthResult.failure('Guest sign-in failed. Please try again.');
-    }
-  }
 
   // ─── Sign Out ─────────────────────────────────────────────────────────────
   static Future<void> signOut() async {

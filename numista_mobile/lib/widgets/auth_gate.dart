@@ -4,6 +4,8 @@ import '../screens/login_screen.dart';
 import '../screens/base_layout.dart';
 import '../screens/welcome_screen.dart';
 import '../screens/public_info_screens.dart';
+import '../services/auth_service.dart';
+import '../services/demo_test_coin_migration.dart';
 import '../services/guest_seed_service.dart';
 import '../services/ui_variant_service.dart';
 
@@ -111,6 +113,13 @@ class _AuthGateState extends State<AuthGate> {
             GuestSeedService.deactivateBrowseDemo();
             debugPrint(
                 '[AUTH] Demo mode cleared for real user ${snapshot.data!.uid}');
+          }
+
+          if (isRealUser) {
+            DemoTestCoinMigration.handlePostAuth(
+              isAnonymous: false,
+              coinsPath: AuthService.coinsPath,
+            );
           }
 
           if (GuestSeedService.isBrowseDemoMode || _cachedDemoActive) {

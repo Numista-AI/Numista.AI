@@ -30,6 +30,7 @@ import '../services/hardware_service.dart';
 import '../services/morgan_screen_state_registry.dart';
 import '../services/camera_recovery_service.dart';
 import '../services/guest_seed_service.dart';
+import '../widgets/demo_try_coin_sheet.dart';
 import '../utils/numista_error_helper.dart';
 
 /// Builds the path for the bulk import add_coins.html page, passing ?api= if non-standard.
@@ -2332,20 +2333,33 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
               const Text('Add Coin Manually', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Color(0xFF1E293B))),
               const SizedBox(height: 8),
               const Text('Enter full details for your specimen.', style: TextStyle(color: Color(0xFF64748B))),
+              if (GuestSeedService.isBrowseDemoMode) ...[
+                const SizedBox(height: 16),
+                Card(
+                  color: const Color(0xFFEFF6FF),
+                  child: ListTile(
+                    leading: const Icon(Icons.auto_awesome_outlined, color: Color(0xFF1565C0)),
+                    title: const Text(
+                      'Test Your Own Coin (In-Memory, up to 3)',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    subtitle: const Text(
+                      'Pick from the US catalog or enter your own coin for an instant melt/catalog preview — no account needed.',
+                    ),
+                    trailing: ElevatedButton(
+                      key: const Key('add_hub_demo_try_coin_btn'),
+                      onPressed: () => DemoTryCoinSheet.show(context),
+                      child: const Text('Test Coin'),
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 32),
               AddCoinManualForm(
                 isProcessing: _isProcessing,
                 onSubmit: (data) async {
                   if (GuestSeedService.isBrowseDemoMode) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        behavior: SnackBarBehavior.floating,
-                        margin: _floatingSnackBarMargin(context),
-                        duration: const Duration(seconds: 4),
-                        content: const Text('Demo mode — create a free account to save coins.'),
-                        backgroundColor: const Color(0xFFF59E0B),
-                      ),
-                    );
+                    DemoTryCoinSheet.show(context);
                     return;
                   }
 

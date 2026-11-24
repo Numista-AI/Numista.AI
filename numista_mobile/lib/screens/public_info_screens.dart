@@ -460,8 +460,8 @@ class _FaqView extends StatelessWidget {
           answer: 'Most core features—including collection cataloging, photo lookup, and Greysheet value estimates—work today, while select advanced features are still being polished. You can submit feedback through Ask Morgan or participate in our sidebar AI Trainer Board, where community members review and rate AI coin classifications.',
         ),
         _faqTile(
-          question: '5. Does Guest / Demo save my coins?',
-          answer: 'No. The Demo Vault runs entirely in-memory with sample coins for exploration. Any changes made during a demo session are not saved. To build and preserve your personal collection vault, create a free account.',
+          question: '5. Does the Demo Vault save my coins?',
+          answer: 'The sample Demo Vault runs in-memory without an account. You can test up to 3 of your own coins (catalog pick or manual entry) with instant melt/catalog estimates—and when you create a Free account (up to 10 items free), your test coins carry right over into your personal vault.',
         ),
         const SizedBox(height: 32),
         _actionRow(context),

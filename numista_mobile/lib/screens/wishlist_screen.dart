@@ -69,9 +69,7 @@ class _WishlistScreenState extends State<WishlistScreen> {
   bool get _isGuest {
     if (widget.isGuestForTest != null) return widget.isGuestForTest!;
     if (!_hasFirebaseApp) return true;
-    return AuthService.isAnonymousUser ||
-        AuthService.userEmail == 'guest' ||
-        AuthService.userEmail.isEmpty;
+    return AuthService.isAnonymousUser || AuthService.userEmail.isEmpty;
   }
 
   @override

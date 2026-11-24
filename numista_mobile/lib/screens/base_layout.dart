@@ -5,9 +5,11 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../services/auth_service.dart';
 import '../services/coin_normalizer_service.dart';
+import '../services/demo_test_coin_migration.dart';
 import '../services/epn_service.dart';
 import '../services/guest_seed_service.dart';
 import '../services/wizard_service.dart';
+import '../widgets/demo_try_coin_sheet.dart';
 import '../widgets/wizard_overlay.dart';
 import 'home_dashboard.dart';
 import 'my_collection_screen.dart';
@@ -269,29 +271,17 @@ class _BaseLayoutState extends State<BaseLayout> {
     if (!widget.testSkipFirebase && !widget.isDemoMode && !GuestSeedService.isBrowseDemoMode) {
       EpnService.loadFromFirestore();
     }
-    // Run US Mint data normalization silently in background for all accounts.
+    // Run US Mint data normalization silently in background for signed-in accounts.
     // Only processes coins that haven't been normalized yet.
-    if (!widget.testSkipFirebase && !AuthService.isGuest && !widget.isDemoMode && !GuestSeedService.isBrowseDemoMode && AuthService.isSignedIn) {
+    if (!widget.testSkipFirebase && !widget.isDemoMode && !GuestSeedService.isBrowseDemoMode && AuthService.isSignedIn) {
       CoinNormalizerService.runForUser();
     }
-    // Auto-start the guided wizard for first-time Guest users.
-    // Demo mode gets a read-only experience without the wizard.
-    if (!widget.testSkipFirebase && AuthService.isGuest && !widget.isDemoMode) {
-      WizardService.start(
-        'guest',
-        onNavigate: (route) {
-          if (mounted) _navigateTo(route);
-        },
-      );
-    } else {
-      // Register the navigate callback even if wizard isn't active yet,
-      // so a future wizard invocation can still drive the nav.
-      WizardService.setNavigateCallback(
-        (route) {
-          if (mounted) _navigateTo(route);
-        },
-      );
-    }
+    // Register the navigate callback for future guided wizard invocations.
+    WizardService.setNavigateCallback(
+      (route) {
+        if (mounted) _navigateTo(route);
+      },
+    );
 
     MorganScreenStateRegistry.instance.markScreenHydrated(
       route: _activeRoute,
@@ -711,16 +701,20 @@ class _BaseLayoutState extends State<BaseLayout> {
       body: SafeArea(
         child: Stack(
           children: [
+            const _AutoMigratedNoticeListener(),
             RepaintBoundary(
               key: _repaintKey,
               child: Column(
                 children: [
                   if (GuestSeedService.isBrowseDemoMode)
-                    _DemoBanner(onTryFree: () {
-                      GuestSeedService.deactivateBrowseDemo();
-                      AuthGate.navigateTo(context, initialAuthTab: 1);
-                    }),
-                  if (!widget.testSkipFirebase && AuthService.isGuest) _GuestBanner(),
+                    _DemoBanner(
+                      onTryCoin: () => DemoTryCoinSheet.show(context),
+                      onTryFree: () {
+                        GuestSeedService.deactivateBrowseDemo();
+                        AuthGate.navigateTo(context, initialAuthTab: 1);
+                      },
+                    ),
+                  if (!GuestSeedService.isBrowseDemoMode) const _PendingTestCoinsBanner(),
                   // Phone top bar: Numista.Ai + labeled Menu button (>= 56px)
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -1162,7 +1156,7 @@ class _BaseLayoutState extends State<BaseLayout> {
                         label: Text(
                           (widget.isDemoMode || GuestSeedService.isBrowseDemoMode)
                               ? 'Exit Demo'
-                              : (!widget.testSkipFirebase && AuthService.isGuest ? 'Exit Guest' : 'Sign Out'),
+                              : 'Sign Out',
                           style: const TextStyle(fontSize: NumistaTheme.textBodySm),
                         ),
                         onPressed: () => _confirmSignOut(context),
@@ -1173,7 +1167,7 @@ class _BaseLayoutState extends State<BaseLayout> {
                   Tooltip(
                     message: (widget.isDemoMode || GuestSeedService.isBrowseDemoMode)
                         ? 'Exit Demo'
-                        : (!widget.testSkipFirebase && AuthService.isGuest ? 'Exit Guest' : 'Sign Out'),
+                        : 'Sign Out',
                     child: IconButton(
                       icon: const Icon(Icons.logout, size: 18),
                       onPressed: () => _confirmSignOut(context),
@@ -1195,14 +1189,19 @@ class _BaseLayoutState extends State<BaseLayout> {
                 key: _repaintKey,
                 child: Stack(
                   children: [
+                    const _AutoMigratedNoticeListener(),
                     Column(
                       children: [
                         if (widget.isDemoMode || GuestSeedService.isBrowseDemoMode)
-                          _DemoBanner(onTryFree: () {
-                            GuestSeedService.deactivateBrowseDemo();
-                            AuthGate.navigateTo(context, initialAuthTab: 1);
-                          }),
-                        if (!widget.testSkipFirebase && !widget.isDemoMode && AuthService.isGuest) _GuestBanner(),
+                          _DemoBanner(
+                            onTryCoin: () => DemoTryCoinSheet.show(context),
+                            onTryFree: () {
+                              GuestSeedService.deactivateBrowseDemo();
+                              AuthGate.navigateTo(context, initialAuthTab: 1);
+                            },
+                          ),
+                        if (!widget.isDemoMode && !GuestSeedService.isBrowseDemoMode)
+                          const _PendingTestCoinsBanner(),
                         Expanded(child: _wrapBodyWithMaxWidth(_buildBody(), _activeRoute)),
                       ],
                     ),
@@ -1470,7 +1469,7 @@ class _BaseLayoutState extends State<BaseLayout> {
     if (confirm == true) {
       AuthGate.resetWelcome();
       if (isDemo) {
-        GuestSeedService.deactivateBrowseDemo();
+        GuestSeedService.deactivateBrowseDemo(clearTestCoins: true);
         UiVariantService.reset();
         if (ctx.mounted) {
           AuthGate.navigateTo(ctx);
@@ -1921,75 +1920,176 @@ class PhoneMenuOverlay extends StatelessWidget {
 
 // ─── Browse Demo top banner ───────────────────────────────────────────────────
 class _DemoBanner extends StatelessWidget {
+  final VoidCallback onTryCoin;
   final VoidCallback onTryFree;
-  const _DemoBanner({required this.onTryFree});
+  const _DemoBanner({required this.onTryCoin, required this.onTryFree});
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      color: const Color(0xFF1565C0),
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-      child: Row(
-        children: [
-          const Icon(Icons.visibility_outlined, color: Colors.white70, size: 16),
-          const SizedBox(width: 10),
-          const Expanded(
-            child: Text(
-              "You're browsing a read-only demo. Create a free account to add coins, use the scanner, and save your collection.",
-              style: TextStyle(color: Colors.white, fontSize: NumistaTheme.textCaption),
-            ),
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: GuestSeedService.getDemoCoinsStream(),
+      initialData: GuestSeedService.cachedDemoSnapshot,
+      builder: (context, _) {
+        final testCount = GuestSeedService.demoTestCoinCount;
+        final ctaLabel = testCount > 0 ? 'Save / Create Account' : 'Create Free Account';
+        return Container(
+          width: double.infinity,
+          color: const Color(0xFF1565C0),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+          child: Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              const Icon(Icons.visibility_outlined, color: Colors.white70, size: 16),
+              const Text(
+                'Demo Vault (in-memory) — test up to 3 of your own coins. Create a free account to save them (up to 10 items free).',
+                style: TextStyle(color: Colors.white, fontSize: NumistaTheme.textCaption),
+              ),
+              OutlinedButton.icon(
+                key: const Key('demo_banner_try_coin_btn'),
+                onPressed: onTryCoin,
+                icon: const Icon(Icons.add_circle_outline, size: 16),
+                label: Text(testCount > 0 ? 'Test Your Coin ($testCount/3)' : 'Test Your Coin'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  side: const BorderSide(color: Colors.white70),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  textStyle: const TextStyle(fontSize: NumistaTheme.textCaption, fontWeight: FontWeight.w700),
+                ),
+              ),
+              OutlinedButton(
+                key: const Key('demo_banner_signup_btn'),
+                onPressed: onTryFree,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  side: const BorderSide(color: Colors.white54),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  textStyle: const TextStyle(fontSize: NumistaTheme.textCaption, fontWeight: FontWeight.w600),
+                ),
+                child: Text('$ctaLabel ->'),
+              ),
+            ],
           ),
-          const SizedBox(width: 12),
-          OutlinedButton(
-            onPressed: onTryFree,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: Colors.white,
-              side: const BorderSide(color: Colors.white54),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              textStyle: const TextStyle(fontSize: NumistaTheme.textCaption, fontWeight: FontWeight.w600),
-            ),
-            child: const Text('Try It Free →'),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }
 
-// ─── Guest session top banner ─────────────────────────────────────────────────
-class _GuestBanner extends StatelessWidget {
-  const _GuestBanner();
+class _AutoMigratedNoticeListener extends StatefulWidget {
+  const _AutoMigratedNoticeListener();
+
+  @override
+  State<_AutoMigratedNoticeListener> createState() => _AutoMigratedNoticeListenerState();
+}
+
+class _AutoMigratedNoticeListenerState extends State<_AutoMigratedNoticeListener> {
+  @override
+  void initState() {
+    super.initState();
+    DemoTestCoinMigration.lastAutoMigratedCount.addListener(_onMigrated);
+    _checkPendingNotice();
+  }
+
+  @override
+  void dispose() {
+    DemoTestCoinMigration.lastAutoMigratedCount.removeListener(_onMigrated);
+    super.dispose();
+  }
+
+  void _onMigrated() => _checkPendingNotice();
+
+  void _checkPendingNotice() {
+    final count = DemoTestCoinMigration.lastAutoMigratedCount.value;
+    if (count <= 0) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final latest = DemoTestCoinMigration.lastAutoMigratedCount.value;
+      if (latest <= 0 || !mounted) return;
+      DemoTestCoinMigration.clearAutoMigratedNotice();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Saved $latest test coin(s) to your new Free Vault.'),
+          duration: const Duration(seconds: 5),
+        ),
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
+}
+
+// ─── Pending Test Coins Migration Confirmation Banner (existing vaults) ──────
+class _PendingTestCoinsBanner extends StatelessWidget {
+  const _PendingTestCoinsBanner();
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      color: const Color(0xFF0D9488),
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-      child: Row(
-        children: [
-          const Icon(Icons.rocket_launch_rounded, color: Colors.white70, size: 16),
-          const SizedBox(width: 10),
-          const Expanded(
-            child: Text(
-              'Guest session active — your coins are saved for 30 days. Create a free account to keep them permanently.',
-              style: TextStyle(color: Colors.white, fontSize: NumistaTheme.textCaption),
-            ),
+    return ValueListenableBuilder<List<Map<String, dynamic>>>(
+      valueListenable: DemoTestCoinMigration.pendingConfirmationCoins,
+      builder: (ctx, pending, _) {
+        if (pending.isEmpty) return const SizedBox.shrink();
+        final n = pending.length;
+        return Container(
+          width: double.infinity,
+          color: const Color(0xFF0F766E),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+          child: Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              const Icon(Icons.savings_outlined, color: Colors.white, size: 16),
+              Text(
+                'You tested $n coin(s) in Demo — save them to your vault?',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: NumistaTheme.textCaption,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              OutlinedButton(
+                key: const Key('demo_migration_save_btn'),
+                onPressed: () async {
+                  final res = await DemoTestCoinMigration.confirmSavePending();
+                  if (!ctx.mounted) return;
+                  if (res.migratedCount > 0) {
+                    ScaffoldMessenger.of(ctx).showSnackBar(
+                      SnackBar(
+                        content: Text('Saved ${res.migratedCount} test coin(s) to your vault.'),
+                      ),
+                    );
+                  } else if (res.error != null) {
+                    ScaffoldMessenger.of(ctx).showSnackBar(
+                      SnackBar(
+                        content: Text(res.error!),
+                      ),
+                    );
+                  }
+                },
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  side: const BorderSide(color: Colors.white),
+                  textStyle: const TextStyle(
+                    fontSize: NumistaTheme.textCaption,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                child: const Text('Save to Vault'),
+              ),
+              TextButton(
+                key: const Key('demo_migration_discard_btn'),
+                onPressed: () => DemoTestCoinMigration.discardPending(),
+                child: const Text(
+                  'Discard',
+                  style: TextStyle(color: Colors.white70, fontSize: NumistaTheme.textCaption),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 12),
-          OutlinedButton(
-            onPressed: () => AuthGate.navigateTo(context, initialAuthTab: 1),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: Colors.white,
-              side: const BorderSide(color: Colors.white54),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              textStyle: const TextStyle(fontSize: NumistaTheme.textCaption, fontWeight: FontWeight.w600),
-            ),
-            child: const Text('Create Account →'),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

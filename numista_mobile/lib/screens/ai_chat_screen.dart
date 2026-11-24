@@ -213,7 +213,7 @@ class _AiChatScreenState extends State<AiChatScreen> {
   }
 
   Future<void> _loadOrCreateSession() async {
-    if (AuthService.isGuest) {
+    if (!AuthService.isSignedIn) {
       if (mounted) setState(() => _isLoadingHistory = false);
       _sendMorganOpener();
       _maybeSendInitialQuery();
@@ -590,7 +590,7 @@ class _AiChatScreenState extends State<AiChatScreen> {
   }
 
   void _persistMessages(List<Map<String, dynamic>> newMsgs) {
-    if (AuthService.isGuest || _currentSessionRef == null) return;
+    if (!AuthService.isSignedIn || _currentSessionRef == null) return;
     _currentSessionRef!.update({
       'messages':     FieldValue.arrayUnion(newMsgs),
       'updated_at':   FieldValue.serverTimestamp(),

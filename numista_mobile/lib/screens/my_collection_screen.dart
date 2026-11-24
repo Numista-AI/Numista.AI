@@ -2871,7 +2871,10 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                         if (canMutate) _iconBtn(Icons.auto_stories, 'AI Deep Dive',
                             () => _onDeepDive(crw.id, m)),
                         if (canMutate) _iconBtn(Icons.delete_outline, 'Delete',
-                            () => _onDelete(crw.id, m)),
+                            () => _onDelete(crw.id, m))
+                        else if (m['_demo_user_test'] == true)
+                          _iconBtn(Icons.delete_outline, 'Remove test coin',
+                              () => GuestSeedService.removeDemoTestCoin(crw.id)),
                         // "Group as set" for loose coins not already in a set
                         if (canMutate
                             && m['is_set'] != true && m['isSet'] != true
@@ -3163,7 +3166,48 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                               ),
                             ),
                           ),
-                        if (m['is_demo'] == true)
+                        if (!crw.isVirtualChild && m['_demo_user_test'] == true)
+                          Positioned(
+                            top: 4,
+                            right: 4,
+                            child: Material(
+                              color: Colors.black54,
+                              borderRadius: BorderRadius.circular(4),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(4),
+                                onTap: () => GuestSeedService.removeDemoTestCoin(crw.id),
+                                child: const Tooltip(
+                                  message: 'Remove test coin',
+                                  child: Padding(
+                                    padding: EdgeInsets.all(4),
+                                    child: Icon(Icons.delete_outline, size: 16, color: Colors.white),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        if (m['_demo_user_test'] == true)
+                          Positioned(
+                            top: 4,
+                            left: 4,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF0F766E),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: const Text(
+                                'TEST COIN',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.white,
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
+                            ),
+                          )
+                        else if (m['is_demo'] == true)
                           Positioned(
                             top: 4,
                             left: 4,
