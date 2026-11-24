@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 import yfinance as yf
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request, BackgroundTasks, Depends, Header, Query
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, model_validator
 from typing import List, Optional, Dict, Any
@@ -132,7 +132,10 @@ from routes.attorney_routes import router as attorney_router        # ITEM B: at
 from routes.cert_routes import router as cert_router, extract_cert_from_image   # P7: unified cert lookup
 from routes.hardware_routes import router as hardware_router
 from routes.photo_routes import router as photo_router
-from routes.auth_measurement_routes import router as auth_measurement_router
+from routes.auth_measurement_routes import (
+    build_redeem_cors_headers,
+    router as auth_measurement_router,
+)
 from routes.morgan_routes import (
     morgan_router,
     NOTES_DELIMITER,
@@ -347,6 +350,24 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def redeem_nonce_strict_cors_middleware(request: Request, call_next):
+    """Outermost strict CORS policy for /api/auth/redeem-measurement-nonce:
+    allows only https://go.numista.ai and https://numista.ai with exact POST/OPTIONS & no credentials."""
+    if request.url.path != "/api/auth/redeem-measurement-nonce":
+        return await call_next(request)
+    strict_headers = build_redeem_cors_headers(request)
+    if request.method == "OPTIONS":
+        return Response(status_code=204, headers=strict_headers)
+    response = await call_next(request)
+    for key in list(response.headers.keys()):
+        if key.lower().startswith("access-control-") or key.lower() == "vary":
+            del response.headers[key]
+    for key, value in strict_headers.items():
+        response.headers[key] = value
+    return response
 
 # --- VERTEX AI SEARCH -- Coin Reference Library -------------------------------
 # Registers GET /api/coin_search -- open endpoint, no auth required.

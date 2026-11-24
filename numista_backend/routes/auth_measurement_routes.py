@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
-from routes.deps import db, firebase_auth, firestore, get_current_user, logger
+from routes.deps import db, firebase_auth, firestore, get_current_user, logger, require_admin_user
 
 router = APIRouter(prefix="/api/auth", tags=["Auth Measurement"])
 
@@ -107,7 +107,7 @@ def _fail_closed_complete_registration() -> Dict[str, Any]:
     }
 
 
-def _redeem_cors_headers(request: Request) -> Dict[str, str]:
+def build_redeem_cors_headers(request: Request) -> Dict[str, str]:
     origin = (request.headers.get("origin") or request.headers.get("Origin") or "").strip()
     if origin not in ALLOWED_REDEEM_ORIGINS:
         return {}
@@ -117,6 +117,9 @@ def _redeem_cors_headers(request: Request) -> Dict[str, str]:
         "Access-Control-Allow-Headers": "Content-Type, Sec-GPC",
         "Vary": "Origin",
     }
+
+
+_redeem_cors_headers = build_redeem_cors_headers
 
 
 @router.post("/complete-registration")
@@ -319,9 +322,28 @@ def cleanup_expired_measurement_data(
             nonces_deleted += 1
 
     markers_cleared = 0
-    for user_doc in client.collection("users").stream():
-        receipt_ref = user_doc.reference.collection("settings").document("registration_receipt")
-        snap = receipt_ref.get()
+    receipt_entries: list[tuple[Any, Any]] = []
+    used_collection_group = False
+    cg_fn = getattr(client, "collection_group", None)
+    if callable(cg_fn):
+        try:
+            cg_query = cg_fn("settings")
+            if hasattr(cg_query, "stream"):
+                for snap in cg_query.stream():
+                    if getattr(snap, "id", None) == "registration_receipt" and hasattr(snap, "reference"):
+                        receipt_entries.append((snap.reference, snap))
+                used_collection_group = True
+        except Exception:
+            used_collection_group = False
+
+    if not used_collection_group:
+        for user_doc in client.collection("users").stream():
+            receipt_ref = user_doc.reference.collection("settings").document("registration_receipt")
+            snap = receipt_ref.get()
+            if getattr(snap, "exists", False):
+                receipt_entries.append((receipt_ref, snap))
+
+    for receipt_ref, snap in receipt_entries:
         if not getattr(snap, "exists", False):
             continue
         data = snap.to_dict() or {}
@@ -339,6 +361,14 @@ def cleanup_expired_measurement_data(
             markers_cleared += 1
 
     return {"nonces_deleted": nonces_deleted, "markers_cleared": markers_cleared}
+
+
+@router.post("/cleanup-measurement-data")
+async def cleanup_measurement_data_endpoint(
+    _admin: Dict[str, Any] = Depends(require_admin_user),
+):
+    """Decision 6 admin/scheduled cleanup endpoint for expired nonces and 90-day markers."""
+    return cleanup_expired_measurement_data()
 
 
 def delete_user_measurement_records(db_client: Any, email: str) -> Dict[str, int]:

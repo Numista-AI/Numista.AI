@@ -194,13 +194,15 @@ class _LoginScreenState extends State<LoginScreen>
       return;
     }
     setState(() { _loading = true; _error = null; });
-    final result = await AuthService.createAccount(
-        email, name.isEmpty ? email.split('@').first : name, credential);
-    if (result.ok && result.isNewUser) {
-      await MetaMeasurementService.handlePostSignup(
-        consentGiven: _adMeasurementConsent,
-      );
-    }
+    final consent = _adMeasurementConsent;
+    final result = await MetaMeasurementService.runWithSignupGate(() async {
+      final res = await AuthService.createAccount(
+          email, name.isEmpty ? email.split('@').first : name, credential);
+      if (res.ok && res.isNewUser) {
+        await MetaMeasurementService.handlePostSignup(consentGiven: consent);
+      }
+      return res;
+    });
     if (mounted) {
       setState(() { _loading = false; _error = result.error; });
       if (result.error == null) TextInput.finishAutofillContext(shouldSave: true);
@@ -210,12 +212,18 @@ class _LoginScreenState extends State<LoginScreen>
   Future<void> _googleSignIn() async {
     GuestSeedService.deactivateBrowseDemo(); // same clearance as _signIn
     setState(() { _loading = true; _error = null; });
-    final result = await AuthService.signInWithGoogle();
-    if (result.ok && result.isNewUser) {
-      await MetaMeasurementService.handlePostSignup(
-        consentGiven: _tabCtrl.index == 1 && _adMeasurementConsent,
+    final isCreateTab = _tabCtrl.index == 1;
+    final consent = isCreateTab && _adMeasurementConsent;
+    final result = await MetaMeasurementService.runWithSignupGate(() async {
+      final res = await AuthService.signInWithGoogle(
+        tab: isCreateTab ? 'create_account' : 'sign_in',
+        adMeasurementConsent: consent,
       );
-    }
+      if (res.ok && res.isNewUser) {
+        await MetaMeasurementService.handlePostSignup(consentGiven: consent);
+      }
+      return res;
+    });
     if (mounted) setState(() { _loading = false; _error = result.error; });
   }
 

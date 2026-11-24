@@ -5,6 +5,7 @@ import '../screens/base_layout.dart';
 import '../screens/welcome_screen.dart';
 import '../screens/public_info_screens.dart';
 import '../services/guest_seed_service.dart';
+import '../services/meta_measurement_service.dart';
 import '../services/ui_variant_service.dart';
 
 /// Top-level authentication and routing gate for Numista.AI.
@@ -126,6 +127,7 @@ class _AuthGateState extends State<AuthGate> {
           }
 
           _shouldShowWelcome ??= () async {
+            await MetaMeasurementService.waitForPendingPostSignup();
             await UiVariantService.refresh();
             return WelcomeScreen.shouldShow();
           }();

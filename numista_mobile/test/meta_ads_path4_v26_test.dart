@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
+
+import 'package:firebase_auth/firebase_auth.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -184,6 +187,89 @@ void main() {
       expect(newUserOk.ok, isTrue);
       expect(newUserOk.isNewUser, isTrue);
     });
+
+    test('handlePendingGoogleRedirect handles new/returning users & consumes 5-min TTL consent', () async {
+      final calls = <bool>[];
+      Future<String?> capturePostSignup({required bool consentGiven}) async {
+        calls.add(consentGiven);
+        return null;
+      }
+
+      // 1. Valid create_account consent + new non-anonymous user -> calls postSignup(true) & deletes flag
+      MetaMeasurementService.savePendingSignupConsent(
+        tab: 'create_account',
+        consent: true,
+        nowUtc: DateTime.now().toUtc(),
+      );
+      await AuthService.handlePendingGoogleRedirect(
+        getRedirectResultOverride: () async => _FakeUserCredential(
+          user: _FakeUser(isAnonymous: false),
+          additionalUserInfo: _FakeAdditionalUserInfo(isNewUser: true),
+        ),
+        postSignupOverride: capturePostSignup,
+      );
+      expect(calls, <bool>[true]);
+      expect(MetaMeasurementService.consumePendingSignupConsent(), isFalse);
+
+      // 2. Returning Google user -> skips postSignup even with stored consent, and deletes flag
+      MetaMeasurementService.savePendingSignupConsent(
+        tab: 'create_account',
+        consent: true,
+        nowUtc: DateTime.now().toUtc(),
+      );
+      await AuthService.handlePendingGoogleRedirect(
+        getRedirectResultOverride: () async => _FakeUserCredential(
+          user: _FakeUser(isAnonymous: false),
+          additionalUserInfo: _FakeAdditionalUserInfo(isNewUser: false),
+        ),
+        postSignupOverride: capturePostSignup,
+      );
+      expect(calls, <bool>[true]);
+      expect(MetaMeasurementService.consumePendingSignupConsent(), isFalse);
+
+      // 3. Expired consent on new user -> calls postSignup(false) (fail-closed)
+      MetaMeasurementService.savePendingSignupConsent(
+        tab: 'create_account',
+        consent: true,
+        nowUtc: DateTime.now().toUtc().subtract(const Duration(minutes: 6)),
+      );
+      await AuthService.handlePendingGoogleRedirect(
+        getRedirectResultOverride: () async => _FakeUserCredential(
+          user: _FakeUser(isAnonymous: false),
+          additionalUserInfo: _FakeAdditionalUserInfo(isNewUser: true),
+        ),
+        postSignupOverride: capturePostSignup,
+      );
+      expect(calls, <bool>[true, false]);
+    });
+
+    test('runWithSignupGate blocks waitForPendingPostSignup until async work finishes or throws', () async {
+      final gate = Completer<void>();
+      var waiterDone = false;
+
+      final actionFuture = MetaMeasurementService.runWithSignupGate(() async {
+        await gate.future;
+        return 'ok';
+      });
+      final waiterFuture = MetaMeasurementService.waitForPendingPostSignup().then((_) {
+        waiterDone = true;
+      });
+
+      await Future<void>.delayed(Duration.zero);
+      expect(waiterDone, isFalse);
+
+      gate.complete();
+      expect(await actionFuture, 'ok');
+      await waiterFuture;
+      expect(waiterDone, isTrue);
+
+      // Verify gate clears even on thrown exception
+      await expectLater(
+        MetaMeasurementService.runWithSignupGate(() async => throw StateError('boom')),
+        throwsStateError,
+      );
+      await MetaMeasurementService.waitForPendingPostSignup();
+    });
   });
 
   group('Meta Ads v2.6 UI Tests — Login Consent, Privacy Screen & Pricing', () {
@@ -274,4 +360,24 @@ void main() {
       expect(find.textContaining('Early Access Included'), findsNothing);
     });
   });
+}
+
+class _FakeUser extends Fake implements User {
+  @override
+  final bool isAnonymous;
+  _FakeUser({required this.isAnonymous});
+}
+
+class _FakeAdditionalUserInfo extends Fake implements AdditionalUserInfo {
+  @override
+  final bool isNewUser;
+  _FakeAdditionalUserInfo({required this.isNewUser});
+}
+
+class _FakeUserCredential extends Fake implements UserCredential {
+  @override
+  final User? user;
+  @override
+  final AdditionalUserInfo? additionalUserInfo;
+  _FakeUserCredential({required this.user, required this.additionalUserInfo});
 }

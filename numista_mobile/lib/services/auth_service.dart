@@ -157,16 +157,24 @@ class AuthService {
     }
   }
 
-  // ─── Google Sign-In (web popup) ───────────────────────────────────────────
-  static Future<AuthResult> signInWithGoogle() async {
+  // ─── Google Sign-In (web popup / redirect) ───────────────────────────────
+  static Future<AuthResult> signInWithGoogle({
+    bool useRedirect = false,
+    String tab = 'sign_in',
+    bool adMeasurementConsent = false,
+  }) async {
     try {
       UserCredential? cred;
-      if (kIsWeb) {
+      if (kIsWeb && !useRedirect) {
         final provider = GoogleAuthProvider();
         provider.setCustomParameters({'prompt': 'select_account'});
         cred = await _auth.signInWithPopup(provider);
       } else {
-        // Fallback for non-web (desktop/mobile) — redirect flow
+        // Store short-lived consent in sessionStorage (5-min TTL) before redirect.
+        MetaMeasurementService.savePendingSignupConsent(
+          tab: tab,
+          consent: tab == 'create_account' && adMeasurementConsent,
+        );
         final provider = GoogleAuthProvider();
         await _auth.signInWithRedirect(provider);
       }
@@ -175,9 +183,35 @@ class AuthService {
         isNewUser: cred?.additionalUserInfo?.isNewUser ?? false,
       );
     } on FirebaseAuthException catch (e) {
+      MetaMeasurementService.consumePendingSignupConsent();
       return AuthResult.failure(_friendlyError(e.code));
     } catch (e) {
+      MetaMeasurementService.consumePendingSignupConsent();
       return AuthResult.failure('Google sign-in failed. Please try again.');
+    }
+  }
+
+  /// Handles any pending Firebase Google redirect result on startup before routing
+  /// past AuthGate, consuming the 5-minute sessionStorage consent flag cleanly.
+  static Future<void> handlePendingGoogleRedirect({
+    Future<UserCredential?> Function()? getRedirectResultOverride,
+    Future<String?> Function({required bool consentGiven})? postSignupOverride,
+  }) async {
+    try {
+      final cred = await (getRedirectResultOverride != null
+          ? getRedirectResultOverride()
+          : _auth.getRedirectResult());
+      final consent = MetaMeasurementService.consumePendingSignupConsent();
+      if (cred != null &&
+          cred.user != null &&
+          !cred.user!.isAnonymous &&
+          (cred.additionalUserInfo?.isNewUser == true)) {
+        await (postSignupOverride ?? MetaMeasurementService.handlePostSignup)(
+          consentGiven: consent,
+        );
+      }
+    } catch (_) {
+      MetaMeasurementService.consumePendingSignupConsent();
     }
   }
 

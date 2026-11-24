@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
@@ -21,6 +22,37 @@ class MetaMeasurementService {
 
   @visibleForTesting
   static bool? debugGpcOverride;
+
+  static Future<void>? _postSignupInFlight;
+
+  /// Guards post-signup async measurement so [AuthGate] waits for it before
+  /// routing away from [LoginScreen] into [WelcomeScreen] / [BaseLayout].
+  static Future<T> runWithSignupGate<T>(Future<T> Function() action) async {
+    final completer = Completer<void>();
+    final gateFuture = completer.future;
+    _postSignupInFlight = gateFuture;
+    try {
+      return await action();
+    } finally {
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+      if (identical(_postSignupInFlight, gateFuture)) {
+        _postSignupInFlight = null;
+      }
+    }
+  }
+
+  /// Waits for any in-flight signup measurement call before routing into the app.
+  static Future<void> waitForPendingPostSignup() async {
+    final pending = _postSignupInFlight;
+    if (pending == null) return;
+    try {
+      await pending;
+    } catch (_) {
+      // Fail-safe: never block app entry on measurement wait errors.
+    }
+  }
 
   static bool isGpcActive() {
     if (debugGpcOverride != null) return debugGpcOverride!;

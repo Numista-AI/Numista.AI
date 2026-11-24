@@ -308,6 +308,19 @@
     ]
   },
   {
+    "path": "/api/auth/cleanup-measurement-data",
+    "methods": [
+      "POST"
+    ],
+    "name": "cleanup_measurement_data_endpoint",
+    "tags": [
+      "Auth Measurement"
+    ],
+    "dependencies": [
+      "require_admin_user"
+    ]
+  },
+  {
     "path": "/api/auth/complete-registration",
     "methods": [
       "POST"

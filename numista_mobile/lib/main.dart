@@ -12,6 +12,7 @@ import 'screens/public_wishlist_view_screen.dart';
 import 'screens/catalog/catalog_browse_screen.dart';
 import 'routing/public_catalog_route.dart';
 import 'services/theme_provider.dart';
+import 'services/auth_service.dart';
 import 'services/meta_measurement_service.dart';
 import 'widgets/morgan_feedback_drawer.dart';
 import 'services/guest_seed_service.dart';
@@ -252,6 +253,10 @@ Future<void> main() async {
     await Firebase.initializeApp(
       options: DefaultFirebaseOptions.currentPlatform,
     ).timeout(const Duration(seconds: 12));
+    if (kIsWeb) {
+      await AuthService.handlePendingGoogleRedirect()
+          .timeout(const Duration(seconds: 8), onTimeout: () {});
+    }
     unawaited(AiConfig.init());
   } on TimeoutException {
     // Timed out — proceed anyway. The auth StreamBuilder may still resolve

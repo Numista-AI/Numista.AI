@@ -156,6 +156,24 @@ def path4_env(monkeypatch):
             "user_id": "uid_anon",
             "firebase": {"sign_in_provider": "anonymous"},
         },
+        "guest_dev_token": {
+            "uid": "dev_guest_uid",
+            "user_id": "dev_guest_uid",
+            "email": "dev_guest@numista.ai",
+            "firebase": {"sign_in_provider": "password"},
+        },
+        "no_email_token": {
+            "uid": "uid_no_email",
+            "user_id": "uid_no_email",
+            "firebase": {"sign_in_provider": "password"},
+        },
+        "admin_user_token": {
+            "uid": "uid_admin",
+            "user_id": "uid_admin",
+            "email": "admin@example.com",
+            "admin": True,
+            "firebase": {"sign_in_provider": "password"},
+        },
     }
 
     def _fake_verify(token):
@@ -199,6 +217,28 @@ def test_p5_cr_01_02_03_04_complete_registration(path4_env):
     )
     assert r_anon.status_code == 403
     assert ("users", "uid_anon", "settings", "registration_receipt") not in db._store
+
+    for bad_tok in ("guest_dev_token", "no_email_token"):
+        r_bad = client.post(
+            "/api/auth/complete-registration",
+            headers={"Authorization": f"Bearer {bad_tok}"},
+            json={"consent_given": True},
+        )
+        assert r_bad.status_code == 403
+
+    # P5-CR-02: payload.gpc_active=True alone (without Sec-GPC header) forces should_measure=False
+    r_gpc_body = client.post(
+        "/api/auth/complete-registration",
+        headers={"Authorization": "Bearer new_user_token"},
+        json={"consent_given": True, "gpc_active": True, "meta_ad_landing_marker": True},
+    )
+    assert r_gpc_body.status_code == 200
+    assert r_gpc_body.json() == {
+        "is_new_registration": True,
+        "should_measure": False,
+        "measurement_nonce": None,
+    }
+    db.collection("users").document("collector@example.com").collection("settings").document("registration_receipt").delete()
 
     # P5-CR-02: Sec-GPC: 1 hard overrides consent_given=True
     r_gpc = client.post(
@@ -301,28 +341,57 @@ def test_p5_rn_01_02_03_redeem_nonce_cors_single_use_ttl_gpc_killswitch(path4_en
     client = path4_env["client"]
     now_holder = path4_env["now"]
 
-    # P5-RN-01: OPTIONS preflight strict CORS
-    opt_ok = client.options(
-        "/api/auth/redeem-measurement-nonce",
-        headers={
-            "Origin": "https://go.numista.ai",
-            "Access-Control-Request-Method": "POST",
-            "Access-Control-Request-Headers": "Content-Type, Sec-GPC",
-        },
-    )
-    assert opt_ok.status_code in (200, 204)
-    assert opt_ok.headers.get("access-control-allow-origin") == "https://go.numista.ai"
-    assert "POST" in (opt_ok.headers.get("access-control-allow-methods") or "")
-    assert "sec-gpc" in (opt_ok.headers.get("access-control-allow-headers") or "").lower()
+    # P5-RN-01: OPTIONS preflight strict CORS (exact allowlist, exact methods & headers, no credentials)
+    for allowed_origin in ("https://go.numista.ai", "https://numista.ai"):
+        opt_ok = client.options(
+            "/api/auth/redeem-measurement-nonce",
+            headers={
+                "Origin": allowed_origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "Content-Type, Sec-GPC",
+            },
+        )
+        assert opt_ok.status_code == 204
+        assert opt_ok.headers.get("access-control-allow-origin") == allowed_origin
+        assert opt_ok.headers.get("access-control-allow-methods") == "POST, OPTIONS"
+        assert opt_ok.headers.get("access-control-allow-headers") == "Content-Type, Sec-GPC"
+        assert "access-control-allow-credentials" not in opt_ok.headers
 
-    opt_evil = client.options(
+    for blocked_origin in (
+        "https://evil.example.com",
+        "https://numista-vault.web.app",
+        "https://www.numista.ai",
+    ):
+        opt_bad = client.options(
+            "/api/auth/redeem-measurement-nonce",
+            headers={
+                "Origin": blocked_origin,
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        assert opt_bad.status_code == 204
+        assert "access-control-allow-origin" not in opt_bad.headers
+        assert "access-control-allow-credentials" not in opt_bad.headers
+
+        post_bad = client.post(
+            "/api/auth/redeem-measurement-nonce",
+            headers={"Origin": blocked_origin},
+            json={"nonce": "0" * 64},
+        )
+        assert post_bad.status_code == 200
+        assert "access-control-allow-origin" not in post_bad.headers
+        assert "access-control-allow-credentials" not in post_bad.headers
+
+    # Malformed non-64-hex nonce fails closed
+    r_malformed = client.post(
         "/api/auth/redeem-measurement-nonce",
-        headers={
-            "Origin": "https://evil.example.com",
-            "Access-Control-Request-Method": "POST",
-        },
+        headers={"Origin": "https://go.numista.ai"},
+        json={"nonce": "not-a-64-hex-nonce"},
     )
-    assert opt_evil.headers.get("access-control-allow-origin") != "https://evil.example.com"
+    assert r_malformed.status_code == 200
+    assert r_malformed.json() == {"allow": False}
+    assert r_malformed.headers.get("access-control-allow-origin") == "https://go.numista.ai"
+    assert "access-control-allow-credentials" not in r_malformed.headers
 
     # Issue a nonce
     r_issue = client.post(
@@ -405,9 +474,20 @@ def test_decision6_retention_cleanup_and_account_deletion(path4_env):
     early = amr.cleanup_expired_measurement_data(db, now_utc=now_holder["now"] + timedelta(hours=12))
     assert early == {"nonces_deleted": 0, "markers_cleared": 0}
 
-    # After 25h: nonce deleted, 90-day marker still retained
-    day1 = amr.cleanup_expired_measurement_data(db, now_utc=now_holder["now"] + timedelta(hours=25))
-    assert day1 == {"nonces_deleted": 1, "markers_cleared": 0}
+    # After 25h via admin endpoint: 401/403 guard + admin 200 clears nonce, retains 90-day marker
+    assert client.post("/api/auth/cleanup-measurement-data").status_code == 401
+    assert client.post(
+        "/api/auth/cleanup-measurement-data",
+        headers={"Authorization": "Bearer new_user_token"},
+    ).status_code == 403
+
+    now_holder["now"] = now_holder["now"] + timedelta(hours=25)
+    r_cleanup = client.post(
+        "/api/auth/cleanup-measurement-data",
+        headers={"Authorization": "Bearer admin_user_token"},
+    )
+    assert r_cleanup.status_code == 200
+    assert r_cleanup.json() == {"nonces_deleted": 1, "markers_cleared": 0}
 
     # After 91 days: meta_ad_landing_marker removed while lifetime registration_receipt remains
     day91 = amr.cleanup_expired_measurement_data(db, now_utc=now_holder["now"] + timedelta(days=91))
