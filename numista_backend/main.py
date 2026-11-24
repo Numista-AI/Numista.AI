@@ -222,6 +222,7 @@ _PUBLIC_PATHS: set = {
     # Metal spot prices — called unauthenticated from home_dashboard.dart before sign-in;
     # data is non-sensitive (yfinance commodity prices, no PII).
     "/api/spot_prices",
+    "/api/v1/spot_prices/meta",
     # U.S. Numismatics Master Catalog — public read-only reference data (Plan.v2 Q4: ungated for SEO).
     # The authenticated write route lives under /api/v1/collection/ and is NOT public.
     "/api/v1/catalog",

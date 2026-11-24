@@ -359,4 +359,9 @@ class BackupExportService {
   static void _triggerWebDownload(String content, String filename, String mimeType) {
     dl_impl.triggerWebDownload(content, filename, mimeType);
   }
+
+  /// Public reusable helper for client-side text/CSV downloads (e.g. Custom Reports).
+  static void downloadTextFile(String content, String filename, String mimeType) {
+    dl_impl.triggerWebDownload(content, filename, mimeType);
+  }
 }

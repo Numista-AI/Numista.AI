@@ -27,6 +27,7 @@ import 'admin_grade_flags_screen.dart';
 import 'supplies_screen.dart';
 import 'coin_search_screen.dart';
 import 'currency_collection_screen.dart';
+import 'custom_reports_screen.dart';
 import 'mint_error_library_screen.dart';
 import 'glossary_academy_screen.dart';
 import 'welcome_screen.dart';  // for WelcomeScreen.pendingRoute
@@ -481,6 +482,8 @@ class _BaseLayoutState extends State<BaseLayout> {
               _navigateTo(route, aiInitialQuery: query),
           onTabChanged: _onMyCollectionTabChanged,
         );
+      case 'Custom Reports':
+        return const CustomReportsScreen();
       case 'Microscope Scanner':
         return const MicroscopeScanScreen();
       case 'Coin Programs':
@@ -582,6 +585,7 @@ class _BaseLayoutState extends State<BaseLayout> {
         break;
       case 'Analytics':
       case 'My Collection':
+      case 'Custom Reports':
       case 'Currency Collection':
         maxWidth = 1440.0;
         break;
@@ -1559,6 +1563,7 @@ const Map<String, List<_NavEntry>> _kNavGroups = {
     _NavEntry(route: 'Upcoming Releases', label: 'Upcoming Releases', icon: Icons.calendar_today_outlined),
   ],
   'Estate & Transfers': [
+    _NavEntry(route: 'Custom Reports', label: 'Custom Reports', icon: Icons.summarize_outlined),
     _NavEntry(route: 'Estate Planning', label: 'Estate Planning', icon: Icons.description_outlined),
     _NavEntry(route: 'Attorney Portal', label: 'Attorney Portal', icon: Icons.balance_outlined),
     _NavEntry(route: 'Lateral Transfer', label: 'Lateral Transfer', icon: Icons.swap_horiz_outlined),

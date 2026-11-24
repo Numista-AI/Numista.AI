@@ -4,6 +4,7 @@ import 'package:intl/intl.dart' as intl;
 import 'package:numista_ai/constants/denomination_canon.dart';
 import 'package:numista_ai/services/coin_data_normalizer.dart';
 import 'package:numista_ai/services/melt_value_service.dart';
+import 'package:numista_ai/services/valuation_resolver.dart';
 import 'package:numista_ai/widgets/grade_badge_widget.dart';
 
 /// Production valuation row extracted for testability and WCAG contrast compliance.
@@ -35,98 +36,20 @@ class CollectionCardValuationRow extends StatelessWidget {
     this.spotPrices = const {},
   });
 
-  static double _parseNumber(dynamic val) {
-    if (val == null) return 0.0;
-    if (val is num) return val.toDouble();
-    final s = val.toString().trim();
-    final m = RegExp(r'^\$?\s*(\d+(?:,\d{3})*(?:\.\d+)?)$').firstMatch(s);
-    if (m == null) return 0.0;
-    return double.tryParse(m.group(1)!.replaceAll(',', '')) ?? 0.0;
-  }
+  static double _parseNumber(dynamic val) => ValuationResolver.parseNumber(val);
 
   /// Reads AI value across canonical and legacy Firestore keys, rejecting zero
   /// sentinels (`$0.00`, `0`, `Pending`, `null`, `—`).
-  static String? extractValidAiValue(Map<String, dynamic> data) {
-    final candidates = [
-      data['AI Estimated Value'],
-      data['ai_estimated_value'],
-      data['ai_value'],
-      data['aiValue'],
-      data['estimated_value'],
-    ];
-    for (final raw in candidates) {
-      if (raw == null) continue;
-      final trimmed = raw.toString().trim();
-      if (CoinDataNormalizer.isZeroOrInvalidAiEstimate(trimmed)) continue;
-      return trimmed;
-    }
-    return null;
-  }
+  static String? extractValidAiValue(Map<String, dynamic> data) =>
+      ValuationResolver.extractValidAiValue(data);
 
-  /// Exact US origin allowlist matching `my_collection_screen.dart` (`usAllowList`).
-  static const Set<String> _usAllowList = {
-    'united states', 'usa', 'us', 'united states of america', 'u.s.', 'u.s.a.',
-    'united states mint', 'puerto rico', 'guam', 'u.s. virgin islands', 'usvi',
-    'american samoa', 'northern mariana islands', 'confederate states', 'csa', 'us philippines',
-  };
+  /// Reuses the exact US origin discriminator from `ValuationResolver`.
+  static bool isUsOrigin(Map<String, dynamic> data) =>
+      ValuationResolver.isUsOrigin(data);
 
-  static const Set<String> _usDenoms = {
-    'quarter dollar', 'quarter', 'dime', 'half dime', 'five cents', 'nickel',
-    'three cent nickel', 'three cent silver', 'three cents', 'two cents',
-    'half cent', 'one cent', 'cent', 'penny', '1c', '1¢', '5c', '5¢',
-    '10c', '10¢', '25c', '25¢', '50c', '50¢', 'lincoln cent',
-    'jefferson nickel', 'half dollar', 'dollar',
-    'five dollars (half eagle)', 'half eagle', 'eagle', 'double eagle',
-  };
-
-  /// Reuses the exact US origin discriminator from `my_collection_screen.dart` (`_F.country`, `is_foreign`).
-  /// Returns `false` when `is_foreign == true` or when a non-empty `Country`/`country` is not in `_usAllowList`.
-  static bool isUsOrigin(Map<String, dynamic> data) {
-    if (data['is_foreign'] == true) return false;
-    if (data['is_foreign'] == false) return true;
-    final countryClean = (data['Country'] ?? data['country'] ?? '').toString().toLowerCase().trim();
-    if (_usAllowList.contains(countryClean)) return true;
-    if (countryClean.isEmpty || countryClean == 'none') {
-      final denomClean = (data['Denomination'] ?? data['denomination'] ?? '').toString().toLowerCase().trim();
-      if (denomClean.contains('centime') ||
-          denomClean.contains('centavo') ||
-          denomClean.contains('centesim') ||
-          denomClean.contains('euro')) {
-        return false;
-      }
-      final isUSDenom = _usDenoms.contains(denomClean) ||
-          denomClean.contains('quarter') ||
-          denomClean.contains('dime');
-      return isUSDenom || denomClean.isEmpty;
-    }
-    return false;
-  }
-
-  /// Resolves face value in USD for canonical (`DenominationCanon`), colloquial,
-  /// and historical US denominations (`Half Dime`, `Three Cent Nickel`).
-  static double resolveFaceValue(String rawDenom) {
-    final trimmed = rawDenom.trim();
-    if (trimmed.isEmpty) return 0.0;
-
-    // 1. Exact check against DenominationCanon constants
-    switch (trimmed) {
-      case DenominationCanon.cent:
-        return 0.01;
-      case DenominationCanon.fiveCents:
-        return 0.05;
-      case DenominationCanon.dime:
-        return 0.10;
-      case DenominationCanon.quarterDollar:
-        return 0.25;
-      case DenominationCanon.halfDollar:
-        return 0.50;
-      case DenominationCanon.dollar:
-        return 1.00;
-    }
-
-    // 2. Delegate to MeltValueService.parseFaceValue (patched for multi-word order)
-    return MeltValueService.parseFaceValue(trimmed, qty: 1);
-  }
+  /// Resolves face value in USD via shared `ValuationResolver`.
+  static double resolveFaceValue(String rawDenom) =>
+      ValuationResolver.resolveFaceValue(rawDenom);
 
   @override
   Widget build(BuildContext context) {

@@ -1955,6 +1955,17 @@
     ]
   },
   {
+    "path": "/api/v1/spot_prices/meta",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_live_metal_prices_meta",
+    "tags": [
+      "Live Metal Spot Prices & Portfolio Valuation"
+    ],
+    "dependencies": []
+  },
+  {
     "path": "/api/v1/wishlist/reserve",
     "methods": [
       "DELETE"

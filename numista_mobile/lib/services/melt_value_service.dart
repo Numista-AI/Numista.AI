@@ -226,6 +226,136 @@ class MeltValueService {
     return value * count * setMultiplier;
   }
 
+  // ── Pure Precious Metal Weight (Troy Oz) ──────────────────────────────────
+  /// Returns total pure precious metal weight in troy oz (`perCoinOz * qty`),
+  /// or `null` for base-metal / unknown / unsupported coins.
+  /// Shares the exact same composition tables as [compute] so weights and melt
+  /// values never disagree.
+  static double? troyOzPureMetal({
+    required String metalContent,
+    required String denomination,
+    String programSeries = '',
+    String themeSubject = '',
+    int qty = 1,
+    Map<String, dynamic>? coinData,
+  }) {
+    final count = qty > 0 ? qty : 1;
+
+    if (coinData != null) {
+      final ozNum = (coinData['troy_oz_pure_metal'] as num?)?.toDouble();
+      final isGold = coinData['is_gold'] == true;
+      final isSilver = coinData['is_silver'] == true;
+      final isPlatinum = coinData['is_platinum'] == true;
+      if (ozNum != null && ozNum > 0.0 && (isGold || isSilver || isPlatinum)) {
+        return ozNum * count;
+      }
+    }
+
+    final metal = metalOf(
+      metalContent: metalContent,
+      denomination: denomination,
+      programSeries: programSeries,
+      themeSubject: themeSubject,
+      coinData: coinData,
+    );
+    if (metal == null || metal == 'palladium') return null;
+
+    final mc     = metalContent.trim().toLowerCase();
+    final denom  = denomination.trim().toLowerCase();
+    final series = programSeries.trim().toLowerCase();
+    final theme  = themeSubject.trim().toLowerCase();
+    final combined = '$mc $denom $series $theme';
+
+    if (metal == 'platinum') {
+      final oz = _ptEagleOzByFaceValue[parseFaceValue(denom)];
+      return oz != null ? oz * count : null;
+    }
+
+    if (metal == 'gold') {
+      final classicName = combined.contains('indian head gold') ||
+          combined.contains('pre-1933') ||
+          combined.contains('saint-gaudens') ||
+          combined.contains('st. gaudens') ||
+          combined.contains('st gaudens') ||
+          combined.contains('liberty head');
+      if (combined.contains('99.99') || combined.contains('buffalo')) {
+        return _buffaloAuOz * count;
+      }
+      if (combined.contains('91.67') ||
+          combined.contains('american eagle') ||
+          combined.contains('american gold eagle') ||
+          ('$denom $series $theme'.contains('gold eagle') &&
+              !classicName &&
+              !combined.contains('90%'))) {
+        final fv = parseFaceValue(denom);
+        final oz = _au9167ByFaceValue[fv] ?? 1.0;
+        return oz * count;
+      }
+      if (combined.contains('90%') || classicName || combined.contains('eagle')) {
+        final fv = parseFaceValue(denom);
+        final oz = _au90ByFaceValue[fv] ?? 0.24188;
+        return oz * count;
+      }
+      return 0.24188 * count;
+    }
+
+    if (metal == 'silver') {
+      if (combined.contains('silver eagle') ||
+          combined.contains('american eagle') ||
+          combined.contains('99.9') ||
+          combined.contains('.999') ||
+          combined.contains('fine silver')) {
+        return _silverEagleOz * count;
+      }
+      if (combined.contains('90%') ||
+          combined.contains('half dime') ||
+          combined.contains('half-dime') ||
+          combined.contains('morgan') ||
+          combined.contains('peace') ||
+          combined.contains('barber') ||
+          combined.contains('walking liberty') ||
+          combined.contains('standing liberty') ||
+          combined.contains('mercury')) {
+        final fv = parseFaceValue(denom);
+        final isDollar = fv == 1.00 ||
+            combined.contains('dollar') ||
+            combined.contains('morgan') ||
+            combined.contains('peace');
+        final oz = _matchDenom(_ag90, denom) ?? (isDollar ? 0.77344 : null);
+        return oz != null ? oz * count : null;
+      }
+      if (combined.contains('40%')) {
+        final oz = _matchDenom(_ag40, denom) ?? 0.14792;
+        return oz * count;
+      }
+      if (combined.contains('35%') ||
+          ((combined.contains('war nickel') || combined.contains('wartime')) &&
+              parseFaceValue(denom) == 0.05)) {
+        final oz = _matchDenom(_ag35, denom) ?? 0.05626;
+        return oz * count;
+      }
+      final fv = parseFaceValue(denom);
+      if (fv == 0.05 &&
+          (combined.contains('nickel') ||
+              combined.contains('wartime') ||
+              (combined.contains('war') &&
+                  !combined.contains('award') &&
+                  !combined.contains('howard') &&
+                  !combined.contains('edward')) ||
+              combined.contains('manganese'))) {
+        return 0.05626 * count;
+      }
+      final isDollar = fv == 1.00 ||
+          combined.contains('dollar') ||
+          combined.contains('morgan') ||
+          combined.contains('peace');
+      final oz = _matchDenom(_ag90, denom) ?? (isDollar ? 0.77344 : null);
+      return oz != null ? oz * count : null;
+    }
+
+    return null;
+  }
+
   // ── Public Melt Value Calculation API ──────────────────────────────────────
   /// Returns melt value in USD, or null for base-metal / non-precious coins.
   static double? compute({
@@ -254,12 +384,6 @@ class MeltValueService {
       }
     }
 
-    final mc     = metalContent.trim().toLowerCase();
-    final denom  = denomination.trim().toLowerCase();
-    final series = programSeries.trim().toLowerCase();
-    final theme  = themeSubject.trim().toLowerCase();
-    final combined = '$mc $denom $series $theme';
-
     // ── Metal decision (SILVER-EAGLE-MELT): composition first, never the word 'eagle' ──
     final metal = metalOf(
       metalContent: metalContent,
@@ -270,65 +394,26 @@ class MeltValueService {
     );
     if (metal == null || metal == 'palladium') return null;   // unknown or unsupported: show N/A, never a gold guess
 
-    // ── Platinum (American Platinum Eagle sizes only) ───────────────────────
+    final totalOz = troyOzPureMetal(
+      metalContent: metalContent,
+      denomination: denomination,
+      programSeries: programSeries,
+      themeSubject: themeSubject,
+      qty: count,
+      coinData: coinData,
+    );
+    if (totalOz == null || totalOz <= 0.0) return null;
+
     if (metal == 'platinum') {
       final pt = spotPrices['Platinum'] ?? 0.0;
-      final oz = _ptEagleOzByFaceValue[parseFaceValue(denom)];
-      if (pt <= 0 || oz == null) return null;
-      return pt * oz * count;
+      if (pt <= 0) return null;
+      return pt * totalOz;
     }
-
-    // ── Gold Detection ──────────────────────────────────────────────────────
     if (metal == 'gold') {
-      final classicName = combined.contains('indian head gold') || combined.contains('pre-1933') || combined.contains('saint-gaudens') || combined.contains('liberty head');
-      if (combined.contains('99.99') || combined.contains('buffalo')) {
-        return au * _buffaloAuOz * count;
-      }
-      if (combined.contains('91.67') || combined.contains('american eagle') || combined.contains('american gold eagle') ||
-          ('$denom $series $theme'.contains('gold eagle') && !classicName && !combined.contains('90%'))) {
-        final fv = parseFaceValue(denom);
-        final oz = _au9167ByFaceValue[fv] ?? 1.0;
-        return au * oz * count;
-      }
-      if (combined.contains('90%') || classicName || combined.contains('eagle')) {
-        final fv = parseFaceValue(denom);
-        final oz = _au90ByFaceValue[fv] ?? 0.24188;
-        return au * oz * count;
-      }
-      if (au > 0) return au * 0.24188 * count;
+      return au > 0 ? au * totalOz : null;
     }
-
-    // ── Silver Detection ────────────────────────────────────────────────────
     if (metal == 'silver') {
-      if (combined.contains('silver eagle') || combined.contains('american eagle') || combined.contains('99.9') || combined.contains('.999') || combined.contains('fine silver')) {
-        return ag * _silverEagleOz * count;
-      }
-      if (combined.contains('90%') || combined.contains('half dime') || combined.contains('half-dime') || combined.contains('morgan') || combined.contains('peace') || combined.contains('barber') || combined.contains('walking liberty') || combined.contains('standing liberty') || combined.contains('mercury')) {
-        final fv = parseFaceValue(denom);
-        final isDollar = fv == 1.00 || combined.contains('dollar') || combined.contains('morgan') || combined.contains('peace');
-        final oz = _matchDenom(_ag90, denom) ?? (isDollar ? 0.77344 : null);
-        if (oz != null) return ag * oz * count;
-        return null;
-      }
-      if (combined.contains('40%')) {
-        final oz = _matchDenom(_ag40, denom) ?? 0.14792;
-        return ag * oz * count;
-      }
-      if (combined.contains('35%') || ((combined.contains('war nickel') || combined.contains('wartime')) && parseFaceValue(denom) == 0.05)) {
-        final oz = _matchDenom(_ag35, denom) ?? 0.05626;
-        return ag * oz * count;
-      }
-      if (ag > 0) {
-        final fv = parseFaceValue(denom);
-        // N4: Route 5-cent wartime/war nickels without "35%" text to 35% war nickel weight
-        if (fv == 0.05 && (combined.contains('nickel') || combined.contains('wartime') || (combined.contains('war') && !combined.contains('award') && !combined.contains('howard') && !combined.contains('edward')) || combined.contains('manganese'))) {
-          return ag * 0.05626 * count;
-        }
-        final isDollar = fv == 1.00 || combined.contains('dollar') || combined.contains('morgan') || combined.contains('peace');
-        final oz = _matchDenom(_ag90, denom) ?? (isDollar ? 0.77344 : null);
-        if (oz != null) return ag * oz * count;
-        return null;
-      }
+      return ag > 0 ? ag * totalOz : null;
     }
 
     return null;

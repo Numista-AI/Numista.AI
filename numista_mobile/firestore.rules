@@ -108,17 +108,31 @@ service cloud.firestore {
       // Deletes not allowed from client (would lose all data).
       allow delete: if false;
     }
+    // ── Custom Reports (Plan A v1.1 §5.1) ────────────────────────────────────
+    // Explicit rule placed BEFORE the wildcard /users/{email}/{sub}/{docId}
+    // block (and excluded from the wildcard) so schema constraints are enforced.
+    // isOwner(email) matches both email-keyed and post-migration UID-keyed users.
+    match /users/{email}/custom_reports/{reportId} {
+      allow read, delete: if isOwner(email);
+      allow create, update: if isOwner(email)
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1
+        && request.resource.data.name.size() <= 100
+        && request.resource.data.columns is list
+        && request.resource.data.columns.size() >= 1;
+    }
+
     // Subcollections the owner CAN read+write (wishlist, review_queue, etc.)
-    // coins and profile are excluded because they have more-specific blocks above.
+    // coins, profile, and custom_reports are excluded because they have more-specific blocks above.
     // server-only subcollections are excluded so writes are blocked.
     match /users/{email}/{sub}/{docId} {
       allow read, write: if isOwner(email)
-        && !(sub in ['settings', 'estate_reports', 'morgan_action_log', 'trash', 'audit_log', 'coins', 'profile', 'morgan_proposals', 'subaccounts', 'subscription', 'transferred_coins', 'transferred_currency', 'wishlist_email_logs']);
+        && !(sub in ['settings', 'estate_reports', 'custom_reports', 'morgan_action_log', 'trash', 'audit_log', 'coins', 'profile', 'morgan_proposals', 'subaccounts', 'subscription', 'transferred_coins', 'transferred_currency', 'wishlist_email_logs']);
     }
     // Nested docs within writable subcollections
     match /users/{email}/{sub}/{docId}/{rest=**} {
       allow read, write: if isOwner(email)
-        && !(sub in ['settings', 'estate_reports', 'morgan_action_log', 'trash', 'audit_log', 'coins', 'profile', 'morgan_proposals', 'subaccounts', 'subscription', 'transferred_coins', 'transferred_currency', 'wishlist_email_logs']);
+        && !(sub in ['settings', 'estate_reports', 'custom_reports', 'morgan_action_log', 'trash', 'audit_log', 'coins', 'profile', 'morgan_proposals', 'subaccounts', 'subscription', 'transferred_coins', 'transferred_currency', 'wishlist_email_logs']);
     }
     // Server-only subcollections — owner may read but NOT write (server SA only)
     match /users/{email}/settings/{docId} {

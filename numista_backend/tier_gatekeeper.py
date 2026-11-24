@@ -254,6 +254,50 @@ def get_user_allowance(user_profile: dict) -> dict:
     return out
 
 
+_ESTATE_ACCESS_TIERS = frozenset({
+    "estate",
+    "family_estate",
+    "founding_beta",
+    "sovereign",
+    "power_user",
+})
+
+_CUSTOM_REPORTS_FULL_ACCESS_TIERS = frozenset({
+    "pro",
+    "numismatist",
+    "dealer",
+    "estate",
+    "family_estate",
+    "founding_beta",
+    "sovereign",
+    "power_user",
+})
+
+
+def has_estate_access(user_profile: dict) -> bool:
+    """Bigger-wins Estate access check (Founding Beta Lifetime standing rule).
+
+    Grants Estate access whenever ANY candidate from _tier_candidates(user_profile)
+    includes Estate (founding_beta, family_estate, estate, sovereign, power_user) or
+    when comp flags (is_lifetime_family_estate / is_ai_qc_account / beta_tester / power_user)
+    are present — never gated on stripe_tier alone.
+    """
+    if user_profile.get("power_user"):
+        return True
+    return any(c in _ESTATE_ACCESS_TIERS for c in _tier_candidates(user_profile))
+
+
+def has_custom_reports_pro_access(user_profile: dict) -> bool:
+    """Bigger-wins Custom Reports full access check (Plan A v1.1 §6.1).
+
+    Automatically includes Pro, Estate, Founding Beta Lifetime, and every account
+    with Estate access, never gating on stripe_tier alone.
+    """
+    if has_estate_access(user_profile):
+        return True
+    return any(c in _CUSTOM_REPORTS_FULL_ACCESS_TIERS for c in _tier_candidates(user_profile))
+
+
 def get_coin_count(user_identifier: str) -> int:
     """Calculates total coins in users/{user_identifier}/coins via count()."""
     try:

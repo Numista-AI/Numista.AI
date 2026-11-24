@@ -1432,6 +1432,20 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                     _columnToggleButton(),
                     _buildPanButtonsToolbar(),
                   ],
+                  OutlinedButton.icon(
+                    key: const Key('my_collection_custom_reports_btn'),
+                    onPressed: () => widget.onNavigate?.call('Custom Reports'),
+                    icon: const Icon(Icons.summarize_outlined, size: 16),
+                    label: const Text('Custom Reports'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF1D4F91),
+                      side: const BorderSide(color: Color(0xFF1D4F91)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(4)),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 10),
+                    ),
+                  ),
                   ElevatedButton.icon(
                     onPressed: () => _showGenerateReportModal(),
                     icon: const Icon(Icons.auto_awesome, size: 15),
