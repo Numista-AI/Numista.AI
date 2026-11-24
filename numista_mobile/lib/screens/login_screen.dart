@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../utils/numista_error_helper.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
@@ -9,6 +10,7 @@ import '../constants.dart';
 import '../services/auth_service.dart';
 import '../services/http_auth_client.dart';
 import '../services/guest_seed_service.dart';
+import '../services/meta_measurement_service.dart';
 import 'privacy_screen.dart';
 import 'terms_screen.dart';
 import 'public_info_screens.dart';
@@ -46,7 +48,8 @@ class _LoginScreenState extends State<LoginScreen>
   bool _usePasswordSignIn = false;  // Toggle: PIN vs password on Sign In tab
   bool _usePasswordCreate = false;  // Toggle: PIN vs password on Create Account tab
   late bool _showResetForm;
-  bool _termsAccepted    = false;   // Must be true before Create My Vault button enables
+  bool _termsAccepted        = false; // Must be true before Create My Vault button enables
+  bool _adMeasurementConsent = false; // Decision 1: Optional & unchecked by default
   String? _error;
   String? _successMsg;
 
@@ -193,6 +196,11 @@ class _LoginScreenState extends State<LoginScreen>
     setState(() { _loading = true; _error = null; });
     final result = await AuthService.createAccount(
         email, name.isEmpty ? email.split('@').first : name, credential);
+    if (result.ok && result.isNewUser) {
+      await MetaMeasurementService.handlePostSignup(
+        consentGiven: _adMeasurementConsent,
+      );
+    }
     if (mounted) {
       setState(() { _loading = false; _error = result.error; });
       if (result.error == null) TextInput.finishAutofillContext(shouldSave: true);
@@ -203,6 +211,11 @@ class _LoginScreenState extends State<LoginScreen>
     GuestSeedService.deactivateBrowseDemo(); // same clearance as _signIn
     setState(() { _loading = true; _error = null; });
     final result = await AuthService.signInWithGoogle();
+    if (result.ok && result.isNewUser) {
+      await MetaMeasurementService.handlePostSignup(
+        consentGiven: _tabCtrl.index == 1 && _adMeasurementConsent,
+      );
+    }
     if (mounted) setState(() { _loading = false; _error = result.error; });
   }
 
@@ -873,6 +886,8 @@ class _LoginScreenState extends State<LoginScreen>
               ),
             ),
           ),
+          const SizedBox(height: 12),
+          _buildAdMeasurementConsentSection(),
           const SizedBox(height: 16),
           _primaryButton(
             label: _loading ? 'Creating account...' : 'Create My Account and Vault',
@@ -885,6 +900,119 @@ class _LoginScreenState extends State<LoginScreen>
               style: TextStyle(color: _grey, fontSize: NumistaTheme.textBodySm),
               textAlign: TextAlign.center,
             ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openPrivacyPolicyUrl() async {
+    final uri = Uri.parse('https://numista.ai/privacy.html');
+    try {
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+        return;
+      }
+    } catch (_) {
+      // Fallback below for test/non-launcher environments.
+    }
+    if (mounted) {
+      Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => const PrivacyScreen()),
+      );
+    }
+  }
+
+  Widget _buildAdMeasurementConsentSection() {
+    if (MetaMeasurementService.isGpcActive()) {
+      return Container(
+        key: const Key('create_account_gpc_notice'),
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: _inputBg,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: _border),
+        ),
+        child: const Text(
+          "Your browser's privacy setting (Global Privacy Control) is on. We will honor it and will not send a signup notice to Meta.",
+          style: TextStyle(color: _sub, fontSize: NumistaTheme.textBodySm, height: 1.4),
+        ),
+      );
+    }
+
+    return Container(
+      key: const Key('create_account_ad_measurement_section'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: _inputBg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: _border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          GestureDetector(
+            onTap: () => setState(() => _adMeasurementConsent = !_adMeasurementConsent),
+            behavior: HitTestBehavior.opaque,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: Checkbox(
+                    key: const Key('ad_measurement_consent_checkbox'),
+                    value: _adMeasurementConsent,
+                    activeColor: _blue,
+                    onChanged: (v) => setState(() => _adMeasurementConsent = v ?? false),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Optional: Help us measure our ads.',
+                    style: TextStyle(
+                      color: _text,
+                      fontSize: NumistaTheme.textBodySm,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+          Padding(
+            padding: const EdgeInsets.only(left: 30),
+            child: Text.rich(
+              TextSpan(
+                style: const TextStyle(
+                  color: _sub,
+                  fontSize: NumistaTheme.textBodySm,
+                  height: 1.4,
+                ),
+                children: [
+                  const TextSpan(
+                    text:
+                        'If you check this box, Numista.Ai will send Meta (Facebook and Instagram) a one-time notice that you created an account, so we can see whether our ads are working. This is not required to create an account. We will not send Meta your coin collection, photos, or estate information. See our ',
+                  ),
+                  WidgetSpan(
+                    child: GestureDetector(
+                      onTap: _openPrivacyPolicyUrl,
+                      child: const Text(
+                        'Privacy Policy',
+                        style: TextStyle(
+                          color: _blue,
+                          fontSize: NumistaTheme.textBodySm,
+                          decoration: TextDecoration.underline,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const TextSpan(text: '.'),
+                ],
+              ),
+            ),
+          ),
         ],
       ),
     );

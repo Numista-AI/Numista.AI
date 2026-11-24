@@ -348,6 +348,86 @@ class _FeaturesView extends StatelessWidget {
 }
 
 // ─── 3. Pricing View ──────────────────────────────────────────────────────────
+class _PricingTierSpec {
+  final String name;
+  final String allowance;
+  final String summaryPrice;
+  final String? saleDetails;
+  final String badge;
+  final Color badgeColor;
+
+  const _PricingTierSpec({
+    required this.name,
+    required this.allowance,
+    required this.summaryPrice,
+    this.saleDetails,
+    required this.badge,
+    required this.badgeColor,
+  });
+}
+
+const List<_PricingTierSpec> _kPricingTiers = <_PricingTierSpec>[
+  _PricingTierSpec(
+    name: 'Guests',
+    allowance: '5 items',
+    summaryPrice: 'Free',
+    badge: 'GUEST',
+    badgeColor: Color(0xFF64748B),
+  ),
+  _PricingTierSpec(
+    name: 'Free',
+    allowance: '10 items',
+    summaryPrice: r'$0 / month',
+    badge: 'FREE',
+    badgeColor: Color(0xFF059669),
+  ),
+  _PricingTierSpec(
+    name: 'Copper',
+    allowance: '11–100 items',
+    summaryPrice: r'$3.99/mo · $39.99/yr',
+    saleDetails:
+        r'CHRISTMAS2026 Beta Offer (50% off): $1.99/mo for the first 12 months (renews at $3.99/mo), or $19.99/yr for the first year (renews at $39.99/yr). Available Dec 15, 2026 through Jan 15, 2027.',
+    badge: 'COPPER',
+    badgeColor: Color(0xFFB45309),
+  ),
+  _PricingTierSpec(
+    name: 'Silver',
+    allowance: '101–249 items',
+    summaryPrice: r'$7.99/mo · $79.99/yr',
+    saleDetails:
+        r'CHRISTMAS2026 Beta Offer (50% off): $3.99/mo for the first 12 months (renews at $7.99/mo), or $39.99/yr for the first year (renews at $79.99/yr). Available Dec 15, 2026 through Jan 15, 2027.',
+    badge: 'SILVER',
+    badgeColor: Color(0xFF475569),
+  ),
+  _PricingTierSpec(
+    name: 'Platinum',
+    allowance: '250–500 items',
+    summaryPrice: r'$9.99/mo · $99.00/yr',
+    saleDetails:
+        r'CHRISTMAS2026 Beta Offer (50% off): $4.99/mo for the first 12 months (renews at $9.99/mo), or $49.50/yr for the first year (renews at $99.00/yr). Available Dec 15, 2026 through Jan 15, 2027.',
+    badge: 'PLATINUM',
+    badgeColor: Color(0xFF334155),
+  ),
+  _PricingTierSpec(
+    name: 'Gold',
+    allowance: '501+ items (unlimited)',
+    summaryPrice: r'$15.99/mo · $150.00/yr',
+    saleDetails:
+        r'CHRISTMAS2026 Beta Offer (50% off): $7.99/mo for the first 12 months (renews at $15.99/mo), or $75.00/yr for the first year (renews at $150.00/yr). Available Dec 15, 2026 through Jan 15, 2027.',
+    badge: 'TOP TIER · GOLD',
+    badgeColor: Color(0xFFD97706),
+  ),
+  _PricingTierSpec(
+    name: 'Lifetime Family Estate',
+    allowance: 'Full estate suite · good-standing updates',
+    summaryPrice: r'$500.00 one time (no discount)',
+    saleDetails:
+        'Good standing rule: If you maintain an account in good standing (your account is open and not suspended for breaking our terms), you can update your Estate Plan with new items; otherwise it is what you have in your account as of the day you buy Lifetime Family Estate.',
+    badge: 'LIFETIME',
+    badgeColor: Color(0xFF1565C0),
+  ),
+];
+
 class _PricingView extends StatelessWidget {
   const _PricingView();
 
@@ -359,7 +439,7 @@ class _PricingView extends StatelessWidget {
         _tagBadge('ACCESS & PRICING'),
         const SizedBox(height: 12),
         const Text(
-          'Early Access Included — Plans TBA',
+          'Plans & Pricing',
           style: TextStyle(
             color: Color(0xFF0F172A),
             fontSize: 32,
@@ -367,50 +447,105 @@ class _PricingView extends StatelessWidget {
             height: 1.25,
           ),
         ),
-        const SizedBox(height: 28),
+        const SizedBox(height: 14),
         _contentCard(
-          child: Column(
+          child: const Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF059669).withAlpha(25),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: const Color(0xFF059669).withAlpha(90)),
-                    ),
-                    child: const Text(
-                      'EARLY ACCESS',
-                      style: TextStyle(
-                        color: Color(0xFF059669),
-                        fontWeight: FontWeight.bold,
-                        fontSize: 11,
-                        letterSpacing: 1.0,
+              Text(
+                'CHRISTMAS2026 Beta Offer — 50% Off First Year or First 12 Months',
+                style: TextStyle(
+                  color: Color(0xFF1565C0),
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              SizedBox(height: 8),
+              Text(
+                r'Code CHRISTMAS2026 is available through Jan 15, 2027 (starting Dec 15, 2026) and gives 50% off Copper, Silver, Platinum, and Gold on your first year (yearly plans) or first 12 months (monthly plans), then renews at full regular price (monthly: $3.99 / $7.99 / $9.99 / $15.99; yearly: $39.99 / $79.99 / $99.00 / $150.00). Lifetime Family Estate stays $500.00 with no discount. Founding Beta accounts created before Dec 15, 2026 receive Friends & Family Lifetime access and are never charged.',
+                style: TextStyle(color: Color(0xFF0F172A), fontSize: 14, height: 1.55),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        for (final tier in _kPricingTiers) ...[
+          _contentCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: tier.badgeColor.withAlpha(25),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: tier.badgeColor.withAlpha(90)),
+                      ),
+                      child: Text(
+                        tier.badge,
+                        style: TextStyle(
+                          color: tier.badgeColor,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 11,
+                          letterSpacing: 1.0,
+                        ),
                       ),
                     ),
-                  ),
-                  const Spacer(),
-                  const Text(
-                    '\$0 / month',
-                    style: TextStyle(
-                      color: Color(0xFF0F172A),
-                      fontSize: 22,
-                      fontWeight: FontWeight.w900,
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        '${tier.name} · ${tier.allowance}',
+                        style: const TextStyle(
+                          color: Color(0xFF0F172A),
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      tier.summaryPrice,
+                      style: const TextStyle(
+                        color: Color(0xFF0F172A),
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ],
+                ),
+                if (tier.saleDetails != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    tier.saleDetails!,
+                    style: const TextStyle(
+                      color: Color(0xFF475569),
+                      fontSize: 13.5,
+                      height: 1.5,
                     ),
                   ),
                 ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+        _contentCard(
+          child: const Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Why is Gold our top tier?',
+                style: TextStyle(
+                  color: Color(0xFF0F172A),
+                  fontSize: 15,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
-              const SizedBox(height: 20),
-              const Text(
-                'Numista.AI is currently in early access. Collection tracking, AI photo identification, and market value estimates are included for registered members.',
-                style: TextStyle(color: Color(0xFF0F172A), fontSize: 15, height: 1.6),
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'Long-term pricing and plans will be announced prior to general release. Founding Member accounts will be grandfathered—you will not be asked to pay for your existing early access.',
-                style: TextStyle(color: Color(0xFF0F172A), fontSize: 15, height: 1.6),
+              SizedBox(height: 6),
+              Text(
+                'Many people assume platinum is worth more than gold. It often was in the past, but gold has traded well above platinum in recent years. As a true numismatics site, we rank our plans the way the metals actually trade.',
+                style: TextStyle(color: Color(0xFF475569), fontSize: 14, height: 1.55),
               ),
             ],
           ),

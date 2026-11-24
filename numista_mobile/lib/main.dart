@@ -12,6 +12,7 @@ import 'screens/public_wishlist_view_screen.dart';
 import 'screens/catalog/catalog_browse_screen.dart';
 import 'routing/public_catalog_route.dart';
 import 'services/theme_provider.dart';
+import 'services/meta_measurement_service.dart';
 import 'widgets/morgan_feedback_drawer.dart';
 import 'services/guest_seed_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -79,6 +80,9 @@ Future<void> main() async {
   };
 
   final uri = Uri.base;
+  if (kIsWeb) {
+    MetaMeasurementService.captureAdClickParams(uri);
+  }
 
   // ── Public Wishlist deep-link detection ──────────────────────────────────
   final isPublicWishlist = uri.path.contains('/wishlist/') ||

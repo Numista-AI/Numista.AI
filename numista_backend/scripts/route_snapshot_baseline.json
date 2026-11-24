@@ -308,6 +308,41 @@
     ]
   },
   {
+    "path": "/api/auth/complete-registration",
+    "methods": [
+      "POST"
+    ],
+    "name": "complete_registration",
+    "tags": [
+      "Auth Measurement"
+    ],
+    "dependencies": [
+      "get_current_user"
+    ]
+  },
+  {
+    "path": "/api/auth/redeem-measurement-nonce",
+    "methods": [
+      "OPTIONS"
+    ],
+    "name": "redeem_measurement_nonce_options",
+    "tags": [
+      "Auth Measurement"
+    ],
+    "dependencies": []
+  },
+  {
+    "path": "/api/auth/redeem-measurement-nonce",
+    "methods": [
+      "POST"
+    ],
+    "name": "redeem_measurement_nonce",
+    "tags": [
+      "Auth Measurement"
+    ],
+    "dependencies": []
+  },
+  {
     "path": "/api/binder_scans/{user_email}",
     "methods": [
       "GET"

@@ -152,13 +152,14 @@ Future<void> main() async {
     generatedCoins++;
   }
 
-  // 3. /pricing/index.html (Fail-Closed Free Beta Copy ONLY)
+  // 3. /pricing/index.html (Locked Meta Ads v2.6 Pricing Schedule & CHRISTMAS2026 Beta Offer)
   final pricingDir = Directory('build/web/pricing')..createSync(recursive: true);
   await File('${pricingDir.path}/index.html').writeAsString(
     _injectHeadTags(
       templateHtml,
-      title: 'Numista.AI Pricing — Free During Beta — Pricing TBA',
-      description: 'Free During Beta — Pricing TBA (\$0 / month). Numista.AI is currently in open public beta and completely free for registered participants. Existing beta accounts will be grandfathered—you will not be asked to pay for your active beta access.',
+      title: 'Numista.AI Plans & Pricing — Copper, Silver, Platinum, Gold & Lifetime Estate',
+      description:
+          r'Free up to 10 items. Paid plans: Copper ($3.99/mo or $39.99/yr), Silver ($7.99/mo or $79.99/yr), Platinum ($9.99/mo or $99.00/yr), Gold ($15.99/mo or $150.00/yr), and Lifetime Family Estate ($500 one time). CHRISTMAS2026 beta offer (Dec 15, 2026 through Jan 15, 2027): 50% off first year or first 12 months, renewing at full price.',
       canonicalUrl: 'https://numista.ai/pricing',
     ),
   );

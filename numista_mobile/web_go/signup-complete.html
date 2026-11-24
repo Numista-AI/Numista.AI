@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Welcome to Numista.Ai</title>
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0B1220; color: #FFFFFF; display: grid; place-items: center; min-height: 100vh; }
+    .card { max-width: 440px; padding: 32px; border-radius: 14px; background: #1A2540; border: 1px solid #2E3E66; text-align: center; }
+    .notice { margin-top: 16px; font-size: 13px; line-height: 1.5; color: #CBD5E1; }
+    .notice a { color: #93C5FD; }
+    .btn { display: inline-block; margin-top: 20px; padding: 12px 24px; border-radius: 8px; background: #1565C0; color: #FFFFFF; text-decoration: none; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>Your Numista.Ai Vault Is Ready</h1>
+    <p>Taking you into your account now...</p>
+    <p class="notice">Numista.Ai is sending a one-time "account created" notice to Meta (Facebook and Instagram) so we can measure our ads. We do not send your collection, photos, or estate information. <a href="https://numista.ai/privacy.html">Privacy Policy</a></p>
+    <a id="continue-btn" class="btn" href="https://numista.ai/">Continue to Your Vault</a>
+  </main>
+
+  <script>
+    (function () {
+      var DEST = 'https://numista.ai/';
+      var REDEEM_URL = 'https://numista.ai/api/auth/redeem-measurement-nonce';
+      var PIXEL_ID = '2540753249725498';
+      var REDEEM_TIMEOUT_MS = 4000;
+      var SETTLE_MS = 1500;
+      var SCRIPT_TIMEOUT_MS = 3000;
+      var FALLBACK_REDIRECT_MS = 2000;
+      var redirected = false;
+
+      function goVault() {
+        if (redirected) return;
+        redirected = true;
+        window.location.replace(DEST);
+      }
+
+      function scrubUrl() {
+        if (window.history && window.history.replaceState) {
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+      }
+
+      function loadAndFirePixel() {
+        if (!window.fbq) {
+          var n = window.fbq = function () {
+            n.callMethod ? n.callMethod.apply(n, arguments) : n.queue.push(arguments);
+          };
+          if (!window._fbq) window._fbq = n;
+          n.push = n;
+          n.loaded = true;
+          n.version = '2.0';
+          n.queue = [];
+        }
+
+        var scriptDone = false;
+        var fallbackTimer = setTimeout(function () {
+          if (scriptDone) return;
+          scriptDone = true;
+          scrubUrl();
+          setTimeout(goVault, FALLBACK_REDIRECT_MS);
+        }, SCRIPT_TIMEOUT_MS);
+
+        var script = document.createElement('script');
+        script.async = true;
+        script.src = 'https://connect.facebook.net/en_US/fbevents.js';
+
+        script.onload = function () {
+          if (scriptDone) return;
+          scriptDone = true;
+          clearTimeout(fallbackTimer);
+
+          window.fbq('set', 'autoConfig', false, PIXEL_ID);
+          window.fbq('dataProcessingOptions', ['LDU'], 0, 0);
+          window.fbq('init', PIXEL_ID);
+          window.fbq('track', 'CompleteRegistration');
+
+          scrubUrl();
+          setTimeout(goVault, SETTLE_MS);
+        };
+
+        script.onerror = function () {
+          if (scriptDone) return;
+          scriptDone = true;
+          clearTimeout(fallbackTimer);
+          scrubUrl();
+          setTimeout(goVault, FALLBACK_REDIRECT_MS);
+        };
+
+        document.head.appendChild(script);
+      }
+
+      // 1. Pre-flight: GPC hard override
+      if (navigator.globalPrivacyControl === true) {
+        scrubUrl();
+        setTimeout(goVault, 500);
+        return;
+      }
+
+      // 2. Pre-flight: Parse and validate #t=<64-hex nonce>
+      var hash = window.location.hash || '';
+      var match = /^#t=([a-f0-9]{64})$/i.exec(hash);
+      if (!match) {
+        scrubUrl();
+        setTimeout(goVault, 500);
+        return;
+      }
+      var nonce = match[1];
+      var consumedKey = 'numista_pixel_consumed_' + nonce;
+
+      // 3. Pre-flight: Local sessionStorage single-use guard
+      try {
+        if (window.sessionStorage.getItem(consumedKey) === '1') {
+          scrubUrl();
+          setTimeout(goVault, 500);
+          return;
+        }
+        window.sessionStorage.setItem(consumedKey, '1');
+      } catch (e) {
+        scrubUrl();
+        setTimeout(goVault, 500);
+        return;
+      }
+
+      // 4. Pre-flight: Server-side single-use nonce redemption + 5-min expiry + kill-switch check
+      var controller = window.AbortController ? new AbortController() : null;
+      var redeemTimer = controller ? setTimeout(function () { controller.abort(); }, REDEEM_TIMEOUT_MS) : null;
+
+      fetch(REDEEM_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nonce: nonce }),
+        signal: controller ? controller.signal : undefined
+      })
+        .then(function (res) {
+          if (!res.ok) throw new Error('redeem_denied');
+          return res.json();
+        })
+        .then(function (data) {
+          if (redeemTimer) clearTimeout(redeemTimer);
+          if (data && data.allow === true) {
+            loadAndFirePixel();
+          } else {
+            scrubUrl();
+            setTimeout(goVault, 500);
+          }
+        })
+        .catch(function () {
+          if (redeemTimer) clearTimeout(redeemTimer);
+          scrubUrl();
+          setTimeout(goVault, 500);
+        });
+    })();
+  </script>
+  <!-- Deliberately NO <noscript><img> tag here so PageView can never fire -->
+</body>
+</html>

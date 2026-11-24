@@ -1,5 +1,6 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import 'meta_measurement_service.dart';
 import 'ui_variant_service.dart';
 import '../widgets/auth_gate.dart';
 
@@ -148,7 +149,9 @@ class AuthService {
         await cred.user?.updateDisplayName(displayName.trim());
       }
       await UiVariantService.refresh();
-      return AuthResult.success();
+      return AuthResult.success(
+        isNewUser: cred.additionalUserInfo?.isNewUser ?? true,
+      );
     } on FirebaseAuthException catch (e) {
       return AuthResult.failure(_friendlyError(e.code));
     }
@@ -157,17 +160,20 @@ class AuthService {
   // ─── Google Sign-In (web popup) ───────────────────────────────────────────
   static Future<AuthResult> signInWithGoogle() async {
     try {
+      UserCredential? cred;
       if (kIsWeb) {
         final provider = GoogleAuthProvider();
         provider.setCustomParameters({'prompt': 'select_account'});
-        await _auth.signInWithPopup(provider);
+        cred = await _auth.signInWithPopup(provider);
       } else {
         // Fallback for non-web (desktop/mobile) — redirect flow
         final provider = GoogleAuthProvider();
         await _auth.signInWithRedirect(provider);
       }
       await UiVariantService.refresh();
-      return AuthResult.success();
+      return AuthResult.success(
+        isNewUser: cred?.additionalUserInfo?.isNewUser ?? false,
+      );
     } on FirebaseAuthException catch (e) {
       return AuthResult.failure(_friendlyError(e.code));
     } catch (e) {
@@ -213,6 +219,7 @@ class AuthService {
     _isAdminCached = false;
     UiVariantService.reset();
     AuthGate.resetWelcome();
+    MetaMeasurementService.clearAdClickParams();
     await _auth.signOut();
   }
 
@@ -249,10 +256,16 @@ class AuthResult {
   final bool ok;
   final String? error;
   final String? message;
+  final bool isNewUser;
 
-  const AuthResult._({required this.ok, this.error, this.message});
-  factory AuthResult.success({String? message}) =>
-      AuthResult._(ok: true, message: message);
+  const AuthResult._({
+    required this.ok,
+    this.error,
+    this.message,
+    this.isNewUser = false,
+  });
+  factory AuthResult.success({String? message, bool isNewUser = false}) =>
+      AuthResult._(ok: true, message: message, isNewUser: isNewUser);
   factory AuthResult.failure(String error) =>
-      AuthResult._(ok: false, error: error);
+      AuthResult._(ok: false, error: error, isNewUser: false);
 }

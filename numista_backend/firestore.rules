@@ -360,6 +360,11 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
+    // Server-only Path 4 measurement nonces (Admin SDK only — never client-accessible)
+    match /measurement_nonces/{nonceHash} {
+      allow read, write: if false;
+    }
+
     // ── Deny everything else ──────────────────────────────────────────────────
     match /{document=**} {
       allow read, write: if false;

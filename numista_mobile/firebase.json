@@ -3,9 +3,10 @@
     "rules": "firestore.rules",
     "indexes": "firestore.indexes.json"
   },
-  "hosting": {
-    "site": "numista-vault",
-    "public": "build/web",
+  "hosting": [
+    {
+      "site": "numista-vault",
+      "public": "build/web",
     "trailingSlash": false,
     "ignore": [
       "firebase.json",
@@ -286,7 +287,27 @@
         ]
       }
     ]
-  },
+    },
+    {
+      "target": "numista-go",
+      "public": "web_go",
+      "headers": [
+        {
+          "source": "/signup-complete.html",
+          "headers": [
+            { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate" },
+            { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
+            { "key": "X-Content-Type-Options", "value": "nosniff" },
+            { "key": "X-Frame-Options", "value": "DENY" },
+            {
+              "key": "Content-Security-Policy",
+              "value": "default-src 'none'; script-src 'self' 'sha256-A4MSu1xo4n4bKGipafshe2IdENSgc4w8M9AvgFO5m5c=' https://connect.facebook.net; img-src 'self' https://www.facebook.com; connect-src 'self' https://numista.ai https://www.facebook.com https://connect.facebook.net; style-src 'self' 'sha256-EZZs/J/MLOpYJnbogQdvdkwZwi5pqGo3g+64dzNVuUU='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+            }
+          ]
+        }
+      ]
+    }
+  ],
   "flutter": {
     "platforms": {
       "android": {

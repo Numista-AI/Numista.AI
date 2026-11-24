@@ -65,6 +65,7 @@ app = FastAPI(title="Numista.AI Backend API")
 ALLOWED_ORIGINS = [
     "https://numista.ai",
     "https://www.numista.ai",
+    "https://go.numista.ai",
     "https://numista-vault.web.app",      # Firebase Hosting (production)
     "https://numista-vault.firebaseapp.com",  # Firebase Hosting (alt URL)
     "https://numista-vault--p7-gate-8avtpz22.web.app",  # P7 test channel
@@ -131,6 +132,7 @@ from routes.attorney_routes import router as attorney_router        # ITEM B: at
 from routes.cert_routes import router as cert_router, extract_cert_from_image   # P7: unified cert lookup
 from routes.hardware_routes import router as hardware_router
 from routes.photo_routes import router as photo_router
+from routes.auth_measurement_routes import router as auth_measurement_router
 from routes.morgan_routes import (
     morgan_router,
     NOTES_DELIMITER,
@@ -177,6 +179,7 @@ app.include_router(sandbox_router)               # ITEM 8: demo coin clear
 app.include_router(attorney_router)              # ITEM B: attorney portal token issuance + snapshot
 app.include_router(cert_router)                        # P7: unified cert lookup
 app.include_router(hardware_router)
+app.include_router(auth_measurement_router)
 
 
 # COA parsing endpoint extracted to routes/scan_routes.py
@@ -225,6 +228,8 @@ _PUBLIC_PATHS: set = {
     # U.S. Numismatics Master Catalog — public read-only reference data (Plan.v2 Q4: ungated for SEO).
     # The authenticated write route lives under /api/v1/collection/ and is NOT public.
     "/api/v1/catalog",
+    # Path 4 Meta measurement nonce redemption — public no-auth contract (nonce only, zero PII).
+    "/api/auth/redeem-measurement-nonce",
 }
 
 def _is_public(path: str) -> bool:

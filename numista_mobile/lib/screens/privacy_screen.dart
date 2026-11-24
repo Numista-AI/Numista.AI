@@ -74,7 +74,7 @@ class PrivacyScreen extends StatelessWidget {
                     ),
                     SizedBox(height: 6),
                     Text(
-                      'Last updated: June 27, 2026',
+                      'Last updated: November 24, 2026',
                       style: TextStyle(color: _sub, fontSize: 13),
                     ),
                     Divider(height: 32, color: Color(0xFFE2E8F0)),
@@ -101,6 +101,10 @@ class PrivacyScreen extends StatelessWidget {
                     _BulletPoint(
                       boldText: 'Estate Planning Profiles (Zero-Knowledge): ',
                       text: 'To protect your privacy, we store only your jurisdiction, marital status, and anonymous beneficiary aliases (e.g. "Primary Heir") in our database. Sensitive names and contact details for yourself, your executors, your attorneys, and your heirs are processed strictly in-memory during generation and are never written to our database. Numista.AI does not retain a copy of your completed PDF report on our servers or Google Cloud Storage.',
+                    ),
+                    _BulletPoint(
+                      boldText: 'Advertising click information (optional, temporary): ',
+                      text: 'If you arrive from a Numista.Ai advertisement, our own site code may temporarily remember a click identifier and standard campaign tags (such as "utm" values) in your browser so that, if you later choose to allow ad measurement at signup, we can connect that signup to the ad you clicked. This is stored only in your browser, is not sent to Meta unless you create an account and opt in, and is cleared when you finish signup, when you sign out, or when the browser tab is closed (see "Advertising measurement (Meta)" below).',
                     ),
                     SizedBox(height: 20),
 
@@ -136,18 +140,39 @@ class PrivacyScreen extends StatelessWidget {
 
                     _SectionHeader(title: '4. Sharing Your Information'),
                     Text(
-                      'We do not sell, rent, or trade your personal data. We securely host your data on Google Firebase (Firestore and Cloud Storage). Scanned images are processed securely using Google Cloud\'s Gemini enterprise platform (your data is never used to train public models). No data is shared with third-party advertisers.',
+                      'We do not sell or rent your coin collection, estate information, or account profile to data brokers or other marketers. We do not place a Meta advertising tracker on our regular website pages.',
+                      style: TextStyle(color: _text, fontSize: 14, height: 1.5),
+                    ),
+                    SizedBox(height: 10),
+                    Text(
+                      'If you check the optional box when you create an account, we send Meta (Facebook and Instagram) a one-time notice that an account was created, so we can measure whether our ads are working. That notice is described in the "Advertising measurement (Meta)" section below. It does not include your coin collection, photos, or estate information.',
+                      style: TextStyle(color: _text, fontSize: 14, height: 1.5),
+                    ),
+                    SizedBox(height: 10),
+                    Text(
+                      'We also share information with trusted service providers who help us operate the platform:',
                       style: TextStyle(color: _text, fontSize: 14, height: 1.5),
                     ),
                     SizedBox(height: 10),
                     _BulletPoint(
+                      boldText: 'Cloud Infrastructure Providers: ',
+                      text: 'Your account details, coin collection, and estate profiles are stored securely on Google Firebase (Google Cloud Firestore and Google Cloud Storage).',
+                    ),
+                    _BulletPoint(
                       boldText: 'Global Reference Library Index: ',
                       text: 'If you explicitly opt-in to contribute images, your anonymized coin photos (stripped of all user identifiers, costs, and personal notes) are hosted in our public reference library bucket on Google Cloud Storage to populate the canonical catalog for all users.',
                     ),
-                    SizedBox(height: 8),
+                    _BulletPoint(
+                      boldText: 'AI and Numismatic Enrichment Partners: ',
+                      text: 'Scanned images are transmitted securely via Google Cloud\'s Gemini enterprise platform (your data is never used to train public models) and coin metadata is sent to PCGS APIs as requested.',
+                    ),
                     _BulletPoint(
                       boldText: 'Affiliate Integration Partners: ',
                       text: 'When viewing or interacting with your collection wishlist, the Service integrates with the eBay Partner Network (EPN) to surface live product availability cards. Interacting with these features utilizes standard affiliate tracking identifiers to manage campaign routing, strictly isolated from your personal estate data.',
+                    ),
+                    _BulletPoint(
+                      boldText: 'Legal Compliance: ',
+                      text: 'We may disclose your information if required to do so by law or in the good faith belief that such action is necessary to comply with a legal obligation, protect our rights, or prevent fraud.',
                     ),
                     SizedBox(height: 20),
 
@@ -160,12 +185,76 @@ class PrivacyScreen extends StatelessWidget {
 
                     _SectionHeader(title: '6. Your Choices & Data Deletion'),
                     Text(
-                      'You can edit or delete coin records and estate planning profiles in the app at any time. Accounts can be permanently deleted by contacting support, which wipes all collection history, estate profiles, anonymous generation metadata, and images from Firebase. Local Desktop Agent settings can be deleted by removing the AppData configuration directory.',
+                      'You can edit or delete coin records and estate planning profiles in the app at any time. Accounts can be permanently deleted by emailing support@numista.ai, which wipes all collection history, estate profiles, anonymous generation metadata, any yes/no ad measurement note, the internal registration receipt, and images from Firebase. Local Desktop Agent settings can be deleted by removing the AppData configuration directory.',
                       style: TextStyle(color: _text, fontSize: 14, height: 1.5),
                     ),
                     SizedBox(height: 20),
 
-                    _SectionHeader(title: '7. Changes to this Policy'),
+                    _SectionHeader(title: '7. Advertising measurement (Meta)'),
+                    Text(
+                      'Numista.Ai may run advertisements on Facebook and Instagram. We do not put Meta\'s tracking code on our regular pages (for example the home page, catalog, pricing page, or your vault).',
+                      style: TextStyle(color: _text, fontSize: 14, height: 1.5),
+                    ),
+                    SizedBox(height: 10),
+                    Text(
+                      'If you create a new account and check the optional "Help us measure our ads" box, we send you to a short confirmation page (on go.numista.ai, or on numista.ai/signup-complete.html if that address is used). Only on that page, and only once, we load Meta\'s measurement tool (the Meta Pixel) and send Meta a single "account created" event (CompleteRegistration). We do not send a page-view event, we do not send your email address or name to Meta, and we do not send your coin collection, photos, notes, purchase costs, or any estate-planning information.',
+                      style: TextStyle(color: _text, fontSize: 14, height: 1.5),
+                    ),
+                    SizedBox(height: 10),
+                    Text(
+                      'When that one event is sent, Meta may also receive ordinary technical information created by your browser visit to that confirmation page, such as your IP address, browser type, the page address, and advertising cookies Meta sets or reads on that page (including cookies often called _fbc and _fbp). If you arrived from a Meta ad, the click identifier from that ad may be included so Meta can tell that the signup came from the ad. If we use the go.numista.ai confirmation page, cookies may be set for the .numista.ai site family.',
+                      style: TextStyle(color: _text, fontSize: 14, height: 1.5),
+                    ),
+                    SizedBox(height: 10),
+                    Text(
+                      'We also ask Meta to treat this event with "Limited Data Use" and to detect the visitor\'s location, which limits how Meta may use the event for people in certain U.S. states. See Meta\'s explanation of Limited Data Use (developers.facebook.com/docs/marketing-api/overview/data-processing-options/).',
+                      style: TextStyle(color: _text, fontSize: 14, height: 1.5),
+                    ),
+                    SizedBox(height: 10),
+                    Text(
+                      'If you do not check the box, or if your browser sends a Global Privacy Control (GPC) privacy signal, you can still create an account normally. We will not load Meta\'s code and we will not send the signup event.',
+                      style: TextStyle(color: _text, fontSize: 14, height: 1.5),
+                    ),
+                    SizedBox(height: 10),
+                    Text(
+                      'This is a one-time notice at signup. We will not send repeat "account created" events for the same account. If the event was already sent, we cannot pull it back from Meta. You can limit how Meta uses information it already has in Meta\'s ad preferences (facebook.com/adpreferences) and through the industry tool at aboutads.info/choices. Meta\'s own privacy policy is at facebook.com/privacy/policy.',
+                      style: TextStyle(color: _text, fontSize: 14, height: 1.5),
+                    ),
+                    SizedBox(height: 10),
+                    Text(
+                      'For our own records, we may keep a simple yes/no note that a signup came from a Meta ad (not the click identifier itself) for up to 90 days, then delete that note. A separate internal "already registered" record is kept for the life of the account so we never report the same signup twice. If you delete your account, we delete both.',
+                      style: TextStyle(color: _text, fontSize: 14, height: 1.5),
+                    ),
+                    SizedBox(height: 10),
+                    Text(
+                      'To ask a question, to ask us to delete the yes/no ad note, or to delete your account, email support@numista.ai.',
+                      style: TextStyle(color: _text, fontSize: 14, height: 1.5),
+                    ),
+                    SizedBox(height: 20),
+
+                    _SectionHeader(title: '8. Your privacy choices and U.S. state rights'),
+                    Text(
+                      'You do not have to allow ad measurement to use Numista.Ai. The measurement box on Create Account is optional and is off unless you check it.',
+                      style: TextStyle(color: _text, fontSize: 14, height: 1.5),
+                    ),
+                    SizedBox(height: 10),
+                    Text(
+                      'If your browser or an extension sends a Global Privacy Control (GPC) signal, we honor it and will not send a signup notice to Meta, even if the box is checked. Learn more at globalprivacycontrol.org.',
+                      style: TextStyle(color: _text, fontSize: 14, height: 1.5),
+                    ),
+                    SizedBox(height: 10),
+                    Text(
+                      'Depending on where you live, you may also have rights to know, access, correct, or delete personal information, or to opt out of certain sales, sharing, or targeted advertising. To make a request, email support@numista.ai. We will not require you to create an account just to make a privacy request. If we need to confirm it is you, we will say so.',
+                      style: TextStyle(color: _text, fontSize: 14, height: 1.5),
+                    ),
+                    SizedBox(height: 10),
+                    Text(
+                      'We may not be legally required to follow every state privacy law at our current size, but we follow the practices described here for all users.',
+                      style: TextStyle(color: _text, fontSize: 14, height: 1.5),
+                    ),
+                    SizedBox(height: 20),
+
+                    _SectionHeader(title: '9. Changes to this Policy'),
                     Text(
                       'We may update this Privacy Policy from time to time. We will notify you of any changes by posting the revised version inside the application and on our website.',
                       style: TextStyle(color: _text, fontSize: 14, height: 1.5),

@@ -77,7 +77,7 @@ void main() {
   });
 
   testWidgets(
-    'Pricing: Fail-closed copy renders early-access strings without Beta branding',
+    'Pricing: Renders locked v2.6 schedule, CHRISTMAS2026 sale table, renewal notice, and Why is Gold top tier note',
     (tester) async {
       tester.view.physicalSize = const Size(1280, 900);
       tester.view.devicePixelRatio = 1.0;
@@ -90,16 +90,17 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('Early Access Included — Plans TBA'), findsOneWidget);
-      expect(find.textContaining(r'$0 / month'), findsOneWidget);
-      expect(find.textContaining('included for registered members.'), findsOneWidget);
-      expect(find.textContaining('Founding Member accounts will be grandfathered'), findsOneWidget);
-      expect(find.textContaining('Beta'), findsNothing);
-      expect(find.textContaining('beta'), findsNothing);
-
-      // Negative assertions: unapproved paid tier & world-coverage ETA must be absent
-      expect(find.textContaining(r'$30 / 6 months'), findsNothing);
-      expect(find.textContaining('2027'), findsNothing);
+      expect(find.text('Plans & Pricing'), findsOneWidget);
+      expect(find.textContaining('Copper'), findsWidgets);
+      expect(find.textContaining('Silver'), findsWidgets);
+      expect(find.textContaining('Platinum'), findsWidgets);
+      expect(find.textContaining('Gold'), findsWidgets);
+      expect(find.textContaining('Lifetime Family Estate'), findsWidgets);
+      expect(find.textContaining(r'$500.00'), findsWidgets);
+      expect(find.textContaining('CHRISTMAS2026'), findsWidgets);
+      expect(find.textContaining('available through Jan 15, 2027'), findsWidgets);
+      expect(find.textContaining('Why is Gold our top tier?'), findsOneWidget);
+      expect(find.textContaining('Plans TBA'), findsNothing);
     },
   );
 
