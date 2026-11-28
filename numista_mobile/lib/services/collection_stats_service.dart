@@ -6,6 +6,84 @@ import 'set_expansion_helper.dart';
 import '../utils/sold_item.dart';
 
 class CollectionStatsService {
+  static const Set<String> _nonCoinItemTypes = {
+    'paper_currency',
+    'medal',
+    'token',
+    'bar',
+    'exonumia',
+    'other',
+  };
+
+  /// Non-destructive read fallback: classifies whether a doc in users/{uid}/coins
+  /// belongs to coin counts/melt math vs legacy misfiled currency/world_items (AI-3 / AI-4).
+  static bool isOwnedCoinOrSetDoc(Map<String, dynamic> d) {
+    if (isSoldItem(d)) return false;
+    final itemType = (d['item_type'] ?? d['Item Type'] ?? '').toString().toLowerCase().trim();
+    if (d['is_supply'] == true || itemType == 'supply') return false;
+    if (_nonCoinItemTypes.contains(itemType)) return false;
+    return true;
+  }
+
+  /// Single deterministic counting contract shared by CollectionStatsService,
+  /// MyCollectionScreen, and HomeDashboard (AI-3 / AI-4).
+  /// - Includes Pending-valuation items and unexpanded sets as 1 lot in [ownedCoinLots].
+  /// - Excludes currency & world_items (and legacy fallback docs) from coin counts.
+  static ({
+    int ownedCoinLots,
+    int expandedCoins,
+    int currencyCount,
+    int otherItemsCount,
+    int supplyCount,
+    int totalOwnedItems,
+  }) computeUnifiedCounts({
+    required List<Map<String, dynamic>> coinsDocs,
+    required List<Map<String, dynamic>> currencyDocs,
+    required int worldDocsCount,
+  }) {
+    int ownedCoinLots = 0;
+    int fallbackCurrency = 0;
+    int fallbackWorld = 0;
+    int supplyCount = 0;
+    final coinOnlyDocs = <Map<String, dynamic>>[];
+    final coinOnlyIds = <String>[];
+
+    for (int i = 0; i < coinsDocs.length; i++) {
+      final d = coinsDocs[i];
+      if (isSoldItem(d)) continue;
+      final itemType = (d['item_type'] ?? d['Item Type'] ?? '').toString().toLowerCase().trim();
+      if (d['is_supply'] == true || itemType == 'supply') {
+        supplyCount++;
+        continue;
+      }
+      if (itemType == 'paper_currency') {
+        fallbackCurrency++;
+        continue;
+      }
+      if (_nonCoinItemTypes.contains(itemType)) {
+        fallbackWorld++;
+        continue;
+      }
+      ownedCoinLots++;
+      coinOnlyDocs.add(d);
+      coinOnlyIds.add((d['id'] ?? 'c_$i').toString());
+    }
+
+    final expansion = expandCollection(coinOnlyDocs, coinOnlyIds);
+    final currencyCount = currencyDocs.length + fallbackCurrency;
+    final otherItemsCount = worldDocsCount + fallbackWorld + supplyCount;
+    final totalOwnedItems = ownedCoinLots + currencyCount + otherItemsCount;
+
+    return (
+      ownedCoinLots: ownedCoinLots,
+      expandedCoins: expansion.totalCoins,
+      currencyCount: currencyCount,
+      otherItemsCount: otherItemsCount,
+      supplyCount: supplyCount,
+      totalOwnedItems: totalOwnedItems,
+    );
+  }
+
   static double _parseNumber(dynamic val) {
     if (val == null) return 0.0;
     if (val is num) return val.toDouble();
@@ -58,11 +136,15 @@ class CollectionStatsService {
     double cpgTotal = 0.0;
 
     // Iterate original docs for value aggregation (lot_value per lot)
-    // Iterate expanded items for counting
+    // Iterate expanded items for counting (excluding supplies & legacy non-coin fallback docs)
     for (final item in expansion.allItems) {
-      final isSupply = item['item_type'] == 'supply';
+      final itemType = (item['item_type'] ?? item['Item Type'] ?? '').toString().toLowerCase().trim();
+      final isSupply = item['is_supply'] == true || itemType == 'supply';
       if (isSupply) {
         supplyCount++;
+        continue;
+      }
+      if (_nonCoinItemTypes.contains(itemType)) {
         continue;
       }
       if (isPhysicalCoin(item)) {
@@ -73,9 +155,7 @@ class CollectionStatsService {
     // Value aggregation: iterate original docs for lot_value
     for (final doc in liveDocs) {
       final d = doc.data();
-      final itemType = (d['item_type'] ?? '').toString().toLowerCase().trim();
-      final isSupply = d['is_supply'] == true || itemType == 'supply';
-      if (isSupply) continue;
+      if (!isOwnedCoinOrSetDoc(d)) continue;
 
       faceValue += _parseNumber(d['Face Value'] ?? d['face_value'] ?? d['Denomination']);
       meltValue += _parseNumber(d['Melt Value'] ?? d['melt_value']);
