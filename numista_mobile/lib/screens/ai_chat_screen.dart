@@ -1936,11 +1936,27 @@ class _AiChatScreenState extends State<AiChatScreen> {
             ],
           ),
           SizedBox(height: 10),
-          ...coins.map((c) => Padding(
-            padding: const EdgeInsets.only(bottom: 4),
-            child: Text('• ${c["year"]}${c["mint_mark"]?.isNotEmpty == true ? "-${c["mint_mark"]}" : ""} ${c["denomination"]}',
-                style: TextStyle(color: _sub, fontSize: 12)),
-          )),
+          ...coins.map((c) {
+            final yr = (c['year'] ?? '').toString().trim();
+            final mm = (c['mint_mark'] ?? '').toString().trim();
+            final denom = (c['denomination'] ?? '').toString().trim();
+            final series = (c['program_series'] ?? '').toString().trim();
+            final theme = (c['theme_subject'] ?? '').toString().trim();
+            final strike = (c['strike_type'] ?? '').toString().trim();
+            final privy = (c['privy_mark'] ?? '').toString().trim();
+            final design = [series, theme].where((s) => s.isNotEmpty).join(' — ');
+            final extras = [
+              if (strike.isNotEmpty && strike.toLowerCase() != 'business strike') strike,
+              if (privy.isNotEmpty) 'Privy: $privy',
+            ].join(', ');
+            final label = '• $yr${mm.isNotEmpty ? '-$mm' : ''} $denom'
+                '${design.isNotEmpty ? ' ($design)' : ''}'
+                '${extras.isNotEmpty ? ' [$extras]' : ''}';
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(label, style: TextStyle(color: _sub, fontSize: 12)),
+            );
+          }),
           SizedBox(height: 10),
           Wrap(
             spacing: 8,
