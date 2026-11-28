@@ -5608,7 +5608,8 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
     });
 
     try {
-      final uri = Uri.parse('$kApiBaseUrl/api/identify_coin_photo');
+      // Fast-path save (AI-1): persist already-identified + user-edited fields without re-running Gemini Vision
+      final uri = Uri.parse('$kApiBaseUrl/api/photo_id/save');
 
       MediaType getMediaType(String filename) {
         final ext = filename.split('.').last.toLowerCase();
@@ -5621,23 +5622,28 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
       }
 
       final files = <http.MultipartFile>[
-        http.MultipartFile.fromBytes(
-          'image_a',
-          _camObverseBytes!,
-          filename: _camObverseName ?? 'obverse.jpg',
-          contentType: getMediaType(_camObverseName ?? 'obverse.jpg'),
-        ),
-        http.MultipartFile.fromBytes(
-          'image_b',
-          _camReverseBytes!,
-          filename: _camReverseName ?? 'reverse.jpg',
-          contentType: getMediaType(_camReverseName ?? 'reverse.jpg'),
-        ),
+        if (_camObverseBytes != null)
+          http.MultipartFile.fromBytes(
+            'image_a',
+            _camObverseBytes!,
+            filename: _camObverseName ?? 'obverse.jpg',
+            contentType: getMediaType(_camObverseName ?? 'obverse.jpg'),
+          ),
+        if (_camReverseBytes != null)
+          http.MultipartFile.fromBytes(
+            'image_b',
+            _camReverseBytes!,
+            filename: _camReverseName ?? 'reverse.jpg',
+            contentType: getMediaType(_camReverseName ?? 'reverse.jpg'),
+          ),
       ];
+
+      final existingCoin = _camResult?['coin'] is Map
+          ? Map<String, dynamic>.from(_camResult!['coin'] as Map)
+          : <String, dynamic>{};
 
       final fields = <String, String>{
         'user_email': AuthService.userEmail,
-        'save_to_collection': 'true',
         'override_year': _picYear.text.trim(),
         'override_denom': _picDenom.text.trim(),
         'override_series': _picSeries.text.trim(),
@@ -5645,11 +5651,15 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
         'override_mint': (_picMint.text.trim().toUpperCase() == 'W' || _picMint.text.trim().toUpperCase() == 'W (WEST POINT)') ? 'W' : _picMint.text.trim(),
         'override_grade': _picGrade.text.trim(),
         'override_metal': _picMetal.text.trim(),
+        'override_variety': _picVariety.text.trim(),
         'override_cost': _picCost.text.trim(),
         'override_storage': _picStorage.text.trim(),
         'override_notes': _picNotes.text.trim(),
         'override_grading_service': _picGradingService.text.trim(),
         'override_cert_number': _picCertNum.text.trim(),
+        'ai_estimated_value': (existingCoin['AI Estimated Value'] ?? '').toString(),
+        'numismatic_report': (existingCoin['Numismatic Report'] ?? '').toString(),
+        'ai_confidence': (existingCoin['ai_confidence'] ?? '').toString(),
       };
 
       final streamedResponse = await HttpAuthClient.multipartPost(
@@ -6119,7 +6129,33 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
             ),
             const SizedBox(height: 12),
             _camInputField('Personal Notes', _picNotes, maxLines: 3),
-            const SizedBox(height: 24),
+            const SizedBox(height: 20),
+
+            // Inline error directly above Confirm & Save so scrolled users always see it (AI-1)
+            if (_camError != null) ...[
+              Container(
+                padding: const EdgeInsets.all(12),
+                margin: const EdgeInsets.only(bottom: 14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEF2F2),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFFCA5A5)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.error_outline, color: Color(0xFFDC2626), size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _camError!,
+                        style: const TextStyle(color: Color(0xFF991B1B), fontSize: 14, fontWeight: FontWeight.w500),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
 
             // Confirm & Save Button
             ElevatedButton.icon(

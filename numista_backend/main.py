@@ -2633,7 +2633,7 @@ def execute_add_coin(
             "country": country_str,
             "is_foreign": is_foreign,
             "Condition": condition or "Ungraded / Raw",
-            "Storage Location": storage_location or "Cardboard Holder / Binder",
+            "Storage Location": storage_location or "",
             "Cost": cost_display_str,
             "cost_basis": cost_basis_num,
             "acquisition_cost_display": cost_display_str,
@@ -2669,7 +2669,7 @@ def execute_add_coin(
                 "theme_subject": theme_subj,
                 "estimated_value": formatted_ai_val,
                 "valuation_source": val_source,
-                "storage_location": storage_location or "Cardboard Holder / Binder",
+                "storage_location": storage_location or "",
                 "condition": condition or "Ungraded / Raw",
                 "cost": cost_display_str,
                 "cost_basis": cost_basis_num,
@@ -2692,7 +2692,7 @@ def execute_add_coin(
             "theme_subject": theme_subj,
             "estimated_value": formatted_ai_val,
             "valuation_source": val_source,
-            "storage_location": storage_location or "Cardboard Holder / Binder",
+            "storage_location": storage_location or "",
             "condition": condition or "Ungraded / Raw",
             "cost": cost_display_str,
             "cost_basis": cost_basis_num,
@@ -3312,10 +3312,11 @@ User's Input: {request.query}
 
 CRITICAL INSTRUCTIONS FOR ADDING & MANAGING COINS:
 - YOU HAVE ACTIVE BACKEND TOOLS: `add_coin_to_collection`, `update_coin_in_collection`, `undo_add_coin`, and `get_coin_details`.
-- When the user expresses intent to add a coin or describes a coin they got/want to add (e.g. "add a 2026 P Dime in a cardboard holder"), YOU MUST CALL `add_coin_to_collection`.
+- When the user expresses intent to add a coin or describes a coin they got/want to add by name or description (e.g. "add a 2026 P Dime", "Add a 2026 American Silver Eagle"), YOU MUST CALL `add_coin_to_collection` immediately to return an in-chat confirmation draft card.
+- Leave `storage_location` as an empty string `""` if the user did not mention a holder or storage location; NEVER invent `"Cardboard Holder / Binder"`.
 - When the user responds "Yes" or "I'd like to add details now" after adding a coin, call `update_coin_in_collection` to record their provided condition, storage location, or cost!
 - If coin_id is omitted when calling `update_coin_in_collection`, specify the target coin or ask the user to clarify which coin to update.
-- NEVER tell the user to "simply search for the coin in Numista" or send them to another page to add it.
+- NEVER tell the user to "simply search for the coin in Numista" or send them to the "Add New Coins" page to add it.
 - Only Year and Denomination (or coin name) are hard-required. If Year & Denomination are present, invoke `add_coin_to_collection`. Return a structured proposal object with action='add_coin' and the coin data. Do not execute until the user confirms.
 - Keep responses warm, concise, and helpful (under 30 seconds of spoken length).
 """
@@ -3561,6 +3562,8 @@ async def commit_reviews(
         user_ref = db.collection('users').document(caller_email)
         queue_ref = user_ref.collection('review_queue')
         coins_ref = user_ref.collection('coins')
+        currency_ref = user_ref.collection('currency')
+        world_ref = user_ref.collection('world_items')
         
         batch = db.batch()
         batch_op_count = 0
@@ -3691,7 +3694,15 @@ async def commit_reviews(
                             data['valuation_source'] = "US Mint Catalog Baseline"
                             data['enrichment_status'] = "enriched"
 
-                    new_coin_ref = coins_ref.document(doc_id)
+                    _item_type = str(data.get('item_type') or data.get('Item Type') or 'coin').strip().lower()
+                    if _item_type == 'paper_currency':
+                        target_col_ref = currency_ref
+                    elif _item_type in ('medal', 'token', 'bar', 'exonumia', 'other'):
+                        target_col_ref = world_ref
+                    else:
+                        target_col_ref = coins_ref
+
+                    new_coin_ref = target_col_ref.document(doc_id)
                     batch.set(new_coin_ref, data)
                     # Plan 4.1 §3.1 item 4: Eliminate commit .delete() — soft-set status committed
                     batch.set(queue_ref.document(doc_id), {
@@ -5949,6 +5960,7 @@ YOUR TASKS:
 1. COUNT how many distinct coins are visible.
 2. For each coin, identify: Year, Denomination, Program/Series, Theme/Subject,
    Mint Mark, Condition, Metal Content.
+   - ALWAYS inspect both obverse and reverse inscriptions carefully for the 4-digit Year (e.g., 2026 on Native American $1 or Semiquincentennial coins); NEVER output "Unknown" for Year when a date is readable, and use the modern series name (e.g., "Native American $1 Coin") rather than "Unknown Sacagawea".
 3. CONFIDENCE: Rate your confidence for each coin as "high", "medium", or "low".
 4. GROUPING: If the coins appear to be physically together (in a holder, case,
    plastic sleeve, display card, official mint packaging, etc.), set "appears_grouped": true
@@ -6772,6 +6784,7 @@ async def identify_coin_photo(
     rev_b64      = ""
 
     if save_to_collection:
+        check_and_enforce_coin_limit(user_email)
         ts = int(__import__("time").time())
         try:
             gcs_obv_uri = _upload_to_gcs(
@@ -6790,9 +6803,9 @@ async def identify_coin_photo(
         except Exception as e:
             logger.warning(f"Coin ID GCS upload warning: {e}")
 
-        # Build base64 thumbnails for immediate Flutter display
-        obv_b64 = f"data:{obv_mime};base64," + base64.b64encode(obv_bytes).decode()
-        rev_b64 = (f"data:{rev_mime};base64," + base64.b64encode(rev_bytes).decode()) if not single_image_mode else ""
+        # Build compact JPEG thumbnails (< 60 KB each) for immediate Flutter display (AI-1)
+        obv_b64 = _make_jpeg_thumbnail_b64(obv_bytes)
+        rev_b64 = _make_jpeg_thumbnail_b64(rev_bytes) if not single_image_mode else ""
 
         coin_doc = {
             **ai_coin,
@@ -6803,6 +6816,7 @@ async def identify_coin_photo(
             "image_url_reverse_gcs": gcs_rev_uri,
             "Added":                 firestore.SERVER_TIMESTAMP,
         }
+        coin_doc = _guard_firestore_doc_size(coin_doc, max_bytes=850_000)
 
         from services.duplicate_check import check_and_flag_duplicate
         coins_ref = db.collection(f"users/{user_email}/coins")
@@ -6825,6 +6839,185 @@ async def identify_coin_photo(
         "reverse_b64":    rev_b64,
         "gcs_obverse":    gcs_obv_uri,
         "gcs_reverse":    gcs_rev_uri,
+    }
+
+
+def _make_jpeg_thumbnail_b64(
+    img_bytes: bytes,
+    max_dim: int = 400,
+    quality: int = 75,
+    max_b64_bytes: int = 60_000,
+) -> str:
+    """Downscale image bytes to a compact JPEG data URI (< 60 KB) for Firestore safety (AI-1)."""
+    if not img_bytes:
+        return ""
+    try:
+        from PIL import Image
+        buf = io.BytesIO(img_bytes)
+        with Image.open(buf) as im:
+            im = im.convert("RGB")
+            im.thumbnail((max_dim, max_dim))
+            out = io.BytesIO()
+            im.save(out, format="JPEG", quality=quality, optimize=True)
+            b64 = base64.b64encode(out.getvalue()).decode("ascii")
+            uri = f"data:image/jpeg;base64,{b64}"
+            if len(uri.encode("utf-8")) > max_b64_bytes:
+                return ""
+            return uri
+    except Exception as exc:
+        logger.warning(f"Thumbnail generation skipped: {exc}")
+        return ""
+
+
+def _guard_firestore_doc_size(coin_doc: dict, max_bytes: int = 850_000) -> dict:
+    """Ensure Firestore document stays safely under 1 MiB (850 KB guard); strip inline b64 if needed (AI-1)."""
+    def _approx_size(d: dict) -> int:
+        safe = {}
+        for k, v in d.items():
+            if isinstance(v, (str, int, float, bool, list, dict)) or v is None:
+                safe[k] = v
+            else:
+                safe[k] = str(v)
+        return len(json.dumps(safe, default=str).encode("utf-8"))
+
+    if _approx_size(coin_doc) <= max_bytes:
+        return coin_doc
+    trimmed = dict(coin_doc)
+    trimmed["image_url_obverse"] = ""
+    trimmed["image_url_reverse"] = ""
+    return trimmed
+
+
+@app.post("/api/photo_id/save")
+async def save_photo_id_coin(
+    user_email:               str                  = Form(...),
+    image_a:                  Optional[UploadFile] = File(None),
+    image_b:                  Optional[UploadFile] = File(None),
+    override_year:            Optional[str]        = Form(None),
+    override_denom:           Optional[str]        = Form(None),
+    override_series:          Optional[str]        = Form(None),
+    override_theme:           Optional[str]        = Form(None),
+    override_mint:            Optional[str]        = Form(None),
+    override_grade:           Optional[str]        = Form(None),
+    override_metal:           Optional[str]        = Form(None),
+    override_variety:         Optional[str]        = Form(None),
+    override_cost:            Optional[str]        = Form(None),
+    override_storage:         Optional[str]        = Form(None),
+    override_notes:           Optional[str]        = Form(None),
+    override_grading_service: Optional[str]        = Form(None),
+    override_cert_number:     Optional[str]        = Form(None),
+    ai_estimated_value:       Optional[str]        = Form(None),
+    numismatic_report:        Optional[str]        = Form(None),
+    ai_confidence:            Optional[str]        = Form(None),
+    authorization:            Optional[str]        = Header(None),
+    _user:                    dict                 = Depends(get_current_user),
+):
+    """
+    Fast-path save for AI Photo ID (AI-1): persists already-identified + user-edited
+    fields without re-running Gemini Vision, enforces tier_gatekeeper coin limits,
+    uploads full-res photos to GCS, and enforces the 850 KB Firestore doc-size guard.
+    """
+    owner_key = _authenticate_request(authorization, user_email, current_user=_user)
+    user_email = owner_key
+
+    # Preserve tier_gatekeeper.py coin limit enforcement
+    check_and_enforce_coin_limit(user_email)
+
+    obv_bytes = await image_a.read() if image_a is not None else b""
+    obv_mime = (image_a.content_type or "image/jpeg") if image_a is not None else "image/jpeg"
+    if obv_bytes:
+        converted_a, cmime_a = _convert_heic_to_jpeg(obv_bytes)
+        if cmime_a:
+            obv_bytes, obv_mime = converted_a, cmime_a
+
+    rev_bytes = await image_b.read() if image_b is not None else b""
+    rev_mime = (image_b.content_type or "image/jpeg") if image_b is not None else "image/jpeg"
+    if rev_bytes:
+        converted_b, cmime_b = _convert_heic_to_jpeg(rev_bytes)
+        if cmime_b:
+            rev_bytes, rev_mime = converted_b, cmime_b
+
+    coin_id = str(uuid.uuid4())
+    ts = int(__import__("time").time())
+    gcs_obv_uri = ""
+    gcs_rev_uri = ""
+    try:
+        if obv_bytes:
+            gcs_obv_uri = _upload_to_gcs(
+                obv_bytes,
+                f"users/{user_email}/photo_id/{coin_id}_obverse_{ts}.jpg",
+                obv_mime,
+            )
+        if rev_bytes:
+            gcs_rev_uri = _upload_to_gcs(
+                rev_bytes,
+                f"users/{user_email}/photo_id/{coin_id}_reverse_{ts}.jpg",
+                rev_mime,
+            )
+        elif gcs_obv_uri:
+            gcs_rev_uri = gcs_obv_uri
+    except Exception as exc:
+        logger.warning(f"Photo ID fast-save GCS upload warning: {exc}")
+
+    obv_b64 = _make_jpeg_thumbnail_b64(obv_bytes) if obv_bytes else ""
+    rev_b64 = _make_jpeg_thumbnail_b64(rev_bytes) if rev_bytes else ""
+
+    norm_denom = (override_denom or "").strip() or "Coin"
+    ai_coin = {
+        "Year":                 (override_year or "").strip(),
+        "Denomination":         norm_denom,
+        "Program/Series":       (override_series or "").strip(),
+        "Theme/Subject":        (override_theme or "").strip(),
+        "Mint Mark":            (override_mint or "").strip(),
+        "Condition":            (override_grade or "").strip() or "Ungraded / Raw",
+        "Grading Service":      (override_grading_service or "").strip(),
+        "Certification Number": (override_cert_number or "").strip(),
+        "cert_number":          (override_cert_number or "").strip(),
+        "Metal Content":        (override_metal or "").strip(),
+        "Variety":              (override_variety or "").strip(),
+        "AI Estimated Value":   (ai_estimated_value or "").strip() or "Pending",
+        "Numismatic Report":    (numismatic_report or "").strip(),
+        "Cost":                 (override_cost or "").strip() or "$0.00",
+        "Storage Location":     (override_storage or "").strip(),
+        "Personal Notes":       (override_notes or "").strip(),
+        "Quantity":             1,
+        "ai_confidence":        (ai_confidence or "").strip(),
+        "source":               "AI Photo Identifier",
+        "deep_dive_status":     "PENDING",
+        "save_path":            "photo_id_fast_save",
+    }
+    ai_coin = normalize_coin_fields(ai_coin)
+
+    coin_doc = {
+        **ai_coin,
+        "id":                    coin_id,
+        "image_url_obverse":     obv_b64,
+        "image_url_reverse":     rev_b64,
+        "image_url_obverse_gcs": gcs_obv_uri,
+        "image_url_reverse_gcs": gcs_rev_uri,
+        "Added":                 firestore.SERVER_TIMESTAMP,
+    }
+    coin_doc = _guard_firestore_doc_size(coin_doc, max_bytes=850_000)
+
+    from services.duplicate_check import check_and_flag_duplicate
+    coins_ref = db.collection(f"users/{user_email}/coins")
+    if check_and_flag_duplicate(coins_ref, coin_doc):
+        ai_coin["possible_duplicate"] = True
+        ai_coin["duplicate_flag"] = coin_doc.get("duplicate_flag")
+
+    try:
+        coins_ref.document(coin_id).set(coin_doc)
+    except Exception as exc:
+        logger.error(f"Photo ID fast-save Firestore error: {exc}")
+        raise HTTPException(status_code=502, detail="Could not persist coin to database. Please retry.")
+
+    return {
+        "coin_id":     coin_id,
+        "doc_id":      coin_id,
+        "saved":       True,
+        "coin":        ai_coin,
+        "gcs_obverse": gcs_obv_uri,
+        "gcs_reverse": gcs_rev_uri,
     }
 
 
@@ -8487,7 +8680,7 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                             # F2: route facility vs mark by value; dual-write mint + mint_mark + legacy.
                             apply_imported_mint_fields(doc)
 
-                        for fld in ('Cost', 'Denomination'):
+                        for fld in ('Cost',):
                             val = doc.get(fld)
                             if isinstance(val, str) and val.startswith('$'):
                                 doc[fld] = val[1:]
@@ -8542,14 +8735,32 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                         if not is_currency:
                             doc['item_type'] = _classify_item_type(doc)
 
+                        _doc_it = str(doc.get('item_type') or 'coin').strip().lower()
+                        if _doc_it == 'paper_currency':
+                            _target_ref = db.collection(f"users/{owner_key}/currency")
+                        elif _doc_it in ('medal', 'token', 'bar', 'exonumia', 'other'):
+                            _target_ref = db.collection(f"users/{owner_key}/world_items")
+                        else:
+                            _target_ref = col_ref
+
                         doc_qty = 1
                         try:
                             doc_qty = max(1, min(int(doc.get("Quantity") or doc.get("quantity") or doc.get("Qty") or doc.get("qty") or 1), 100))
                         except Exception:
                             doc_qty = 1
 
+                        try:
+                            _raw_cost = str(doc.get('Cost') or doc.get('Purchase Cost') or '0').replace('$', '').replace(',', '').strip()
+                            _unit_cost = float(_raw_cost) if _raw_cost else 0.0
+                            if _unit_cost > 0:
+                                summary["total_purchase_value"] = round(
+                                    float(summary.get("total_purchase_value") or 0.0) + (_unit_cost * doc_qty), 2
+                                )
+                        except Exception:
+                            pass
+
                         for _ in range(doc_qty):
-                            doc_ref = col_ref.document(str(uuid.uuid4()))
+                            doc_ref = _target_ref.document(str(uuid.uuid4()))
                             batch.set(doc_ref, dict(doc))
                             new_coin_ids.append(doc_ref.id)
                             count += 1
