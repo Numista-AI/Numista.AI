@@ -7,17 +7,25 @@ import '../widgets/morgan_greeter.dart';
 /// The [onDone] callback accepts an optional route string:
 ///   - non-null  → navigate to that BaseLayout route after dismissal
 ///   - null      → just enter the app on the Home Dashboard
-class WelcomeScreen extends StatelessWidget {
+class WelcomeScreen extends StatefulWidget {
   /// Called when Morgan routes the user somewhere (or they dismiss).
-  /// The parent (main.dart) calls setState(_welcomeDone = true).
+  /// The parent (main.dart / AuthGate) calls setState(_welcomeDone = true).
   final VoidCallback onDone;
 
   /// Optionally carry the chosen route up to BaseLayout.
   /// Set by the MorganGreeter tile tap, consumed in BaseLayout.initState.
   static String? pendingRoute;
   static String? pendingTabName;
+  static bool pendingShowChooser = false;
 
-  const WelcomeScreen({super.key, required this.onDone});
+  @visibleForTesting
+  final bool? initialShowSubMenu;
+
+  const WelcomeScreen({
+    super.key,
+    required this.onDone,
+    this.initialShowSubMenu,
+  });
 
   /// Returns true whenever Morgan should greet the user on startup.
   ///
@@ -25,11 +33,26 @@ class WelcomeScreen extends StatelessWidget {
   /// Users can opt out via Morgan settings → "Don't greet me on startup".
   /// This replaces the old "only show on first visit / empty collection" logic.
   static Future<bool> shouldShow() async {
+    if (pendingShowChooser) return true;
     if (pendingRoute != null) return false;
     return MorganGreeter.shouldShow();
   }
 
   static Future<void> markSeen() => MorganGreeter.markSeen();
+
+  @override
+  State<WelcomeScreen> createState() => _WelcomeScreenState();
+}
+
+class _WelcomeScreenState extends State<WelcomeScreen> {
+  late final bool _showSubMenu;
+
+  @override
+  void initState() {
+    super.initState();
+    _showSubMenu = widget.initialShowSubMenu ?? WelcomeScreen.pendingShowChooser;
+    WelcomeScreen.pendingShowChooser = false;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -38,11 +61,12 @@ class WelcomeScreen extends StatelessWidget {
     // so BaseLayout.initState() can deep-link to it, then call onDone() to
     // dismiss this screen and enter the main app.
     return MorganGreeter(
-      isFirstVisit: true,
+      isFirstVisit: !_showSubMenu,
+      initialShowSubMenu: _showSubMenu,
       onAction: (route, tabName) {
-        pendingRoute = route;   // consumed by BaseLayout
-        pendingTabName = tabName; // consumed by BaseLayout
-        onDone();               // triggers main.dart setState → BaseLayout
+        WelcomeScreen.pendingRoute = route;   // consumed by BaseLayout
+        WelcomeScreen.pendingTabName = tabName; // consumed by BaseLayout
+        widget.onDone();               // triggers AuthGate setState → BaseLayout
       },
     );
   }

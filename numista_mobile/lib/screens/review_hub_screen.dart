@@ -18,7 +18,10 @@ import '../widgets/morgan_owl_avatar.dart';
 String formatCurrency(num amount) => ReviewHubScreen.formatCurrency(amount);
 
 class ReviewHubScreen extends StatefulWidget {
-  const ReviewHubScreen({super.key});
+  @visibleForTesting
+  final List<Map<String, dynamic>>? testReviewDocs;
+
+  const ReviewHubScreen({super.key, this.testReviewDocs});
 
   /// Format user-facing snackbar message after committing review items
   static String formatCommitSnackbar({
@@ -126,14 +129,114 @@ class ReviewHubScreen extends StatefulWidget {
     return true;
   }
 
+  /// Combined 26 Nov + R2 data-quality gate (D11):
+  /// Fails closed if Mint Mark is missing on a US issue without verified NMM exemption,
+  /// if Program/Series and Theme/Subject are near-duplicates, or if Condition copies Strike Type.
+  static bool passesDataQualityGate(Map<String, dynamic> data) {
+    final hasIdentity = data.containsKey('Year') ||
+        data.containsKey('year') ||
+        data.containsKey('Denomination') ||
+        data.containsKey('denomination') ||
+        data.containsKey('Mint Mark') ||
+        data.containsKey('mint_mark') ||
+        data.containsKey('mint');
+
+    final denomLower = (data['Denomination'] ?? data['denomination'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final strikeLower = (data['Strike Type'] ?? data['strike_type'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final seriesRaw = (data['Program/Series'] ?? data['program_series'] ?? '')
+        .toString()
+        .trim();
+    final themeRaw = (data['Theme/Subject'] ?? data['theme_subject'] ?? '')
+        .toString()
+        .trim();
+    final condLower = (data['Condition'] ?? data['condition'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+
+    if (hasIdentity) {
+      final countryLower = (data['Country'] ?? data['country'] ?? 'United States')
+          .toString()
+          .trim()
+          .toLowerCase();
+      final isUs = countryLower.isEmpty ||
+          countryLower == 'usa' ||
+          countryLower == 'us' ||
+          countryLower == 'united states';
+      final mm = MintHelpers.readMintMark(data);
+      final verifiedNone = data['mint_mark_verified_none'] == true;
+      if (isUs && mm.isEmpty && !verifiedNone) {
+        final yrMatch = RegExp(r'\b(1\d{3}|20\d{2})\b')
+            .firstMatch((data['Year'] ?? data['year'] ?? '').toString());
+        final yrInt = yrMatch != null ? int.tryParse(yrMatch.group(1)!) : null;
+        final isProofSet1968Plus = denomLower == 'set' &&
+            (strikeLower.contains('proof') ||
+                seriesRaw.toLowerCase().contains('proof') ||
+                themeRaw.toLowerCase().contains('proof')) &&
+            (yrInt == null || yrInt >= 1968);
+        final isModernUs = yrInt != null && yrInt >= 1980;
+        final facilityLower = MintHelpers.readMintFacility(data).toLowerCase();
+        final isExemptNmm = MintHelpers.isWestPointNmm(
+              year: (data['Year'] ?? data['year'] ?? '').toString(),
+              series: seriesRaw,
+              denomination: denomLower,
+              variety: (data['Variety'] ?? '').toString(),
+              strikeType: strikeLower,
+              retailerItemNo: (data['retailer_item_num'] ??
+                      data['item_number'] ??
+                      data['Retailer Item No.'] ??
+                      '')
+                  .toString(),
+              country: countryLower,
+            ) ||
+            (facilityLower.contains('philadelphia') &&
+                (strikeLower.contains('reverse proof') ||
+                    strikeLower.contains('enhanced')));
+        if (isProofSet1968Plus || (isModernUs && !isExemptNmm)) {
+          return false;
+        }
+      }
+    }
+
+    if (seriesRaw.isNotEmpty && themeRaw.isNotEmpty) {
+      final sNorm = seriesRaw.replaceAll(RegExp(r'\s+\d+$'), '').trim().toLowerCase();
+      final tNorm = themeRaw.replaceAll(RegExp(r'\s+\d+$'), '').trim().toLowerCase();
+      if (sNorm == tNorm || seriesRaw.toLowerCase() == themeRaw.toLowerCase()) {
+        return false;
+      }
+    }
+
+    if (condLower.isNotEmpty &&
+        strikeLower.isNotEmpty &&
+        condLower == strikeLower &&
+        (condLower == 'proof' ||
+            condLower == 'pr' ||
+            condLower == 'pf' ||
+            denomLower == 'set')) {
+      return false;
+    }
+
+    return true;
+  }
+
   @visibleForTesting
   static Widget buildConfidenceOrNeedsReviewBadge(
     Map<String, dynamic> data, {
     double confidence = 1.0,
   }) {
+    final hasExplicitConfidence =
+        data['confidence_score'] != null || data['composite_confidence'] != null;
     final needsReview = !passesMathSanityCheck(data) ||
+        !passesDataQualityGate(data) ||
         data['review_needed'] == true ||
-        data['status'] == 'quarantined';
+        data['status'] == 'quarantined' ||
+        (!hasExplicitConfidence && confidence < 0.999);
     final Color color = needsReview
         ? Colors.amber.shade800
         : (confidence < 0.85 ? Colors.orange : Colors.green);
@@ -163,15 +266,18 @@ class ReviewHubScreen extends StatefulWidget {
         status == 'superseded' ||
         status == 'committed' ||
         reviewNeeded ||
-        !passesMathSanityCheck(data)) {
+        !passesMathSanityCheck(data) ||
+        !passesDataQualityGate(data)) {
       return false;
     }
-    double conf = 1.0;
+    final raw = data['confidence_score'] ?? data['composite_confidence'];
+    if (raw == null) return false;
     try {
-      final raw = data['confidence_score'] ?? data['composite_confidence'];
-      if (raw != null) conf = (raw as num).toDouble();
-    } catch (_) {}
-    return conf >= 0.999;
+      final conf = (raw as num).toDouble();
+      return conf >= 0.999;
+    } catch (_) {
+      return false;
+    }
   }
 
   @override
@@ -835,8 +941,8 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
     Map<String, dynamic> data, {
     DocumentReference<Map<String, dynamic>>? docRef,
   }) {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user == null || user.email == null) return;
+    final user = widget.testReviewDocs != null ? null : FirebaseAuth.instance.currentUser;
+    if (widget.testReviewDocs == null && (user == null || user.email == null)) return;
 
     final initialValues = ReviewFieldKeys.extractInitialReviewValues(data);
     final controllers = <String, TextEditingController>{
@@ -846,13 +952,17 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
 
     final rawFeeVal = data['allocated_fees'] ?? data['Allocated Fees'] ?? data['shipping_fee'] ?? data['Fee'] ?? data['fee'] ?? 0.0;
     final feeNum = (rawFeeVal is num) ? rawFeeVal.toDouble() : (double.tryParse(rawFeeVal.toString().replaceAll('\$', '').trim()) ?? 0.0);
+    final qtyRaw = data['Quantity'] ?? data['quantity'] ?? data['qty'] ?? 1;
+    final cleanQty = int.tryParse(qtyRaw.toString()) ?? 1;
     final setCostLabel = (data['set_cost_label'] ?? '').toString().trim();
-    final targetRef = docRef ??
-        FirebaseFirestore.instance
-            .collection('users')
-            .doc(user.email!.trim().toLowerCase())
-            .collection('review_queue')
-            .doc(docId);
+    final DocumentReference<Map<String, dynamic>>? targetRef = docRef ??
+        (user?.email != null
+            ? FirebaseFirestore.instance
+                .collection('users')
+                .doc(user!.email!.trim().toLowerCase())
+                .collection('review_queue')
+                .doc(docId)
+            : null);
 
     bool isSaving = false;
     bool programFieldInitialized = false;
@@ -958,7 +1068,9 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
                                   child: Text(
                                     [
                                       if (setCostLabel.isNotEmpty) 'Package/Roll: $setCostLabel',
-                                      'Fee: \$${feeNum.toStringAsFixed(2)}',
+                                      (cleanQty > 1 && feeNum > 0)
+                                          ? 'Order Fee: \$${formatCurrency(feeNum)} (\$${formatCurrency(feeNum / cleanQty)}/ea)'
+                                          : 'Fee: \$${formatCurrency(feeNum)}',
                                     ].join('  •  '),
                                     style: const TextStyle(color: Color(0xFFD4AF37), fontSize: 12, fontWeight: FontWeight.w600),
                                   ),
@@ -1222,6 +1334,10 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
                                 updates['mint'] = resolvedMint.mint;
                                 updates['mint_mark'] = resolvedMint.mintMark;
                                 updates['Mint Mark'] = resolvedMint.mintMark;
+                                if (targetRef == null || user?.email == null) {
+                                  nav.pop();
+                                  return;
+                                }
                                 await targetRef.update(updates);
                                 final bulkUpdates = <String, dynamic>{};
                                 final loc = (updates['Storage Location'] ?? updates['storage_location'])?.toString().trim();
@@ -1241,7 +1357,7 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
                                     Uri.parse("$_apiUrl/api/review/bulk_update"),
                                     headers: {"Content-Type": "application/json"},
                                     body: jsonEncode({
-                                      "user_email": user.email,
+                                      "user_email": user!.email,
                                       "review_ids": [docId],
                                       "updates": bulkUpdates,
                                     }),
@@ -1299,6 +1415,10 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
                               );
                               setDialogState(() => isSaving = true);
                               try {
+                                if (targetRef == null || user?.email == null) {
+                                  nav.pop();
+                                  return;
+                                }
                                 // Save dirty edits first (skip no-op update)
                                 if (updates.isNotEmpty) {
                                   await targetRef.update(updates);
@@ -1322,7 +1442,7 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
                                     Uri.parse("$_apiUrl/api/review/bulk_update"),
                                     headers: {"Content-Type": "application/json"},
                                     body: jsonEncode({
-                                      "user_email": user.email,
+                                      "user_email": user!.email,
                                       "review_ids": [docId],
                                       "updates": bulkUpdates2,
                                     }),
@@ -1337,7 +1457,7 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
                                   Uri.parse("$_apiUrl/api/review/commit"),
                                   headers: {"Content-Type": "application/json"},
                                   body: jsonEncode({
-                                    "user_email": user.email!.trim().toLowerCase(),
+                                    "user_email": user!.email!.trim().toLowerCase(),
                                     "review_ids": [docId],
                                   }),
                                 );
@@ -1548,8 +1668,109 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
   // ─── Build ────────────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user == null) return const Center(child: Text("Please sign in."));
+    final testDocs = widget.testReviewDocs;
+    final user = testDocs != null ? null : FirebaseAuth.instance.currentUser;
+    if (testDocs == null && user == null) return const Center(child: Text("Please sign in."));
+
+    Widget buildBodyFromEntries(List<({String id, Map<String, dynamic> data, DocumentReference<Map<String, dynamic>>? docRef})> docs) {
+      if (docs.isEmpty) {
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(40),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  width: 80, height: 80,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF22C55E).withAlpha(20),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(Icons.check_circle_outline_rounded,
+                      size: 48, color: Color(0xFF22C55E)),
+                ),
+                const SizedBox(height: 20),
+                const Text('All Caught Up!',
+                    style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF1E293B))),
+                const SizedBox(height: 8),
+                const Text(
+                  'No items waiting for review.\nScan an invoice or photograph a coin to add coins here.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                      color: Color(0xFF64748B),
+                      height: 1.5,
+                      fontSize: 14),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+
+      return ListView.builder(
+        padding: const EdgeInsets.all(16),
+        itemCount: docs.length + 1,
+        itemBuilder: (context, index) {
+          if (index == 0) {
+            return _buildMorganGuideBanner();
+          }
+          try {
+            final entry = docs[index - 1];
+            final data = entry.data;
+            final id = entry.id;
+            final isSelected = _selectedIds.contains(id);
+            final itemType = (data['item_type'] ?? 'coin').toString().toLowerCase();
+            final isSet = itemType == 'set';
+
+            // Safe confidence parsing — never default missing confidence to 100%
+            double confidence = 0.0;
+            try {
+              final raw = data['confidence_score'] ?? data['composite_confidence'];
+              if (raw != null) confidence = (raw as num).toDouble();
+            } catch (_) {}
+
+            if (isSet) {
+              return _buildSetCard(id, data, isSelected);
+            }
+
+            return _buildCoinCard(
+              id,
+              data,
+              isSelected,
+              confidence,
+              itemType,
+              docRef: entry.docRef,
+            );
+          } catch (e) {
+            return Card(
+              color: Colors.red.shade50,
+              margin: const EdgeInsets.only(bottom: 12),
+              child: ListTile(
+                leading: const Icon(Icons.error_outline, color: Colors.red),
+                title: const Text('Item Rendering Warning', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.red)),
+                subtitle: Text(NumistaErrorHelper.toUserFriendly(e, fallback: 'Unable to render this item.'), style: const TextStyle(fontSize: 12)),
+              ),
+            );
+          }
+        },
+      );
+    }
+
+    final List<({String id, Map<String, dynamic> data, DocumentReference<Map<String, dynamic>>? docRef})>? staticPending =
+        testDocs == null
+            ? null
+            : [
+                for (int i = 0; i < testDocs.length; i++)
+                  if ((testDocs[i]['status'] ?? 'pending').toString().toLowerCase() == 'pending')
+                    (
+                      id: (testDocs[i]['id'] ?? 'test_$i').toString(),
+                      data: testDocs[i],
+                      docRef: null,
+                    ),
+              ];
 
     return Scaffold(
       backgroundColor: const Color(0xFFF0F2F6),
@@ -1560,10 +1781,39 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
           children: [
             const Text('Review Hub', style: TextStyle(color: Color(0xFF31333F), fontWeight: FontWeight.w900, fontStyle: FontStyle.italic)),
             const Spacer(),
-            StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            if (staticPending != null)
+              Builder(builder: (context) {
+                if (staticPending.isEmpty) return const SizedBox.shrink();
+                final allSelected = _selectedIds.length == staticPending.length;
+                return Row(
+                  children: [
+                    const Text('Select All', style: TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+                    SizedBox(
+                      width: 48,
+                      height: 48,
+                      child: Checkbox(
+                        materialTapTargetSize: MaterialTapTargetSize.padded,
+                        value: allSelected,
+                        activeColor: const Color(0xFFF63366),
+                        onChanged: (val) {
+                          setState(() {
+                            if (val == true) {
+                              _selectedIds.addAll(staticPending.map((d) => d.id));
+                            } else {
+                              _selectedIds.clear();
+                            }
+                          });
+                        },
+                      ),
+                    ),
+                  ],
+                );
+              })
+            else
+              StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
                 stream: FirebaseFirestore.instance
                     .collection('users')
-                    .doc(user.email!)
+                    .doc(user!.email!)
                     .collection('review_queue')
                     .snapshots(),
                 builder: (context, snapshot) {
@@ -1608,22 +1858,10 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
             icon: const Icon(Icons.receipt_long_outlined, color: Color(0xFF475569)),
             onPressed: _showPaperTrailDialog,
           ),
-          StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-            stream: FirebaseFirestore.instance
-                .collection('users')
-                .doc(user.email!)
-                .collection('review_queue')
-                .snapshots(),
-            builder: (context, snapshot) {
-              final rawDocs = snapshot.data?.docs ?? [];
-              final docs = rawDocs.where((d) {
-                final status = (d.data()['status'] ?? 'pending').toString().toLowerCase();
-                return status == 'pending';
-              }).toList();
-              final highConfCount = docs.where((d) => ReviewHubScreen.isHighConfidenceItem(d.data())).length;
-
+          if (staticPending != null)
+            Builder(builder: (context) {
+              final highConfCount = staticPending.where((d) => ReviewHubScreen.isHighConfidenceItem(d.data)).length;
               if (highConfCount == 0) return const SizedBox.shrink();
-
               return Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
                 child: ElevatedButton.icon(
@@ -1636,11 +1874,44 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
                   ),
                   icon: const Icon(Icons.auto_awesome, size: 16, color: Color(0xFFFFD700)),
                   label: Text('Add All with 100% AI Confidence ($highConfCount)', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  onPressed: () => _commitHighConfidence(docs),
+                  onPressed: () {},
                 ),
               );
-            },
-          ),
+            })
+          else
+            StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              stream: FirebaseFirestore.instance
+                  .collection('users')
+                  .doc(user!.email!)
+                  .collection('review_queue')
+                  .snapshots(),
+              builder: (context, snapshot) {
+                final rawDocs = snapshot.data?.docs ?? [];
+                final docs = rawDocs.where((d) {
+                  final status = (d.data()['status'] ?? 'pending').toString().toLowerCase();
+                  return status == 'pending';
+                }).toList();
+                final highConfCount = docs.where((d) => ReviewHubScreen.isHighConfidenceItem(d.data())).length;
+
+                if (highConfCount == 0) return const SizedBox.shrink();
+
+                return Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF0F172A),
+                      foregroundColor: const Color(0xFFFFD700),
+                      side: const BorderSide(color: Color(0xFFC9A227)),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                    icon: const Icon(Icons.auto_awesome, size: 16, color: Color(0xFFFFD700)),
+                    label: Text('Add All with 100% AI Confidence ($highConfCount)', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                    onPressed: () => _commitHighConfidence(docs),
+                  ),
+                );
+              },
+            ),
           if (_selectedIds.isNotEmpty) ...[
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
@@ -1681,135 +1952,58 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
       ),
       body: Stack(
         children: [
-          StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-            stream: FirebaseFirestore.instance
-                .collection('users')
-                .doc(user.email!)
-                .collection('review_queue')
-                .snapshots(),
-            builder: (context, snapshot) {
-              if (snapshot.hasError) {
-                return Center(
-                  child: Column(mainAxisSize: MainAxisSize.min, children: const [
-                    Icon(Icons.cloud_off_rounded, size: 40, color: Colors.red),
-                    SizedBox(height: 12),
-                    Text('Couldn\'t load review queue.',
-                        style: TextStyle(fontWeight: FontWeight.w600, fontSize: 16, color: Color(0xFF1E293B))),
-                    SizedBox(height: 4),
-                    Text('Check your connection and try again.',
-                        style: TextStyle(color: Color(0xFF64748B))),
-                  ]),
-                );
-              }
-              if (snapshot.connectionState == ConnectionState.waiting) {
-                return const Center(child: CircularProgressIndicator(color: Color(0xFFD4A843)));
-              }
-
-              final rawDocs = (snapshot.data?.docs.toList() ?? []);
-              final docs = rawDocs.where((d) {
-                final status = (d.data()['status'] ?? 'pending').toString().toLowerCase();
-                return status == 'pending';
-              }).toList();
-              docs.sort((a, b) {
-                final aData = a.data();
-                final bData = b.data();
-                final aTime = aData['created_at'];
-                final bTime = bData['created_at'];
-                if (aTime == null && bTime == null) return 0;
-                if (aTime == null) return 1;
-                if (bTime == null) return -1;
-                if (aTime is Timestamp && bTime is Timestamp) {
-                  return bTime.compareTo(aTime);
+          if (staticPending != null)
+            buildBodyFromEntries(staticPending)
+          else
+            StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              stream: FirebaseFirestore.instance
+                  .collection('users')
+                  .doc(user!.email!)
+                  .collection('review_queue')
+                  .snapshots(),
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return Center(
+                    child: Column(mainAxisSize: MainAxisSize.min, children: const [
+                      Icon(Icons.cloud_off_rounded, size: 40, color: Colors.red),
+                      SizedBox(height: 12),
+                      Text('Couldn\'t load review queue.',
+                          style: TextStyle(fontWeight: FontWeight.w600, fontSize: 16, color: Color(0xFF1E293B))),
+                      SizedBox(height: 4),
+                      Text('Check your connection and try again.',
+                          style: TextStyle(color: Color(0xFF64748B))),
+                    ]),
+                  );
                 }
-                return 0;
-              });
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const Center(child: CircularProgressIndicator(color: Color(0xFFD4A843)));
+                }
 
-              if (docs.isEmpty) {
-                return Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(40),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Container(
-                          width: 80, height: 80,
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF22C55E).withAlpha(20),
-                            shape: BoxShape.circle,
-                          ),
-                          child: const Icon(Icons.check_circle_outline_rounded,
-                              size: 48, color: Color(0xFF22C55E)),
-                        ),
-                        const SizedBox(height: 20),
-                        const Text('All Caught Up!',
-                            style: TextStyle(
-                                fontSize: 22,
-                                fontWeight: FontWeight.bold,
-                                color: Color(0xFF1E293B))),
-                        const SizedBox(height: 8),
-                        const Text(
-                          'No items waiting for review.\nScan an invoice or photograph a coin to add coins here.',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                              color: Color(0xFF64748B),
-                              height: 1.5,
-                              fontSize: 14),
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              }
-
-              return ListView.builder(
-                padding: const EdgeInsets.all(16),
-                itemCount: docs.length + 1,
-                itemBuilder: (context, index) {
-                  if (index == 0) {
-                    return _buildMorganGuideBanner();
+                final rawDocs = (snapshot.data?.docs.toList() ?? []);
+                final docs = rawDocs.where((d) {
+                  final status = (d.data()['status'] ?? 'pending').toString().toLowerCase();
+                  return status == 'pending';
+                }).toList();
+                docs.sort((a, b) {
+                  final aData = a.data();
+                  final bData = b.data();
+                  final aTime = aData['created_at'];
+                  final bTime = bData['created_at'];
+                  if (aTime == null && bTime == null) return 0;
+                  if (aTime == null) return 1;
+                  if (bTime == null) return -1;
+                  if (aTime is Timestamp && bTime is Timestamp) {
+                    return bTime.compareTo(aTime);
                   }
-                  try {
-                    final doc = docs[index - 1];
-                    final data = doc.data();
-                    final id = doc.id;
-                    final isSelected = _selectedIds.contains(id);
-                    final itemType = (data['item_type'] ?? 'coin').toString().toLowerCase();
-                    final isSet = itemType == 'set';
+                  return 0;
+                });
 
-                    // Safe confidence parsing
-                    double confidence = 1.0;
-                    try {
-                      final raw = data['confidence_score'];
-                      if (raw != null) confidence = (raw as num).toDouble();
-                    } catch (_) {}
-
-                    if (isSet) {
-                      return _buildSetCard(id, data, isSelected);
-                    }
-
-                    return _buildCoinCard(
-                      id,
-                      data,
-                      isSelected,
-                      confidence,
-                      itemType,
-                      docRef: doc.reference,
-                    );
-                  } catch (e) {
-                    return Card(
-                      color: Colors.red.shade50,
-                      margin: const EdgeInsets.only(bottom: 12),
-                      child: ListTile(
-                        leading: const Icon(Icons.error_outline, color: Colors.red),
-                        title: const Text('Item Rendering Warning', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.red)),
-                        subtitle: Text(NumistaErrorHelper.toUserFriendly(e, fallback: 'Unable to render this item.'), style: const TextStyle(fontSize: 12)),
-                      ),
-                    );
-                  }
-                },
-              );
-            },
-          ),
+                return buildBodyFromEntries([
+                  for (final doc in docs)
+                    (id: doc.id, data: doc.data(), docRef: doc.reference),
+                ]);
+              },
+            ),
 
           // ── Floating action bar (shown when items are selected) ───────────
           if (_selectedIds.isNotEmpty)
@@ -2213,54 +2407,6 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
                             child: const Text('Set Condition', style: TextStyle(color: Colors.orange, fontSize: 11, fontWeight: FontWeight.bold)),
                           ),
                         ),
-                      if (storageLoc.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(left: 6),
-                          child: InkWell(
-                            onTap: () => _showQuickStorageDialog(id, data, storageLoc),
-                            borderRadius: BorderRadius.circular(6),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF3B82F6).withAlpha(20),
-                                borderRadius: BorderRadius.circular(6),
-                                border: Border.all(color: const Color(0xFF3B82F6).withAlpha(120)),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text('📍 $storageLoc', style: const TextStyle(color: Color(0xFF2563EB), fontSize: 11, fontWeight: FontWeight.w600)),
-                                  const SizedBox(width: 4),
-                                  const Icon(Icons.edit_outlined, size: 11, color: Color(0xFF2563EB)),
-                                ],
-                              ),
-                            ),
-                          ),
-                        )
-                      else
-                        Padding(
-                          padding: const EdgeInsets.only(left: 6),
-                          child: InkWell(
-                            onTap: () => _showQuickStorageDialog(id, data, ''),
-                            borderRadius: BorderRadius.circular(6),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF64748B).withAlpha(15),
-                                borderRadius: BorderRadius.circular(6),
-                                border: Border.all(color: const Color(0xFF64748B).withAlpha(100)),
-                              ),
-                              child: const Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(Icons.add_location_alt_outlined, size: 11, color: Color(0xFF64748B)),
-                                  SizedBox(width: 3),
-                                  Text('Storage', style: TextStyle(color: Color(0xFF64748B), fontSize: 11, fontWeight: FontWeight.w600)),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
                       _buildMemoryAssistedBadge(data),
                       const Spacer(),
                       // item_type badge (only shown for non-coin types)
@@ -2298,6 +2444,7 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
                       displayTitle = 'Numismatic Item';
                     }
                     final needsReview = !ReviewHubScreen.passesMathSanityCheck(data) ||
+                        !ReviewHubScreen.passesDataQualityGate(data) ||
                         data['status'] == 'quarantined' ||
                         data['review_needed'] == true;
                     final reasonText = (data['needs_review_reason'] ?? '').toString().trim();
@@ -2442,9 +2589,15 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
                     }
 
                     final rawFee = data['allocated_fees'] ?? data['Allocated Fees'] ?? data['shipping_fee'] ?? data['Fee'] ?? data['fee'];
-                    final feeStr = rawFee != null
-                        ? (rawFee is num ? '\$${rawFee.toStringAsFixed(2)}' : (rawFee.toString().startsWith('\$') ? rawFee.toString() : '\$$rawFee'))
-                        : '\$0.00';
+                    final feeNum = rawFee == null
+                        ? 0.0
+                        : (rawFee is num
+                            ? rawFee.toDouble()
+                            : (double.tryParse(rawFee.toString().replaceAll('\$', '').trim()) ?? 0.0));
+                    final feeLabel = (cleanQty > 1 && feeNum > 0) ? 'Order Fee' : 'Fee';
+                    final feeStr = (cleanQty > 1 && feeNum > 0)
+                        ? '\$${formatCurrency(feeNum)} (\$${formatCurrency(feeNum / cleanQty)}/ea)'
+                        : '\$${formatCurrency(feeNum)}';
 
                     final isChecklist = data['source_type'] == 'checklist_scan';
                     final sourceLabel = isChecklist ? 'Ingestion Source' : 'Retailer';
@@ -2457,25 +2610,55 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
                         _buildMetaItem(sourceLabel, sourceVal, isChecklist ? Icons.checklist_rtl : Icons.storefront),
                         _buildMetaItem('Invoice #', ((data['retailer_invoice_num'] ?? data['invoice_number'] ?? data['Retailer Invoice #']) ?? 'N/A').toString(), Icons.receipt),
                         _buildMetaItem('Cost', costStr, Icons.attach_money),
-                        _buildMetaItem('Fee', feeStr, Icons.local_shipping_outlined),
+                        _buildMetaItem(feeLabel, feeStr, Icons.local_shipping_outlined, width: (cleanQty > 1 && feeNum > 0) ? 175 : 140),
                         _buildMetaItem('Item #', ((data['retailer_item_num'] ?? data['item_number'] ?? data['Retailer Item No.']) ?? 'N/A').toString(), Icons.tag),
                         _buildMetaItem('QTY', cleanQty.toString(), Icons.numbers),
                         _buildMetaItem('Date', (data['purchase_date'] ?? data['Purchase Date'] ?? 'N/A').toString(), Icons.calendar_today),
                         InkWell(
+                          key: const Key('review_card_storage_control'),
                           onTap: () => _showQuickStorageDialog(id, data, storageLoc),
                           borderRadius: BorderRadius.circular(4),
-                          child: _buildMetaItem('Storage', storageLoc.isNotEmpty ? '$storageLoc ✏️' : '+ Set Location', Icons.inventory_2_outlined),
+                          child: _buildMetaItem(
+                            'Storage',
+                            storageLoc.isNotEmpty
+                                ? '$storageLoc (click to edit)'
+                                : 'Click here to enter storage location',
+                            Icons.inventory_2_outlined,
+                            onTap: () => _showQuickStorageDialog(id, data, storageLoc),
+                            width: 220,
+                            maxLines: 2,
+                          ),
                         ),
                       ],
                     );
                   }(),
-                  const SizedBox(height: 16),
-                  Text(
-                    'Source Desc: "${data['Original Description from source'] ?? 'N/A'}"',
-                    style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12, fontStyle: FontStyle.italic),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  () {
+                    final origDesc = (data['Original Description from source'] ?? '').toString().trim();
+                    final srcLbl = (data['source_label'] ?? '').toString().trim();
+                    final retName = (data['retailer_website'] ?? data['retailer'] ?? data['Retailer/Website'] ?? '').toString().trim();
+                    final retLower = retName.toLowerCase();
+                    final effectiveSrcLabel = srcLbl.isNotEmpty
+                        ? srcLbl
+                        : (retLower.contains('united states mint') || retLower.contains('us mint') || retLower.contains('usmint')
+                            ? 'US Mint Invoice'
+                            : (retName.isNotEmpty && retName.toUpperCase() != 'N/A' ? '$retName Invoice' : ''));
+                    final hasValidDesc = origDesc.isNotEmpty && origDesc.toUpperCase() != 'N/A';
+                    if (!hasValidDesc && effectiveSrcLabel.isEmpty) {
+                      return const SizedBox.shrink();
+                    }
+                    final displayText = hasValidDesc && effectiveSrcLabel.isNotEmpty
+                        ? '$effectiveSrcLabel — "$origDesc"'
+                        : (hasValidDesc ? 'Source Desc: "$origDesc"' : 'Source: $effectiveSrcLabel');
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 16),
+                      child: Text(
+                        displayText,
+                        style: const TextStyle(color: Color(0xFF64748B), fontSize: 12, fontStyle: FontStyle.italic),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    );
+                  }(),
                   if ((data['source_file'] ?? '').toString().isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(top: 6),
@@ -2498,14 +2681,24 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
             ),
             // ── Card Action Buttons ──────────
             Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                Tooltip(
-                  message: 'Edit this coin',
-                  child: IconButton(
-                    icon: const Icon(Icons.edit_note, color: Color(0xFF64748B)),
-                    onPressed: () => _showCoinEditDialog(id, data, docRef: docRef),
+                OutlinedButton.icon(
+                  key: const Key('review_card_edit_btn'),
+                  onPressed: () => _showCoinEditDialog(id, data, docRef: docRef),
+                  icon: const Icon(Icons.edit_outlined, size: 16, color: Color(0xFF334155)),
+                  label: const Text(
+                    'Edit',
+                    style: TextStyle(color: Color(0xFF334155), fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    side: const BorderSide(color: Color(0xFFCBD5E1)),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    minimumSize: const Size(0, 36),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                   ),
                 ),
+                const SizedBox(height: 4),
                 Tooltip(
                   message: 'Delete from review queue',
                   child: IconButton(
@@ -2521,9 +2714,16 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
     );
   }
 
-  Widget _buildMetaItem(String label, String value, IconData icon, {VoidCallback? onTap}) {
+  Widget _buildMetaItem(
+    String label,
+    String value,
+    IconData icon, {
+    VoidCallback? onTap,
+    double width = 140,
+    int maxLines = 1,
+  }) {
     final content = SizedBox(
-      width: 140,
+      width: width,
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -2536,11 +2736,14 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
                 Text(label, style: const TextStyle(fontSize: 10, color: Color(0xFF94A3B8), fontWeight: FontWeight.bold)),
                 Text(
                   value,
+                  maxLines: maxLines,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12,
-                    color: onTap != null && value.startsWith('+') ? const Color(0xFF3B82F6) : const Color(0xFF475569),
+                    color: onTap != null && (value.startsWith('+') || value.startsWith('Click here'))
+                        ? const Color(0xFF2563EB)
+                        : const Color(0xFF475569),
                     fontWeight: FontWeight.w500,
-                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
               ],

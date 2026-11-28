@@ -47,8 +47,9 @@ import '../services/morgan_action_bus.dart';
 import '../services/morgan_proactive_rescue_observer.dart';
 import '../widgets/morgan_spotlight_overlay.dart';
 import '../widgets/morgan_privacy_mask.dart';
-import '../widgets/morgan_settings_panel.dart'
-    show MorganSettingsService, showMorganConsentModalIfNeeded;
+import '../widgets/morgan_settings_panel.dart' show MorganSettingsService;
+import '../widgets/morgan_greeter.dart' show MorganGreeter;
+import '../utils/web_history_helper.dart';
 import 'coin_detail_screen.dart';
 import 'catalog/catalog_browse_screen.dart';
 import '../theme/numista_theme.dart';
@@ -80,9 +81,10 @@ class BaseLayout extends StatefulWidget {
 class _BaseLayoutState extends State<BaseLayout> {
   final GlobalKey _repaintKey = GlobalKey();
   String _activeRoute = 'Home Dashboard';
-  // ITEM 5: Route history for browser back-button support.
-  // Starts with 'Home Dashboard' so Back from the second screen returns Home.
+  // ITEM 5 / R2 D1: Route history for deterministic back-button support.
+  // Starts with 'Home Dashboard' so Back from inner screens walks cleanly.
   final List<String> _routeHistory = ['Home Dashboard'];
+  VoidCallback? _popStateDisposer;
   String _myCollectionTab = 'All';
   // Optional pre-populated AI query — set when the user taps AI Deep Dive
   // on a specific coin. Consumed once and then cleared.
@@ -127,15 +129,14 @@ class _BaseLayoutState extends State<BaseLayout> {
     }
 
     // Desktop: Always open/toggle the SINGLE unified Morgan Co-Pilot window
+    // D7: Never pop the blocking consent AlertDialog on drawer/FAB clicks;
+    // undecided users start in Text-Only Mode with an inline opt-in banner.
     setState(() {
       _isMorganPopoutOpen = gs != null ? true : !_isMorganPopoutOpen;
       if (_isMorganPopoutOpen) {
         _popoutInitialQuery = null;
       }
     });
-    if (_isMorganPopoutOpen) {
-      showMorganConsentModalIfNeeded(context);
-    }
   }
 
   // ── Morgan inline search — called by MorganGuidePanel ─────────────────────
@@ -259,21 +260,47 @@ class _BaseLayoutState extends State<BaseLayout> {
       }
     });
  
-    // ── Morgan deep-link: if the user tapped a tile in the greeter,
-    // navigate directly to that screen instead of Home Dashboard.
+    // ── Morgan deep-link: if the user tapped a tile in the greeter or returned via URL,
+    // navigate directly to that screen AND populate _routeHistory deterministically (D1).
+    final cameFromChooser = MorganGreeter.lastActionFromChooser;
+    MorganGreeter.lastActionFromChooser = false;
     final morganRoute = WelcomeScreen.pendingRoute;
     if (morganRoute != null) {
       WelcomeScreen.pendingRoute = null;  // consume once
-      _activeRoute = morganRoute;
+      final resolved = _resolveRouteAlias(morganRoute);
+      _activeRoute = resolved;
       _addCoinsInitialTabName = WelcomeScreen.pendingTabName;
       WelcomeScreen.pendingTabName = null;
+      _routeHistory
+        ..clear()
+        ..addAll(AppHistoryHelper.buildInitialRouteHistory(
+          resolved,
+          fromChooser: cameFromChooser,
+        ));
     }
 
     // Claim link (#/claim?t=TOKEN): after sign-in, open the Claim tab. The token stays in memory only.
     if (ClaimLinkService.hasPendingToken && !widget.testSkipFirebase && !widget.isDemoMode &&
         !GuestSeedService.isBrowseDemoMode) {
       _activeRoute = 'Claim Transfer';
+      _routeHistory
+        ..clear()
+        ..addAll(AppHistoryHelper.buildInitialRouteHistory('Claim Transfer'));
     }
+
+    AppHistoryHelper.syncWebRouteHistory(
+      _activeRoute,
+      inChooser: _activeRoute == 'Add to Collection',
+      replace: true,
+    );
+    _popStateDisposer = AppHistoryHelper.addPopStateListener(() {
+      if (!mounted) return;
+      if (_routeHistory.length > 1) {
+        _routeHistory.removeLast();
+        final previous = _routeHistory.last;
+        _navigateTo(previous, pushHistory: false);
+      }
+    });
 
     // Load eBay credentials from Firestore into SharedPreferences.
     // Skip in demo mode to enforce zero Firestore network reads.
@@ -312,6 +339,7 @@ class _BaseLayoutState extends State<BaseLayout> {
 
   @override
   void dispose() {
+    _popStateDisposer?.call();
     MorganGuideService.current.removeListener(_onMorganGuideStateChanged);
     super.dispose();
   }
@@ -434,6 +462,16 @@ class _BaseLayoutState extends State<BaseLayout> {
         if (_routeHistory.length > 50) {
           _routeHistory.removeAt(0);
         }
+        AppHistoryHelper.syncWebRouteHistory(
+          resolvedRoute,
+          inChooser: resolvedRoute == 'Add to Collection',
+        );
+      } else if (!pushHistory) {
+        AppHistoryHelper.syncWebRouteHistory(
+          resolvedRoute,
+          inChooser: resolvedRoute == 'Add to Collection',
+          replace: true,
+        );
       }
     });
 
@@ -493,7 +531,6 @@ class _BaseLayoutState extends State<BaseLayout> {
                   _isMorganPopoutOpen = true;
                   _popoutInitialQuery = null;
                 });
-                showMorganConsentModalIfNeeded(context);
               } else {
                 _navigateTo('AI Deepdive');
               }
@@ -542,6 +579,29 @@ class _BaseLayoutState extends State<BaseLayout> {
         return const SettingsScreen();
       case 'Our Team':
         return const OurTeamScreen();
+      case 'Add to Collection':
+        return MorganGreeter(
+          isFirstVisit: false,
+          initialShowSubMenu: true,
+          onBackFromSubMenu: () {
+            if (_routeHistory.length > 1) {
+              _routeHistory.removeLast();
+              _navigateTo(_routeHistory.last, pushHistory: false);
+            } else {
+              _navigateTo('Home Dashboard', pushHistory: false);
+            }
+          },
+          onAction: (route, tabName) {
+            if (route == null || route.isEmpty) {
+              _navigateTo('Home Dashboard');
+            } else {
+              if (tabName != null) {
+                _addCoinsInitialTabName = tabName;
+              }
+              _navigateTo(route);
+            }
+          },
+        );
       case 'Add New Coins':
         final tabName = _addCoinsInitialTabName;
         _addCoinsInitialTabName = null; // consume once
@@ -644,6 +704,7 @@ class _BaseLayoutState extends State<BaseLayout> {
   Widget _wrapBodyWithMaxWidth(Widget body, String route) {
     final double maxWidth;
     switch (route) {
+      case 'Add to Collection':
       case 'Add New Coins':
       case 'Take a photo':
       case 'AI Photo Identification':
@@ -732,7 +793,11 @@ class _BaseLayoutState extends State<BaseLayout> {
           _routeHistory.removeLast();
           final previous = _routeHistory.last;
           _navigateTo(previous, pushHistory: false);
-        } else {
+        } else if (AppHistoryHelper.shouldShowHomeExitToast(
+          activeRoute: _activeRoute,
+          historyLength: _routeHistory.length,
+          inChooser: _activeRoute == 'Add to Collection',
+        )) {
           // At root (Home Dashboard) — show a friendly "use X to close" hint
           // on desktop web instead of silently doing nothing.
           ScaffoldMessenger.of(context).showSnackBar(
@@ -743,6 +808,9 @@ class _BaseLayoutState extends State<BaseLayout> {
               behavior: SnackBarBehavior.floating,
             ),
           );
+        } else {
+          // Failsafe on any off-Home page with empty history: step back to Home Dashboard.
+          _navigateTo('Home Dashboard', pushHistory: false);
         }
       },
       child: rootContent,

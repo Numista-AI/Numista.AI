@@ -807,6 +807,50 @@ class _AiChatScreenState extends State<AiChatScreen> {
                   LinearProgressIndicator(
                     color: _teal, backgroundColor: _surf, minHeight: 2),
 
+                // D7: Non-blocking, dismissible inline Co-Pilot opt-in banner (replaces blocking modal)
+                ListenableBuilder(
+                  listenable: MorganSettingsService.instance,
+                  builder: (context, _) {
+                    final settings = MorganSettingsService.instance;
+                    if (settings.consentDecided || settings.consentBannerDismissed) {
+                      return const SizedBox.shrink();
+                    }
+                    return Container(
+                      key: const Key('morgan_copilot_optin_banner'),
+                      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: _surf,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: _teal.withAlpha(110)),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.visibility_outlined, color: _teal, size: 18),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Text-Only Mode is on. Turn on Screen Vision & Voice?',
+                              style: TextStyle(color: _textPrimary, fontSize: 12),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => settings.acceptFullCopilotConsent(),
+                            child: Text('Turn On', style: TextStyle(color: _teal, fontWeight: FontWeight.bold, fontSize: 12)),
+                          ),
+                          IconButton(
+                            icon: Icon(Icons.close, size: 16, color: _sub),
+                            tooltip: 'Keep Text-Only Mode',
+                            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                            padding: EdgeInsets.zero,
+                            onPressed: () => settings.dismissConsentBanner(),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+
                 // Unified Step Guide, Proactive Rescue & Senior Confirmation Gate Host
                 MorganCopilotBannerHost(
                   activeProposal: _activeGateProposal,

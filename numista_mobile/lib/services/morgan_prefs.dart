@@ -77,7 +77,12 @@ class MorganPrefs {
   static Future<String> getDisplayName() async {
     final saved = await getPreferredName();
     if (saved != null && saved.isNotEmpty) return saved;
-    final user = FirebaseAuth.instance.currentUser;
+    User? user;
+    try {
+      user = FirebaseAuth.instance.currentUser;
+    } catch (_) {
+      user = null;
+    }
     final raw = user?.displayName?.trim().isNotEmpty == true
         ? user!.displayName!.trim()
         : (user?.email?.split('@').first ?? 'there');

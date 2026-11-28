@@ -220,14 +220,17 @@ US_MINT_PRODUCT_CATALOG: Dict[str, Dict[str, Any]] = {
         "image_url_obverse": "https://storage.googleapis.com/numista-reference-library/reference_library/us_mint_official/2026_products/26xe_a.webp",
     },
     "26RG": {
-        "title": "2026 Semiquincentennial Proof Set",
-        "formal_name": "Semiquincentennial Proof Set 2026",
+        "title": "2026 Semiquincentennial (250th Anniversary) 10-Coin Proof Set",
+        "formal_name": "2026 Semiquincentennial (250th Anniversary) 10-Coin Proof Set",
         "year": 2026,
+        "mint_mark": "S",
+        "mint_facility": "San Francisco (S)",
         "denomination": "Set",
-        "program_series": "Proof Sets",
-        "theme_subject": "Semiquincentennial Proof Set",
+        "program_series": "US Mint Annual Proof Sets",
+        "theme_subject": "2026 Semiquincentennial (250th Anniversary) 10-Coin Proof Set",
         "strike_type": "Proof",
-        "condition": "Proof",
+        "condition": "Ungraded (OGP)",
+        "metal_content": "Mixed Clad (Cupronickel / Copper-Plated Zinc / Manganese-Brass)",
         "retailer": "United States Mint",
         "thumbnail_url": "https://storage.googleapis.com/numista-reference-library/reference_library/us_mint_official/2026_products/26rg_b.webp",
         "image_url": "https://storage.googleapis.com/numista-reference-library/reference_library/us_mint_official/2026_products/26rg_b.webp",
@@ -514,10 +517,39 @@ def enrich_us_mint_item(item: Dict[str, Any]) -> Dict[str, Any]:
         if not item.get("Year") or str(item.get("Year")) in ("0", "Unknown", ""):
             item["Year"] = catalog_match["year"]
         
-        # Only override or refine fields if they are generic or empty
-        current_series = str(item.get("Program/Series") or "")
-        if not current_series or "Invoice Import" in current_series or current_series == "USA" or current_series in ("Uncirculated Coin Set", "Uncirculated Coin Sets"):
-            item["Program/Series"] = catalog_match["program_series"]
+        # Strip leaked trailing quantity digits from Program/Series (e.g. "Semiquincentennial Proof Set 2")
+        raw_qty_tok = str(item.get("Quantity") or item.get("quantity") or item.get("qty") or "").strip()
+        current_series = str(item.get("Program/Series") or "").strip()
+        if raw_qty_tok.isdigit() and current_series:
+            stripped_series = re.sub(rf"\s+{re.escape(raw_qty_tok)}$", "", current_series).strip()
+            if stripped_series != current_series:
+                current_series = stripped_series
+                item["Program/Series"] = current_series
+
+        current_theme = str(item.get("Theme/Subject") or "").strip()
+        cat_series = str(catalog_match.get("program_series") or "").strip()
+        cat_theme = str(catalog_match.get("theme_subject") or "").strip()
+        generic_series_names = {
+            "USA",
+            "Uncirculated Coin Set",
+            "Uncirculated Coin Sets",
+            "Proof Set",
+            "Proof Sets",
+            "Semiquincentennial Proof Set",
+        }
+        series_is_duplicate_of_theme = bool(
+            current_series and (
+                current_series.lower() == current_theme.lower()
+                or (cat_theme and current_series.lower() == cat_theme.lower())
+            )
+        )
+        if cat_series and (
+            not current_series
+            or "Invoice Import" in current_series
+            or current_series in generic_series_names
+            or series_is_duplicate_of_theme
+        ):
+            item["Program/Series"] = cat_series
 
         current_denom = str(item.get("Denomination") or "")
         if not current_denom or current_denom in ("Coin", "Dollar", "One Ounce"):
@@ -526,21 +558,51 @@ def enrich_us_mint_item(item: Dict[str, Any]) -> Dict[str, Any]:
         # Plan.v3 C2 / IG-2: Wrap Strike Type / Condition / Metal Content in fill-missing-only guards
         if not item.get("Strike Type") or item.get("Strike Type") in ("Unspecified", "Business", ""):
             item["Strike Type"] = catalog_match.get("strike_type", item.get("Strike Type", "Uncirculated"))
-        if not item.get("Condition") or item.get("Condition") in ("Unspecified", ""):
-            item["Condition"] = catalog_match.get("condition", item.get("Condition", "Uncirculated"))
-        if not item.get("Metal Content") or item.get("Metal Content") in ("Unspecified", ""):
-            item["Metal Content"] = catalog_match.get("metal_content", "99.9% Silver")
-        
+
+        cat_cond = catalog_match.get("condition", "")
+        curr_cond = str(item.get("Condition") or "").strip()
+        # For raw US Mint Proof Sets (OGP), normalize raw "Proof"/"Ungraded" echo to "Ungraded (OGP)"
+        if cat_cond == "Ungraded (OGP)" and curr_cond in ("", "Unspecified", "Ungraded", "Proof"):
+            item["Condition"] = cat_cond
+        elif not curr_cond or curr_cond == "Unspecified":
+            item["Condition"] = cat_cond or item.get("Condition", "Uncirculated")
+
+        cat_metal = catalog_match.get("metal_content", "")
+        curr_metal = str(item.get("Metal Content") or "").strip()
+        if (
+            not curr_metal
+            or curr_metal == "Unspecified"
+            or (
+                catalog_match.get("denomination") == "Set"
+                and curr_metal.lower() == "copper"
+                and "mixed" in cat_metal.lower()
+            )
+        ):
+            if cat_metal:
+                item["Metal Content"] = cat_metal
+
         # Mint facility / mark
         if not item.get("Mint Mark") and "mint_mark" in catalog_match:
             item["Mint Mark"] = catalog_match["mint_mark"]
+        elif (
+            not item.get("Mint Mark")
+            and catalog_match.get("denomination") == "Set"
+            and catalog_match.get("strike_type") == "Proof"
+        ):
+            item["Mint Mark"] = "S"
+
+        if catalog_match.get("mint_mark") == "" and not item.get("Mint Mark"):
+            item["mint_mark_verified_none"] = True
 
         # Retailer normalization
         if not retailer or retailer in ("Unknown", ""):
             item["Retailer/Website"] = "United States Mint"
 
         # Theme/Subject refinement
-        if not item.get("Theme/Subject") or item.get("Theme/Subject") in ("Coin", "Dollar", "Rever"):
+        if (
+            not item.get("Theme/Subject")
+            or item.get("Theme/Subject") in ("Coin", "Dollar", "Rever", "Proof Set", "Semiquincentennial Proof Set")
+        ):
             item["Theme/Subject"] = catalog_match["theme_subject"]
 
         # Variety refinement (e.g. Privy mark, dual date)
