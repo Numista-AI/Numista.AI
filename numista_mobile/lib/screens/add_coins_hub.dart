@@ -188,10 +188,10 @@ const Map<String, Map<String, dynamic>> kFallbackUsMintSkus = {
   },
   '26RG': {
     'sku': '26RG',
-    'name': '2026 Semiquincentennial Proof Set',
-    'title': '2026 Semiquincentennial Proof Set',
+    'name': '2026 Semiquincentennial (250th Anniversary) 10-Coin Proof Set',
+    'title': '2026 Semiquincentennial (250th Anniversary) 10-Coin Proof Set',
     'program_series': 'Proof Sets',
-    'theme_subject': 'Semiquincentennial Proof Set',
+    'theme_subject': '2026 Semiquincentennial (250th Anniversary) 10-Coin Proof Set',
     'strike_type': 'Proof',
     'implied_condition': 'Proof',
     'year': '2026',

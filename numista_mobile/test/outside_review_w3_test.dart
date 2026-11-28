@@ -21,9 +21,9 @@ void main() {
       expect(ReviewHubScreen.isHighConfidenceItem(dupItem), isFalse);
     });
 
-    test('AI-6: 26RG fallback uses official Semiquincentennial Proof Set & 26rg_b.webp', () {
+    test('AI-6: 26RG fallback uses official Semiquincentennial (250th Anniversary) 10-Coin Proof Set & 26rg_b.webp', () {
       final src = File('lib/screens/add_coins_hub.dart').readAsStringSync();
-      expect(src, contains('2026 Semiquincentennial Proof Set'));
+      expect(src, contains('2026 Semiquincentennial (250th Anniversary) 10-Coin Proof Set'));
       expect(src, contains('26rg_b.webp'));
       expect(src, contains('Decrease quantity'));
       expect(src, contains('Increase quantity'));
