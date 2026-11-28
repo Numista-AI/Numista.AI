@@ -765,9 +765,9 @@ LOCAL_HEADER_MAP: dict[str, str] = {
     "cost": "Purchase Cost", "price": "Purchase Cost", "purchase price": "Purchase Cost",
     "price paid": "Purchase Cost", "amount paid": "Purchase Cost", "purchased for": "Purchase Cost",
     "purchase cost": "Purchase Cost", "cost/price": "Purchase Cost", "paid": "Purchase Cost",
-    # Notes / Description
-    "personal notes": "Personal Notes I", "personal note": "Personal Notes I", "my notes": "Personal Notes I",
-    "notes": "Personal Notes I", "personal notes i": "Personal Notes I", "comments": "Personal Notes I",
+    # Notes / Description (AI-7: map directly to Personal Notes so user notes are never overwritten)
+    "personal notes": "Personal Notes", "personal note": "Personal Notes", "my notes": "Personal Notes",
+    "notes": "Personal Notes", "personal notes i": "Personal Notes", "comments": "Personal Notes",
     "description": "Original Description from source",
     # Condition / Grade
     "condition": "Condition", "grade": "Condition", "quality": "Condition", "state": "Condition",
@@ -6003,6 +6003,8 @@ Return ONLY valid JSON — no markdown fences, no commentary:
       "mint_mark": "D",
       "mint_mark_visible": true,
       "mint_mark_source": "visible_on_coin",
+      "strike_type": "Business Strike",
+      "privy_mark": "",
       "condition": "Uncirculated",
       "grade_source": "estimated_from_photo",
       "metal_content": "90% Silver",
@@ -8706,12 +8708,8 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                                         unmapped_notes.append(f"{col}: {val_str}")
 
                         if unmapped_notes:
-                            existing_notes = doc.get("Personal Notes") or ""
-                            additional = " | ".join(unmapped_notes)
-                            if existing_notes:
-                                doc["Personal Notes"] = f"{existing_notes} | {additional}"
-                            else:
-                                doc["Personal Notes"] = additional
+                            # AI-7: Store unmapped columns in dedicated snake_case metadata instead of overwriting Personal Notes
+                            doc["import_source_metadata"] = " | ".join(unmapped_notes)
 
                         cost_val = doc.get('Cost') or doc.get('Purchase Cost')
                         if cost_val is not None:

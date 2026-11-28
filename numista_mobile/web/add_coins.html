@@ -968,7 +968,39 @@ function handleFileList(fileList, append = true) {
   const startBtn = document.getElementById('start-btn');
   renderStagedFiles(selectedFiles);
   setImportState('ready');
+  renderCsvPreview(selectedFiles);
   startBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+// AI-7: 5-row client-side CSV Preview & Column Check before Start Import
+function renderCsvPreview(files) {
+  let box = document.getElementById('csv-preview-box');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'csv-preview-box';
+    box.style.cssText = 'margin-top:14px;display:none;background:#0f172a;border:1px solid #334155;border-radius:10px;padding:12px;overflow-x:auto;';
+    const startBtn = document.getElementById('start-btn');
+    if (startBtn && startBtn.parentNode) startBtn.parentNode.insertBefore(box, startBtn);
+  }
+  const csvFile = (files || []).find(f => f.name.toLowerCase().endsWith('.csv'));
+  if (!csvFile) { box.style.display = 'none'; box.innerHTML = ''; return; }
+  const reader = new FileReader();
+  reader.onload = function(ev) {
+    const lines = String(ev.target.result || '').split(/\r?\n/).filter(l => l.trim()).slice(0, 6);
+    if (lines.length < 2) { box.style.display = 'none'; return; }
+    const rows = lines.map(l => l.split(',').map(c => c.replace(/^"|"$/g, '').trim()));
+    const hdr = rows[0];
+    const body = rows.slice(1, 6);
+    let html = '<div style="font-size:0.82rem;font-weight:700;color:#e2e8f0;margin-bottom:8px;">CSV Preview &amp; Column Check (first ' + body.length + ' rows)</div>';
+    html += '<table style="width:100%;border-collapse:collapse;font-size:0.75rem;color:#cbd5e1;"><thead><tr>' +
+      hdr.map(h => '<th style="text-align:left;padding:4px 8px;border-bottom:1px solid #334155;color:#93c5fd;">' + escHtml(h) + '</th>').join('') +
+      '</tr></thead><tbody>' +
+      body.map(r => '<tr>' + hdr.map((_, i) => '<td style="padding:4px 8px;border-bottom:1px solid #1e293b;">' + escHtml(r[i] || '') + '</td>').join('') + '</tr>').join('') +
+      '</tbody></table>';
+    box.innerHTML = html;
+    box.style.display = 'block';
+  };
+  reader.readAsText(csvFile);
 }
 
 async function startImport() {

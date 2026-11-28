@@ -188,10 +188,17 @@ const Map<String, Map<String, dynamic>> kFallbackUsMintSkus = {
   },
   '26RG': {
     'sku': '26RG',
-    'name': 'Clad Proof Set',
+    'name': '2026 Semiquincentennial Proof Set',
+    'title': '2026 Semiquincentennial Proof Set',
     'program_series': 'Proof Sets',
+    'theme_subject': 'Semiquincentennial Proof Set',
+    'strike_type': 'Proof',
+    'implied_condition': 'Proof',
     'year': '2026',
     'item_type': 'set',
+    'thumbnail_url': 'https://storage.googleapis.com/numista-reference-library/reference_library/us_mint_official/2026_products/26rg_b.webp',
+    'image_url': 'https://storage.googleapis.com/numista-reference-library/reference_library/us_mint_official/2026_products/26rg_b.webp',
+    'image_url_obverse': 'https://storage.googleapis.com/numista-reference-library/reference_library/us_mint_official/2026_products/26rg_b.webp',
   },
   '23RG': {
     'sku': '23RG',
@@ -279,6 +286,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
   String _skuRetailer = 'US Mint';
   bool _skuSearching = false;
   Map<String, dynamic>? _skuSearchResult;
+  int _skuQty = 1;
   String _skuError = '';
 
   // ─── AI Photo ID state ───────────────────────────────────────────────────
@@ -2769,7 +2777,38 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
                       ),
                   ],
                 ),
-                const SizedBox(height: 24),
+                // AI-6: Thumbnail preview + Quantity selector (1..99)
+                if ((data['thumbnail_url'] ?? data['image_url'] ?? data['image_url_obverse'] ?? '').toString().isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.network(
+                      (data['thumbnail_url'] ?? data['image_url'] ?? data['image_url_obverse']).toString(),
+                      height: 88,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    const Text('Quantity:', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Color(0xFF334155))),
+                    const SizedBox(width: 12),
+                    IconButton(
+                      tooltip: 'Decrease quantity',
+                      onPressed: _skuQty > 1 ? () => setState(() => _skuQty--) : null,
+                      icon: const Icon(Icons.remove_circle_outline),
+                    ),
+                    Text('$_skuQty', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF0F172A))),
+                    IconButton(
+                      tooltip: 'Increase quantity',
+                      onPressed: _skuQty < 99 ? () => setState(() => _skuQty++) : null,
+                      icon: const Icon(Icons.add_circle_outline),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
                 
                 // Confirm and Add Button
                 SizedBox(
@@ -2904,7 +2943,9 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
       
       final coinDoc = CoinDataNormalizer.normalizeCoinMap(
         AddCoinsHub.buildSkuCoinDoc(data, itemSku),
-      )..['_norm_v2'] = true;
+      )..['_norm_v2'] = true
+       ..['Quantity'] = _skuQty
+       ..['quantity'] = _skuQty;
 
       final docRef = await FirebaseFirestore.instance
           .collection(AuthService.coinsPath)
