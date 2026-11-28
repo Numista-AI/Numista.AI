@@ -576,7 +576,7 @@
           const banner = document.createElement('div');
           banner.id = 'auth-required-banner';
           banner.style.cssText = 'background:#FEF3C7;border:1px solid #F59E0B;color:#92400E;padding:14px 18px;border-radius:8px;margin:0 auto 16px;max-width:860px;font-size:18px;font-weight:500;text-align:center;';
-          banner.innerHTML = 'Please sign in to Numista.AI before using the importer. <a href="/" style="color:#1D4ED8;text-decoration:underline;font-weight:600;">Return to Numista.AI to sign in</a>';
+          banner.innerHTML = 'Please sign in to Numista.AI before using the importer. <a href="/" style="color:#1D4ED8;text-decoration:underline;font-weight:600;">Open Numista.AI to sign in</a>';
           const firstCard = document.querySelector('.card') || document.body.firstChild;
           if (firstCard && firstCard.parentNode) { firstCard.parentNode.insertBefore(banner, firstCard); } else { document.body.insertBefore(banner, document.body.firstChild); }
           const startBtn = document.getElementById('start-btn');
@@ -816,7 +816,7 @@ function classifyFile(filename) {
   return 'other';
 }
 const TYPE_ICON  = { spreadsheet:'&#128202;', invoice:'&#128196;', image:'&#128248;', other:'&#10067;' };
-const TYPE_LABEL = { spreadsheet:'Spreadsheet', invoice:'Invoice / Receipt', image:'Coin Image', other:'Unknown' };
+const TYPE_LABEL = { spreadsheet:'Spreadsheet', invoice:'Invoice / Receipt', image:'Image / Receipt Scan', other:'Unknown' };
 
 // Drag and drop
 const dropZone = document.getElementById('drop-zone');
@@ -959,7 +959,7 @@ function handleFileList(fileList, append = true) {
   if (n <= 5) {
     modeBadge.className = 'mode-badge mode-express';
     modeBadge.textContent = 'Express';
-    modeDesc.textContent = 'Typically finishes in 15\u201345 seconds';
+    modeDesc.textContent = 'Small batch — usually 15\u201345 seconds';
   } else {
     modeBadge.className = 'mode-badge mode-bulk';
     modeBadge.textContent = 'Bulk';
@@ -1231,9 +1231,10 @@ function startPolling() {
       } else if (data.status === 'linking') {
         document.getElementById('progress-label').textContent = 'Linking receipts to coins...';
       } else {
-        const elapsedSec = Math.max(0, Math.floor(elapsed / 1000));
-        document.getElementById('progress-label').innerHTML =
-          '<span class="pulse-dot"></span> Reading your invoice with AI&hellip; (' + elapsedSec + 's elapsed &mdash; multi-page invoices can take up to a minute)';
+        const elapsedSec = Math.max(1, Math.floor(elapsed / 1000));
+        document.getElementById('progress-label').innerHTML = _importMode === 'invoice'
+          ? '<span class="pulse-dot"></span> Reading your invoice with AI&hellip; (' + elapsedSec + 's elapsed &mdash; multi-page invoices can take up to a minute)'
+          : '<span class="pulse-dot"></span> Analyzing... ' + elapsedSec + 's elapsed';
       }
     } catch(e) {
       showError('Network/connection issue while checking status: ' + (e.message || e), true);
@@ -1323,7 +1324,7 @@ function renderReceiptsTable(receipts) {
     tr.innerHTML =
       '<td>' + (rec.invoice_date || '&mdash;') + '</td>' +
       '<td>' + escHtml(maskPII(rec.retailer || 'Unknown')) + '</td>' +
-      '<td style="font-family:\'JetBrains Mono\',monospace;font-size:0.78rem;">' + escHtml(maskPII(rec.invoice_number || '&mdash;')) + '</td>' +
+      '<td style="font-family:\'JetBrains Mono\',monospace;font-size:0.78rem;">' + (rec.invoice_number ? escHtml(maskPII(rec.invoice_number)) : '&mdash;') + '</td>' +
       '<td>$' + (rec.total_amount||0).toFixed(2) + '</td>' +
       '<td><span class="linked-badge ' + (linked?'linked':'unlinked') + '">' +
         linked + ' linked' + (unlinkN ? ' &middot; ' + unlinkN + ' unlinked' : '') +
