@@ -43,8 +43,8 @@ class _LoginScreenState extends State<LoginScreen>
   bool _loading          = false;
   bool _pinSignInVisible = false;   // Show/hide on Sign In tab
   bool _pinCreateVisible = false;   // Show/hide on Create Account tab (independent)
-  bool _usePasswordSignIn = false;  // Toggle: PIN vs password on Sign In tab
-  bool _usePasswordCreate = false;  // Toggle: PIN vs password on Create Account tab
+  bool _usePasswordSignIn = true;   // SU-4: Default to Password on Sign In tab
+  bool _usePasswordCreate = true;   // SU-4: Default to Password on Create Account tab
   late bool _showResetForm;
   bool _termsAccepted    = false;   // Must be true before Create My Vault button enables
   String? _error;
@@ -241,9 +241,10 @@ class _LoginScreenState extends State<LoginScreen>
       backgroundColor: _bg,
       body: LayoutBuilder(
         builder: (context, constraints) {
-          // Wide screen (tablet / desktop): side-by-side panels
+          // Wide screen (tablet / desktop): side-by-side panels (SU-7: full-height brand panel & compact card padding)
           if (constraints.maxWidth >= 800) {
             return Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(flex: 5, child: _buildBrandPanel()),
                 Expanded(
@@ -252,11 +253,11 @@ class _LoginScreenState extends State<LoginScreen>
                     color: _surface,
                     child: Center(
                       child: SingleChildScrollView(
-                        padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 40),
+                        padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 20),
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 440),
                           child: Container(
-                            padding: const EdgeInsets.all(28),
+                            padding: const EdgeInsets.all(24),
                             decoration: BoxDecoration(
                               color: _surface,
                               borderRadius: BorderRadius.circular(16),
@@ -374,6 +375,7 @@ class _LoginScreenState extends State<LoginScreen>
   // ─── Left Brand Panel ─────────────────────────────────────────────────────
   Widget _buildBrandPanel() {
     return Container(
+      height: double.infinity,
       decoration: const BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
@@ -382,7 +384,7 @@ class _LoginScreenState extends State<LoginScreen>
         ),
       ),
       child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 60, vertical: 48),
+        padding: const EdgeInsets.symmetric(horizontal: 52, vertical: 40),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -406,7 +408,13 @@ class _LoginScreenState extends State<LoginScreen>
               'AI-Powered Coin Collection Manager',
               style: TextStyle(color: _sub, fontSize: 16),
             ),
-            const SizedBox(height: 32),
+            const SizedBox(height: 6),
+            // SU-8: Visible non-affiliation disclaimer near logo
+            const Text(
+              'Independent platform — not affiliated with Numista.com',
+              style: TextStyle(color: Color(0xFF475569), fontSize: 13, fontWeight: FontWeight.w500),
+            ),
+            const SizedBox(height: 28),
 
             // Feature bullets
             ...const [
@@ -512,8 +520,9 @@ class _LoginScreenState extends State<LoginScreen>
             ),
             indicatorSize: TabBarIndicatorSize.tab,
             labelColor: Colors.white,
-            unselectedLabelColor: _sub,
-            labelStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+            unselectedLabelColor: const Color(0xFF334155),
+            labelStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+            unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
             labelPadding: const EdgeInsets.symmetric(horizontal: 8),
             dividerColor: Colors.transparent,
             tabs: const [
@@ -532,17 +541,14 @@ class _LoginScreenState extends State<LoginScreen>
             ],
           ),
         ),
-        const SizedBox(height: 28),
+        const SizedBox(height: 20),
 
         // Error / success banners
-        if (_error != null) ...[ _banner(_error!, isError: true), const SizedBox(height: 16) ],
-        if (_successMsg != null) ...[ _banner(_successMsg!, isError: false), const SizedBox(height: 16) ],
+        if (_error != null) ...[ _banner(_error!, isError: true), const SizedBox(height: 12) ],
+        if (_successMsg != null) ...[ _banner(_successMsg!, isError: false), const SizedBox(height: 12) ],
 
-        // Tab views — natural height via IndexedStack; outer SingleChildScrollView handles scroll
-        IndexedStack(
-          index: _tabCtrl.index,
-          children: [ _buildSignInTab(), _buildCreateTab() ],
-        ),
+        // SU-7: Render only active tab so Create Account does not inherit PIN keypad height
+        _tabCtrl.index == 0 ? _buildSignInTab() : _buildCreateTab(),
 
         const SizedBox(height: 20),
         SizedBox(width: double.infinity, child: _divider('or')),
@@ -734,28 +740,29 @@ class _LoginScreenState extends State<LoginScreen>
           const SizedBox(height: 16),
           _primaryButton(label: _loading ? 'Signing in…' : 'Sign In', onTap: _loading ? null : _signIn),
           const SizedBox(height: 10),
-          // ── Mode toggle link (small bottom link) ──────────────────────────
+          // ── SU-4: Explicit Password / 6-Digit PIN segmented toggle ────────
+          _buildAuthModeToggle(
+            usePassword: _usePasswordSignIn,
+            onSelectPassword: (usePwd) => setState(() {
+              _usePasswordSignIn = usePwd;
+              if (!_usePasswordSignIn) {
+                final digits = _pinCtrl.text.replaceAll(RegExp(r'[^0-9]'), '');
+                _pinCtrl.text = digits.length > 6 ? digits.substring(0, 6) : digits;
+                for (int i = 0; i < 6; i++) {
+                  _pinDigits[i] = i < _pinCtrl.text.length ? _pinCtrl.text[i] : '';
+                }
+              }
+              _error = null;
+            }),
+          ),
+          const SizedBox(height: 6),
+          // SU-3: Clear CTA for first-time visitors on Sign In tab
           Center(
             child: TextButton(
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: () => setState(() {
-                _usePasswordSignIn = !_usePasswordSignIn;
-                // Preserve typed text. When switching TO PIN mode, strip non-digits and truncate to 6.
-                if (!_usePasswordSignIn) {
-                  final digits = _pinCtrl.text.replaceAll(RegExp(r'[^0-9]'), '');
-                  _pinCtrl.text = digits.length > 6 ? digits.substring(0, 6) : digits;
-                  for (int i = 0; i < 6; i++) {
-                    _pinDigits[i] = i < _pinCtrl.text.length ? _pinCtrl.text[i] : '';
-                  }
-                }
-                _error = null;
-              }),
-              child: Text(
-                _usePasswordSignIn ? 'Sign in with 6-digit PIN' : 'Older account? Sign in with password',
-                style: const TextStyle(color: Color(0xFF64748B), fontSize: NumistaTheme.textCaption),
+              onPressed: () => setState(() => _tabCtrl.animateTo(1)),
+              child: const Text(
+                'New here? Create a free account',
+                style: TextStyle(color: _blue, fontSize: 14, fontWeight: FontWeight.w600),
               ),
             ),
           ),
@@ -771,12 +778,12 @@ class _LoginScreenState extends State<LoginScreen>
       children: [
           _label('Your Name (optional)'),
           const SizedBox(height: 6),
-          _textField(controller: _nameCtrl, hint: 'Eric  (or leave blank)', keyboardType: TextInputType.name),
-          const SizedBox(height: 12),
+          _textField(controller: _nameCtrl, hint: 'e.g. Alex', keyboardType: TextInputType.name),
+          const SizedBox(height: 10),
           _label('Email Address'),
           const SizedBox(height: 6),
           _textField(controller: _emailCreateCtrl, hint: 'your@email.com', keyboardType: TextInputType.emailAddress, autofillHints: const [AutofillHints.username, AutofillHints.email]),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           _label(_usePasswordCreate ? 'Choose a Password' : 'Choose a 6-Digit PIN'),
           const SizedBox(height: 6),
           _usePasswordCreate
@@ -790,50 +797,41 @@ class _LoginScreenState extends State<LoginScreen>
               padding: const EdgeInsets.only(top: 6),
               child: _strengthHint(_pinCreateCtrl.text),
             ),
-          // ── Mode toggle link ──────────────────────────────────────────────
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton(
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 0, vertical: 4),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: () => setState(() {
-                _usePasswordCreate = !_usePasswordCreate;
-                // Preserve typed text. When switching TO PIN mode, strip non-digits and truncate to 6.
-                if (!_usePasswordCreate) {
-                  final digits = _pinCreateCtrl.text.replaceAll(RegExp(r'[^0-9]'), '');
-                  _pinCreateCtrl.text = digits.length > 6 ? digits.substring(0, 6) : digits;
-                }
-                _error = null;
-              }),
-              child: Text(
-                _usePasswordCreate ? 'Use 6-digit PIN instead' : 'Use password instead',
-                style: const TextStyle(color: Color(0xFF64748B), fontSize: NumistaTheme.textBodySm),
-              ),
-            ),
+          const SizedBox(height: 8),
+          // ── SU-4: Explicit Password / 6-Digit PIN segmented toggle ────────
+          _buildAuthModeToggle(
+            usePassword: _usePasswordCreate,
+            onSelectPassword: (usePwd) => setState(() {
+              _usePasswordCreate = usePwd;
+              if (!_usePasswordCreate) {
+                final digits = _pinCreateCtrl.text.replaceAll(RegExp(r'[^0-9]'), '');
+                _pinCreateCtrl.text = digits.length > 6 ? digits.substring(0, 6) : digits;
+              }
+              _error = null;
+            }),
           ),
           const SizedBox(height: 8),
-          // Terms of Use + Privacy Policy acceptance
+          // Terms of Use + Privacy Policy acceptance (SU-9: 44x44 minimum hit target)
           InkWell(
             onTap: () => setState(() => _termsAccepted = !_termsAccepted),
             borderRadius: BorderRadius.circular(6),
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 4),
               child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  Checkbox(
-                    value: _termsAccepted,
-                    activeColor: _blue,
-                    visualDensity: VisualDensity.compact,
-                    onChanged: (v) => setState(() => _termsAccepted = v ?? false),
+                  SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Checkbox(
+                      value: _termsAccepted,
+                      activeColor: _blue,
+                      onChanged: (v) => setState(() => _termsAccepted = v ?? false),
+                    ),
                   ),
                   const SizedBox(width: 4),
                   Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.only(top: 10),
-                      child: RichText(
+                    child: RichText(
                         text: TextSpan(
                           style: const TextStyle(color: _sub, fontSize: NumistaTheme.textBodySm, height: 1.4),
                           children: [
@@ -867,15 +865,21 @@ class _LoginScreenState extends State<LoginScreen>
                           ],
                         ),
                       ),
-                    ),
                   ),
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 8),
+          // SU-6: Vault explanation helper line
+          const Text(
+            'Your Vault is your private workspace for collections, valuations, and estate records.',
+            style: TextStyle(color: Color(0xFF475569), fontSize: 12, height: 1.35),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 10),
           _primaryButton(
-            label: _loading ? 'Creating account...' : 'Create My Account and Vault',
+            label: _loading ? 'Setting up your vault...' : 'Create My Account and Vault',
             onTap: (_loading || !_termsAccepted) ? null : _createAccount,
           ),
           const SizedBox(height: 8),
@@ -887,6 +891,86 @@ class _LoginScreenState extends State<LoginScreen>
             ),
         ],
       ),
+    );
+  }
+
+  // ─── SU-4: Explicit Password / 6-Digit PIN segmented toggle ──────────────
+  Widget _buildAuthModeToggle({
+    required bool usePassword,
+    required ValueChanged<bool> onSelectPassword,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: _bg,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: _border),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: () => onSelectPassword(true),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 7),
+                    decoration: BoxDecoration(
+                      color: usePassword ? _surface : Colors.transparent,
+                      borderRadius: BorderRadius.circular(6),
+                      boxShadow: usePassword
+                          ? [BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 3)]
+                          : null,
+                    ),
+                    child: Text(
+                      'Password',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: usePassword ? FontWeight.w700 : FontWeight.w500,
+                        color: usePassword ? _text : const Color(0xFF475569),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: () => onSelectPassword(false),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 7),
+                    decoration: BoxDecoration(
+                      color: !usePassword ? _surface : Colors.transparent,
+                      borderRadius: BorderRadius.circular(6),
+                      boxShadow: !usePassword
+                          ? [BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 3)]
+                          : null,
+                    ),
+                    child: Text(
+                      '6-Digit PIN',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: !usePassword ? FontWeight.w700 : FontWeight.w500,
+                        color: !usePassword ? _text : const Color(0xFF475569),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Optional 6-digit PIN for fast keypad sign-in',
+          style: TextStyle(color: Color(0xFF475569), fontSize: 11.5),
+          textAlign: TextAlign.center,
+        ),
+      ],
     );
   }
 

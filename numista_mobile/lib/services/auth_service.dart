@@ -147,6 +147,12 @@ class AuthService {
       if (displayName.trim().isNotEmpty) {
         await cred.user?.updateDisplayName(displayName.trim());
       }
+      // SU-1: Send Firebase email verification non-blockingly so user can enter the app immediately
+      try {
+        if (cred.user != null && !cred.user!.emailVerified) {
+          await cred.user!.sendEmailVerification();
+        }
+      } catch (_) {}
       await UiVariantService.refresh();
       return AuthResult.success();
     } on FirebaseAuthException catch (e) {
