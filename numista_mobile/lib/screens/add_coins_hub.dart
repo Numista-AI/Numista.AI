@@ -33,11 +33,28 @@ import '../services/camera_recovery_service.dart';
 import '../services/guest_seed_service.dart';
 import '../utils/numista_error_helper.dart';
 
-/// Builds the path for the bulk import add_coins.html page, passing ?api= if non-standard.
-String buildAddCoinsHtmlPath(String email, {String apiBase = kApiBaseUrl}) {
+/// Builds the path for the bulk import add_coins.html page, passing ?mode=, ?from=, and ?api= if non-standard.
+String buildAddCoinsHtmlPath(
+  String email, {
+  String apiBase = kApiBaseUrl,
+  String? mode,
+  String? from,
+}) {
   const liveBackend = 'https://numista-backend-568985927038.us-central1.run.app';
-  final apiParam = apiBase != liveBackend ? '&api=${Uri.encodeComponent(apiBase)}' : '';
-  return '/add_coins.html?email=${Uri.encodeComponent(email)}$apiParam';
+  final params = <String>[];
+  if (email.trim().isNotEmpty) {
+    params.add('email=${Uri.encodeComponent(email)}');
+  }
+  if (mode != null && mode.isNotEmpty) {
+    params.add('mode=${Uri.encodeComponent(mode)}');
+  }
+  if (from != null && from.isNotEmpty) {
+    params.add('from=${Uri.encodeComponent(from)}');
+  }
+  if (apiBase != liveBackend) {
+    params.add('api=${Uri.encodeComponent(apiBase)}');
+  }
+  return '/add_coins.html${params.isEmpty ? '' : '?${params.join('&')}'}';
 }
 
 class AddCoinsHub extends StatefulWidget {
@@ -1221,7 +1238,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
       MorganGuideService.next();
     }
     final email = AuthService.userEmail;
-    final path  = buildAddCoinsHtmlPath(email);
+    final path  = buildAddCoinsHtmlPath(email, mode: 'invoice', from: 'add_coins');
     final uri   = kIsWeb
         ? Uri.base.resolve(path)
         : Uri.parse('https://$kAppPublicDomain$path');
@@ -1487,7 +1504,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
                     ElevatedButton.icon(
                       onPressed: () async {
                         final email = AuthService.userEmail;
-                        final path  = buildAddCoinsHtmlPath(email);
+                        final path  = buildAddCoinsHtmlPath(email, mode: 'invoice', from: 'add_coins');
                         final uri   = kIsWeb
                             ? Uri.base.resolve(path)
                             : Uri.parse('https://$kAppPublicDomain$path');

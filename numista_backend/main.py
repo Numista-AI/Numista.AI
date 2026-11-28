@@ -7465,11 +7465,17 @@ def _link_receipts_to_coins(user_email: str, session_id: str) -> dict:
                 unlinked_items.append(item)
                 unlinked_total += 1
 
+        linked_units_count = sum(
+            max(1, int((coin_id_map[cid].get("Quantity") or coin_id_map[cid].get("quantity") or 1)))
+            for cid in linked_coin_ids
+            if cid in coin_id_map
+        )
         db.collection("users").document(user_email).collection("receipts")\
           .document(rec_id).update({
-              "linked_coin_ids": linked_coin_ids,
-              "unlinked_items":  unlinked_items,
-              "line_items":      line_items,
+              "linked_coin_ids":    linked_coin_ids,
+              "linked_units_count": linked_units_count,
+              "unlinked_items":     unlinked_items,
+              "line_items":         line_items,
           })
 
     return {"linked": linked_total, "unlinked": unlinked_total}
@@ -8099,14 +8105,20 @@ def normalize_and_validate_receipt(data: Any, fname: str = "", gcs_path: str = "
                 if not metal_val:
                     metal_val = "Silver"
 
-            if not metal_val:
+            is_multi_coin_set = (
+                denom_val.lower() == "set"
+                or "proof set" in raw_lower
+                or "mint set" in raw_lower
+                or "uncirculated set" in raw_lower
+            )
+            if not metal_val and not is_multi_coin_set:
                 if "silver" in raw_lower or "morgan" in raw_lower or "peace" in raw_lower:
                     metal_val = "Silver"
                 elif "gold" in raw_lower or "saint-gaudens" in raw_lower or "krugerrand" in raw_lower or "sovereign" in raw_lower:
                     metal_val = "Gold"
                 elif "nickel" in raw_lower or "jefferson" in raw_lower or "buffalo nickel" in raw_lower:
                     metal_val = "Cupronickel"
-                elif "cent" in raw_lower or "lincoln" in raw_lower or "penny" in raw_lower or "indian head" in raw_lower:
+                elif re.search(r"\b(cent|cents|penny|pennies|lincoln cent|indian head cent)\b", raw_lower):
                     metal_val = "Copper"
 
             mint_mark_val = (it.get("Mint Mark") or "").strip()
@@ -8132,6 +8144,39 @@ def normalize_and_validate_receipt(data: Any, fname: str = "", gcs_path: str = "
             ).strip()
             item_no_val = (it.get("Retailer Item No.") or it.get("item_number") or it.get("item_no") or "").strip()
 
+            def _sanitize_source_text(val: Any) -> str:
+                txt = str(val or "").strip()
+                if not txt or txt.upper() == "N/A":
+                    return ""
+                txt = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "[REDACTED]", txt)
+                txt = re.sub(r"\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b", "[REDACTED]", txt)
+                return txt
+
+            def _build_source_label(ret_name: str) -> str:
+                rl = (ret_name or "").strip().lower()
+                if not rl:
+                    return ""
+                if "united states mint" in rl or "us mint" in rl or "usmint" in rl:
+                    return "US Mint Invoice"
+                if "littleton" in rl:
+                    return "Littleton Invoice"
+                if "pcgs" in rl:
+                    return "PCGS Invoice"
+                if "ngc" in rl:
+                    return "NGC Invoice"
+                if "apmex" in rl:
+                    return "APMEX Invoice"
+                if "heritage" in rl:
+                    return "Heritage Invoice"
+                return f"{ret_name.strip()} Invoice"
+
+            orig_source_desc = (
+                _sanitize_source_text(it.get("Original Description from source"))
+                or _sanitize_source_text(it.get("original_description"))
+                or _sanitize_source_text(it.get("description"))
+                or _sanitize_source_text(it.get("Personal Notes"))
+            )
+
             doc = {
                 "Program/Series":              prog_val,
                 "Theme/Subject":               it.get("Theme/Subject") or it.get("theme") or "",
@@ -8151,12 +8196,15 @@ def normalize_and_validate_receipt(data: Any, fname: str = "", gcs_path: str = "
                 "shipping_fee":                allocated_fee,
                 "allocated_fee_cents":         row_fee_cents,
                 "allocated_fee_per_unit_cents": fee_per_unit_cents,
+                "allocated_fee_scope":         "order_line",
                 "order_landed_total":          float(Decimal(coins_lines_cents + order_fee_cents) / Decimal("100")),
                 "Quantity":                    item_qty,
                 "quantity":                    item_qty,
                 "Country":                     "United States",
                 "country":                     "United States",
                 "Personal Notes":              (it.get("Personal Notes") or it.get("Original Description from source") or "").strip(),
+                "Original Description from source": orig_source_desc,
+                "source_label":                _build_source_label(ret_val),
                 "source":                      "PDF Invoice",
                 "is_demo":                     False,
                 "is_demo_cleared":             False,
@@ -8192,6 +8240,14 @@ def normalize_and_validate_receipt(data: Any, fname: str = "", gcs_path: str = "
                 doc["shipping_fee"] = allocated_fee
                 doc["allocated_fee_cents"] = row_fee_cents
                 doc["allocated_fee_per_unit_cents"] = fee_per_unit_cents
+                doc["allocated_fee_scope"] = "order_line"
+                if not doc.get("Original Description from source"):
+                    doc["Original Description from source"] = (
+                        _sanitize_source_text(doc.get("Theme/Subject"))
+                        or _sanitize_source_text(doc.get("Program/Series"))
+                    )
+                if not doc.get("source_label"):
+                    doc["source_label"] = _build_source_label(doc.get("retailer") or doc.get("retailer_website") or "")
 
                 sku_upper = (doc.get("retailer_item_num") or doc.get("item_number") or "").upper()
                 if sku_upper == "26SQRP" or (doc.get("pack_expanded") and "semiquincentennial" in (prog_val + " " + raw_desc).lower()):
@@ -8212,7 +8268,7 @@ def normalize_and_validate_receipt(data: Any, fname: str = "", gcs_path: str = "
             except Exception as e:
                 logger.warning(f"Error enriching item in normalize_and_validate_receipt: {e}")
 
-            # Arithmetic sanity check (line-level & order-level, +/-1 cent).
+            # Arithmetic sanity check (line-level & order-level, +/-1 cent) + R2 Data-Quality Gate.
             math_errors = list(order_math_errors)
             if raw_line_total_cents is not None and raw_line_total_cents > 0 and unit_price_cents > 0:
                 expected_cents = unit_price_cents * item_qty
@@ -8226,17 +8282,49 @@ def normalize_and_validate_receipt(data: Any, fname: str = "", gcs_path: str = "
                         f"unit_cost ${int(doc['unit_cost_cents']) / 100.0:.2f} != unit_price ${unit_price_cents / 100.0:.2f}"
                     )
 
-            if math_errors:
-                doc["math_check_passed"] = False
+            quality_errors: list[str] = []
+            # 1. Mint Mark completeness (for US coins/sets where mint mark is expected unless verified-none)
+            mm_str = str(doc.get("Mint Mark") or doc.get("mint_mark") or "").strip()
+            country_str = str(doc.get("Country") or doc.get("country") or "United States").strip().lower()
+            is_us_item = country_str in ("", "usa", "us", "united states")
+            yr_match = re.search(r"\b(1\d{3}|20\d{2})\b", str(doc.get("Year") or ""))
+            yr_int = int(yr_match.group(1)) if yr_match else None
+            denom_l = str(doc.get("Denomination") or "").strip().lower()
+            strike_l = str(doc.get("Strike Type") or doc.get("strike_type") or "").strip().lower()
+            series_raw = str(doc.get("Program/Series") or "").strip()
+            theme_raw = str(doc.get("Theme/Subject") or "").strip()
+            cond_l = str(doc.get("Condition") or "").strip().lower()
+            if is_us_item and not mm_str and not doc.get("mint_mark_verified_none"):
+                is_proof_set_1968_plus = (
+                    denom_l == "set"
+                    and ("proof" in strike_l or "proof" in series_raw.lower() or "proof" in theme_raw.lower())
+                    and (yr_int is None or yr_int >= 1968)
+                )
+                is_modern_us_expected = yr_int is not None and yr_int >= 1980
+                if is_proof_set_1968_plus or is_modern_us_expected:
+                    quality_errors.append("Missing Mint Mark")
+
+            # 2. Near-duplicate Program/Series and Theme/Subject
+            if series_raw and theme_raw:
+                s_norm = re.sub(r"\s+\d+$", "", series_raw).strip().lower()
+                t_norm = re.sub(r"\s+\d+$", "", theme_raw).strip().lower()
+                if s_norm == t_norm or series_raw.lower() == theme_raw.lower():
+                    quality_errors.append("Program/Series and Theme/Subject are duplicates")
+
+            # 3. Uncritical copy Grade/Condition == Strike Type (e.g. both 'Proof')
+            if cond_l and strike_l and cond_l == strike_l and (cond_l in ("proof", "pr", "pf") or denom_l == "set"):
+                quality_errors.append("Condition copies Strike Type without grade distinction")
+
+            doc["math_check_passed"] = len(math_errors) == 0
+            if math_errors or quality_errors:
                 doc["review_needed"] = True
-                doc["needs_review_reason"] = "; ".join(math_errors)
+                doc["needs_review_reason"] = "; ".join(math_errors + quality_errors)
                 try:
                     cur_conf = float(doc.get("confidence_score") if doc.get("confidence_score") is not None else 1.0)
                 except (TypeError, ValueError):
                     cur_conf = 1.0
                 doc["confidence_score"] = min(cur_conf, 0.75)
             else:
-                doc["math_check_passed"] = True
                 doc.setdefault("review_needed", False)
 
             results.append(dict(doc))
@@ -8639,6 +8727,8 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
 
                     added_this_file = 0
                     total_val_file = 0.0
+                    total_items_file = 0.0
+                    total_fees_file = 0.0
                     col_ref = db.collection("users").document(user_email).collection("review_queue")
                     file_stem = fname.rsplit(".", 1)[0]
                     safe_file_stem = "".join(c if (c.isalnum() or c in ("_", "-")) else "_" for c in file_stem)
@@ -8661,7 +8751,7 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                                 else max(1, int(c.get("Quantity") or c.get("quantity") or 1))
                             ) for c in normalized_coins
                         ), 2)
-                        total_val_file = round(total_val_file + order_total_val, 2)
+                        total_items_file = round(total_items_file + order_total_val, 2)
 
                         new_item_specs = []
                         new_doc_ids = set()
@@ -8738,6 +8828,11 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                             line_item_entry["id"] = doc_ref.id
                             line_items_out.append(line_item_entry)
 
+                        order_landed_amount = round(grand_total or order_total_val, 2)
+                        order_fees_amount = round(max(0.0, order_landed_amount - order_total_val), 2)
+                        total_val_file = round(total_val_file + order_landed_amount, 2)
+                        total_fees_file = round(total_fees_file + order_fees_amount, 2)
+
                         receipt_doc = {
                             "receipt_id":          receipt_id,
                             "session_id":          session_id,
@@ -8751,9 +8846,10 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                             "shipping_fee":        shipping_val,
                             "shipping_amount":     shipping_val,
                             "tax_fee":             tax_val,
-                            "total_amount":        grand_total or order_total_val,
+                            "total_amount":        order_landed_amount,
                             "line_items":          line_items_out,
                             "linked_coin_ids":     [],
+                            "linked_units_count":  added_this_order,
                             "unlinked_items":      [],
                             "uploaded_at":         firestore.SERVER_TIMESTAMP,
                         }
@@ -8764,7 +8860,9 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                         summary["receipts_parsed"] += 1
 
                     summary["coins_identified"]     += added_this_file
-                    summary["total_purchase_value"] += total_val_file
+                    summary["total_purchase_value"] = round(summary["total_purchase_value"] + total_val_file, 2)
+                    summary["total_items_value"]    = round(summary.get("total_items_value", 0.0) + total_items_file, 2)
+                    summary["total_shipping_fees"]  = round(summary.get("total_shipping_fees", 0.0) + total_fees_file, 2)
                     primary_receipt_id = receipt_ids_written[0] if receipt_ids_written else base_receipt_id
                     result_meta = {
                         "coins_added": added_this_file,
@@ -9007,14 +9105,35 @@ def list_receipts(
         docs = col.order_by("uploaded_at", direction=firestore.Query.DESCENDING)\
                   .limit(limit).stream()
 
-    # Query active coin IDs and review_queue IDs to prune deleted coins
+    # Query active coin IDs and review_queue IDs to prune deleted coins and sum unit quantities
     active_ids = set()
+    active_qty_map: dict[str, int] = {}
     try:
         user_ref = db.collection("users").document(user_email)
-        for cd in user_ref.collection("coins").select([]).stream():
+        coins_col = user_ref.collection("coins")
+        rq_col = user_ref.collection("review_queue")
+        try:
+            coins_stream = coins_col.select(["Quantity", "quantity"]).stream()
+            rq_stream = rq_col.select(["Quantity", "quantity"]).stream()
+        except AttributeError:
+            coins_stream = coins_col.stream()
+            rq_stream = rq_col.stream()
+        for cd in coins_stream:
             active_ids.add(cd.id)
-        for rd in user_ref.collection("review_queue").select([]).stream():
+            cd_dict = cd.to_dict() if hasattr(cd, "to_dict") else None
+            if isinstance(cd_dict, dict):
+                try:
+                    active_qty_map[cd.id] = max(1, int(cd_dict.get("Quantity") or cd_dict.get("quantity") or 1))
+                except (TypeError, ValueError):
+                    active_qty_map[cd.id] = 1
+        for rd in rq_stream:
             active_ids.add(rd.id)
+            rd_dict = rd.to_dict() if hasattr(rd, "to_dict") else None
+            if isinstance(rd_dict, dict):
+                try:
+                    active_qty_map[rd.id] = max(1, int(rd_dict.get("Quantity") or rd_dict.get("quantity") or 1))
+                except (TypeError, ValueError):
+                    active_qty_map[rd.id] = 1
     except Exception as exc:
         logger.warning(f"Could not fetch active IDs for receipt pruning: {exc}")
         active_ids = None
@@ -9030,12 +9149,29 @@ def list_receipts(
             data["uploaded_at"] = str(uploaded_at)
 
         raw_linked = data.get("linked_coin_ids") or []
+        line_qty_by_id: dict[str, int] = {}
+        for li in (data.get("line_items") or []):
+            if isinstance(li, dict):
+                lid = str(li.get("linked_coin_id") or li.get("id") or "").strip()
+                if lid:
+                    try:
+                        line_qty_by_id[lid] = max(1, int(li.get("Quantity") or li.get("quantity") or 1))
+                    except (TypeError, ValueError):
+                        line_qty_by_id[lid] = 1
+
         if active_ids is not None:
             pruned = [cid for cid in raw_linked if cid in active_ids]
             data["linked_coin_ids"] = pruned
             data["linked_coins_count"] = len(pruned)
+            data["linked_units_count"] = sum(
+                active_qty_map.get(cid, line_qty_by_id.get(cid, 1)) for cid in pruned
+            )
         else:
             data["linked_coins_count"] = len(raw_linked)
+            if data.get("linked_units_count") is None:
+                data["linked_units_count"] = sum(
+                    line_qty_by_id.get(cid, 1) for cid in raw_linked
+                ) if raw_linked else 0
         results.append(data)
     return {"receipts": results}
 

@@ -339,10 +339,11 @@
 <body>
 
 <header class="page-header">
+  <button type="button" id="back-btn" class="btn btn-ghost" onclick="goBackToApp()" style="margin-right: 4px;">&#8592; Back</button>
   <div class="logo-mark">&#127916;</div>
   <div>
-    <h1>Add Coins</h1>
-    <p>Import anything — invoices, spreadsheets, photos, or a whole folder</p>
+    <h1 id="page-title">Add Coins</h1>
+    <p id="page-subtitle">Import anything &mdash; invoices, spreadsheets, photos, or a whole folder</p>
   </div>
 </header>
 
@@ -359,7 +360,7 @@
             <h3 style="font-size: 0.95rem; font-weight: 700; color: #f8fafc; margin: 0;">Morgan AI Assistant</h3>
             <span style="background: rgba(45,212,191,0.15); border: 1px solid rgba(45,212,191,0.3); color: #2DD4BF; padding: 2px 8px; border-radius: 99px; font-size: 0.68rem; font-weight: 600; text-transform: uppercase;">✦ Import Guide</span>
           </div>
-          <p style="font-size: 0.78rem; color: #94a3b8; margin: 2px 0 0 0;">Drag & drop your files below, or click <strong>Browse Files or Folder</strong> to start.</p>
+          <p id="morgan-guide-subtitle" style="font-size: 0.78rem; color: #94a3b8; margin: 2px 0 0 0;">Drag &amp; drop your files below, or click <strong>Browse Files or Folder</strong> to start.</p>
         </div>
       </div>
       <button onclick="toggleDealerHelp()" style="background: rgba(255,255,255,0.06); border: 1px solid var(--border); color: #2DD4BF; padding: 6px 12px; border-radius: 8px; font-size: 0.78rem; font-weight: 600; cursor: pointer; white-space: nowrap; transition: all 0.2s;" onmouseover="this.style.background='rgba(45,212,191,0.15)'" onmouseout="this.style.background='rgba(255,255,255,0.06)'">
@@ -386,16 +387,26 @@
       </div>
     </div>
 
+    <!-- Plain-English 3-Step Paper Scan Instructions (shown above the fold in mode=invoice) -->
+    <div id="invoice-instructions" style="display: none; background: var(--surface2); border: 1px solid var(--border); border-radius: 12px; padding: 14px 18px; margin-bottom: 16px;">
+      <div style="font-size: 0.9rem; font-weight: 700; color: var(--text); margin-bottom: 8px;">How to scan and upload a paper receipt or invoice:</div>
+      <ol style="margin-left: 20px; font-size: 0.85rem; color: var(--text-dim); line-height: 1.6;">
+        <li>Place your paper receipt or invoice on your connected scanner (or take a clear photo with your phone).</li>
+        <li>Save it to your computer or phone as a PDF or image (<code>.pdf</code>, <code>.jpg</code>, <code>.png</code>).</li>
+        <li>Click <strong>Choose Invoice PDF or Photo</strong> below (or drag the file into the box).</li>
+      </ol>
+    </div>
+
     <div id="drop-zone" role="region" aria-label="File drop zone">
-      <span class="drop-icon">&#128194;</span>
-      <div class="drop-title">Drop your files or folder here</div>
-      <p class="drop-subtitle">
+      <span class="drop-icon" id="drop-icon">&#128194;</span>
+      <div class="drop-title" id="drop-title">Drop your files or folder here</div>
+      <p class="drop-subtitle" id="drop-subtitle">
         Upload <strong>almost anything digital</strong> you have &mdash; invoice PDFs, dealer receipts,
         Excel or CSV spreadsheets, coin photos, phone pictures, scanned binder pages,
         US Mint order confirmations &mdash; even a <strong>folder with hundreds of files mixed together</strong>.
         Numista.AI will sort it out.
       </p>
-      <div class="file-types">
+      <div class="file-types" id="file-types-pills">
         <span class="file-type-pill">&#128196; PDF Invoices</span>
         <span class="file-type-pill">&#128202; .xlsx / .xls</span>
         <span class="file-type-pill">&#128202; .csv</span>
@@ -431,15 +442,23 @@
 
     <button id="start-btn" onclick="startImport()">&#9889; Start Import</button>
 
-    <div id="settings-row" style="margin-top: 16px; margin-bottom: 16px; display: flex; flex-direction: column; gap: 8px; text-align: left; background: rgba(255,255,255,0.05); padding: 12px; border-radius: 8px; border: 1px solid var(--border);">
-      <label style="display: flex; align-items: center; gap: 8px; font-size: 0.85rem; cursor: pointer; color: var(--text);">
-        <input type="checkbox" id="mask-pii-checkbox" checked />
-        <span>🔒 Redact Personal Info (Names, Addresses, Phones) from metadata</span>
-      </label>
-      <label style="display: flex; align-items: center; gap: 8px; font-size: 0.85rem; cursor: pointer; color: var(--text);">
-        <input type="checkbox" id="compress-images-checkbox" checked />
-        <span>⚡ Compress coin images client-side before upload (reduces lag)</span>
-      </label>
+    <div id="settings-row" style="margin-top: 16px; margin-bottom: 4px; background: var(--surface2); padding: 12px 14px; border-radius: 8px; border: 1px solid var(--border); text-align: left;">
+      <p id="auto-privacy-notice" style="font-size: 0.82rem; color: var(--text-dim); line-height: 1.45; margin: 0;">
+        <strong style="color: var(--text);">Privacy &amp; speed:</strong> Numista.AI automatically removes names, addresses, and phone numbers and shrinks large photos before saving.
+      </p>
+      <details id="upload-options-details" style="margin-top: 8px;">
+        <summary style="font-size: 0.78rem; color: var(--text-dim); cursor: pointer; font-weight: 600;">Upload options</summary>
+        <div style="margin-top: 8px; display: flex; flex-direction: column; gap: 8px;">
+          <label style="display: flex; align-items: center; gap: 8px; font-size: 0.83rem; cursor: pointer; color: var(--text);">
+            <input type="checkbox" id="mask-pii-checkbox" checked />
+            <span>Remove names, addresses, and phone numbers</span>
+          </label>
+          <label style="display: flex; align-items: center; gap: 8px; font-size: 0.83rem; cursor: pointer; color: var(--text);">
+            <input type="checkbox" id="compress-images-checkbox" checked />
+            <span>Shrink large photos so they upload faster</span>
+          </label>
+        </div>
+      </details>
     </div>
   </div>
 </div>
@@ -453,6 +472,9 @@
   <div class="card-body">
     <div class="overall-bar-wrap"><div class="overall-bar" id="overall-bar"></div></div>
     <div class="file-list" id="file-list"></div>
+    <div id="progress-error-actions" style="display: none; margin-top: 14px; gap: 10px; flex-wrap: wrap;">
+      <button type="button" class="btn btn-secondary" onclick="resetImport()">Choose Different Files</button>
+    </div>
   </div>
 </div>
 
@@ -479,16 +501,20 @@
       <div class="stat-card stat-value">
         <div class="stat-number" id="stat-value">$0</div>
         <div class="stat-label">Total Purchase Value</div>
+        <div id="stat-value-breakdown" style="font-size:0.72rem;color:var(--text-dim);margin-top:4px;display:none;"></div>
       </div>
       <div class="stat-card stat-unlinked" id="unlinked-stat" style="display:none;">
         <div class="stat-number" id="stat-unlinked">0</div>
         <div class="stat-label">Unlinked Receipts</div>
       </div>
     </div>
+    <div id="summary-review-banner" style="background: var(--surface2); border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; font-size: 0.88rem; color: var(--text);">
+      <strong>Next step:</strong> Review each extracted item for accuracy before saving it to your collection.
+    </div>
     <div class="summary-actions">
-      <button class="btn btn-primary"   onclick="goToReviewQueue()">&#128203; Go to Review Queue</button>
-      <button class="btn btn-ghost"     onclick="resetImport()">&#11014;&#65039; Import More</button>
-      <button class="btn btn-ghost"     onclick="exitAddCoins()" style="margin-left:auto;">&#10006;&#65039; Exit</button>
+      <button class="btn btn-primary"   id="review-cta-btn" onclick="goToReviewQueue()">Review Uploads for Accuracy &rarr;</button>
+      <button class="btn btn-secondary" id="import-more-btn" onclick="resetImport()">Import More Scans</button>
+      <button class="btn btn-ghost"     id="back-home-btn" onclick="exitAddCoins()" style="margin-left:auto;">Back to Home</button>
     </div>
   </div>
 </div>
@@ -597,18 +623,127 @@ function getApiBaseUrl() {
 window.resolveApiBase = resolveApiBase;
 window.getApiBaseUrl = getApiBaseUrl;
 const API_BASE = getApiBaseUrl();
-const _urlEmail = new URLSearchParams(window.location.search).get('email') || '';
-function getUserEmail() { return _urlEmail; }
+const _urlParams = new URLSearchParams(window.location.search);
+const _urlEmail = _urlParams.get('email') || '';
+const _importMode = (_urlParams.get('mode') || '').toLowerCase();
+const _fromParam = (_urlParams.get('from') || '').toLowerCase();
+let _resolvedEmail = _urlEmail;
 
-if (!_urlEmail) {
-  alert('Please open this page from the Numista.AI app.');
-  window.location.href = '/';
+function getUserEmail() { return _resolvedEmail; }
+async function resolveUserEmail() {
+  if (_resolvedEmail) return _resolvedEmail;
+  try {
+    const u = await (window._fbUserReady || Promise.resolve(null));
+    if (u && u.email) {
+      _resolvedEmail = u.email;
+      return _resolvedEmail;
+    }
+  } catch (_) {}
+  return '';
 }
 
-const USER_EMAIL = getUserEmail();
+function getBackTargetUrl() {
+  if (_fromParam === 'chooser') return '/?view=add_chooser';
+  if (_fromParam === 'add_coins') return '/?route=' + encodeURIComponent('Add New Coins');
+  return '/?view=add_chooser';
+}
+
+function goBackToApp() {
+  window.location.href = getBackTargetUrl();
+}
+
+let currentImportState = 'pick'; // 'pick' | 'ready' | 'processing' | 'done'
+function setImportState(state) {
+  currentImportState = state;
+  const uploadCard = document.getElementById('upload-card');
+  const stagedContainer = document.getElementById('staged-files-container');
+  const modeRow = document.getElementById('mode-row');
+  const startBtn = document.getElementById('start-btn');
+  const progressPanel = document.getElementById('progress-panel');
+  const summaryPanel = document.getElementById('summary-panel');
+  const paperTrailPanel = document.getElementById('paper-trail-panel');
+  const errActions = document.getElementById('progress-error-actions');
+
+  if (state === 'pick') {
+    if (uploadCard) { uploadCard.style.display = ''; uploadCard.style.opacity = ''; uploadCard.style.pointerEvents = ''; }
+    if (stagedContainer) stagedContainer.style.display = 'none';
+    if (modeRow) modeRow.classList.remove('show');
+    if (startBtn) { startBtn.classList.remove('show'); startBtn.disabled = false; }
+    if (progressPanel) progressPanel.classList.remove('show');
+    if (summaryPanel) summaryPanel.classList.remove('show');
+    if (paperTrailPanel) paperTrailPanel.classList.remove('show');
+    if (errActions) errActions.style.display = 'none';
+  } else if (state === 'ready') {
+    if (uploadCard) { uploadCard.style.display = ''; uploadCard.style.opacity = ''; uploadCard.style.pointerEvents = ''; }
+    if (stagedContainer) stagedContainer.style.display = 'block';
+    if (modeRow) modeRow.classList.add('show');
+    if (startBtn) { startBtn.classList.add('show'); startBtn.disabled = false; }
+    if (progressPanel) progressPanel.classList.remove('show');
+    if (summaryPanel) summaryPanel.classList.remove('show');
+    if (paperTrailPanel) paperTrailPanel.classList.remove('show');
+    if (errActions) errActions.style.display = 'none';
+  } else if (state === 'processing') {
+    if (uploadCard) uploadCard.style.display = 'none';
+    if (startBtn) { startBtn.classList.remove('show'); startBtn.disabled = true; }
+    if (progressPanel) progressPanel.classList.add('show');
+    if (summaryPanel) summaryPanel.classList.remove('show');
+    if (paperTrailPanel) paperTrailPanel.classList.remove('show');
+    if (errActions) errActions.style.display = 'none';
+  } else if (state === 'done') {
+    if (uploadCard) uploadCard.style.display = 'none';
+    if (startBtn) startBtn.classList.remove('show');
+    if (progressPanel) progressPanel.classList.add('show');
+    if (summaryPanel) summaryPanel.classList.add('show');
+    if (errActions) errActions.style.display = 'none';
+  }
+}
+window.setImportState = setImportState;
+
+function applyImportMode() {
+  const pageTitle = document.getElementById('page-title');
+  const pageSubtitle = document.getElementById('page-subtitle');
+  const guideSub = document.getElementById('morgan-guide-subtitle');
+  const invoiceInstr = document.getElementById('invoice-instructions');
+  const dropIcon = document.getElementById('drop-icon');
+  const dropTitle = document.getElementById('drop-title');
+  const dropSubtitle = document.getElementById('drop-subtitle');
+  const filesBtn = document.getElementById('files-btn');
+  const csvBtn = document.getElementById('csv-template-btn');
+  const fileInput = document.getElementById('file-input');
+  const pills = document.getElementById('file-types-pills');
+
+  if (_importMode === 'invoice') {
+    if (pageTitle) pageTitle.textContent = 'Receipt or Invoice Scan';
+    if (pageSubtitle) pageSubtitle.textContent = 'Upload a PDF or photo of your dealer receipt or US Mint order';
+    if (guideSub) guideSub.innerHTML = 'Follow the 3 steps below or click <strong>Choose Invoice PDF or Photo</strong> to start.';
+    if (invoiceInstr) invoiceInstr.style.display = 'block';
+    if (dropIcon) dropIcon.innerHTML = '&#128196;';
+    if (dropTitle) dropTitle.textContent = 'Drop your invoice PDF or photo here';
+    if (dropSubtitle) dropSubtitle.innerHTML = 'Accepted files: <strong>PDF invoices, dealer receipts, and clear photos</strong> (<code>.pdf</code>, <code>.jpg</code>, <code>.png</code>, <code>.webp</code>, <code>.heic</code>).';
+    if (filesBtn) filesBtn.innerHTML = '&#128196; Choose Invoice PDF or Photo';
+    if (csvBtn) csvBtn.style.display = 'none';
+    if (fileInput) fileInput.setAttribute('accept', '.pdf,.jpg,.jpeg,.png,.webp,.heic,.bmp,.tiff');
+    if (pills) pills.innerHTML = '<span class="file-type-pill">&#128196; .pdf</span><span class="file-type-pill">&#128248; .jpg / .png</span><span class="file-type-pill">&#128248; .webp / .heic</span>';
+  } else if (_importMode === 'spreadsheet') {
+    if (pageTitle) pageTitle.textContent = 'Upload Spreadsheet or CSV';
+    if (pageSubtitle) pageSubtitle.textContent = 'Import your coin list from Excel or a CSV spreadsheet';
+    if (guideSub) guideSub.innerHTML = 'Click <strong>Choose Excel / CSV File</strong> below, or download the template first.';
+    if (invoiceInstr) invoiceInstr.style.display = 'none';
+    if (dropIcon) dropIcon.innerHTML = '&#128202;';
+    if (dropTitle) dropTitle.textContent = 'Drop your Excel or CSV spreadsheet here';
+    if (dropSubtitle) dropSubtitle.innerHTML = 'Supported spreadsheet formats: <strong>Excel (.xlsx, .xls), CSV (.csv), and OpenDocument (.ods)</strong>.';
+    if (filesBtn) filesBtn.innerHTML = '&#128202; Choose Excel / CSV File';
+    if (csvBtn) csvBtn.style.display = 'inline-flex';
+    if (fileInput) fileInput.setAttribute('accept', '.xlsx,.xls,.csv,.ods');
+    if (pills) pills.innerHTML = '<span class="file-type-pill">&#128202; .xlsx / .xls</span><span class="file-type-pill">&#128202; .csv</span><span class="file-type-pill">&#128202; .ods</span>';
+  }
+}
+
 let selectedFiles = [];
 let sessionId = null;
 let pollInterval = null;
+applyImportMode();
+setImportState('pick');
 
 /**
  * Returns fetch headers including Authorization: Bearer <token> from Firebase.
@@ -666,14 +801,9 @@ function retryImport() {
 }
 
 function resetImportUIState() {
-  const uploadCard = document.getElementById('upload-card');
-  if (uploadCard) {
-    uploadCard.style.opacity = '1.0';
-    uploadCard.style.pointerEvents = 'auto';
-  }
-  const startBtn = document.getElementById('start-btn');
-  if (startBtn) {
-    startBtn.disabled = false;
+  const errActions = document.getElementById('progress-error-actions');
+  if (errActions && document.getElementById('error-banner')) {
+    errActions.style.display = 'flex';
   }
 }
 
@@ -788,10 +918,9 @@ function clearSelectedFiles(e) {
   badge.textContent = '';
   badge.classList.remove('show');
   dropZone.classList.remove('has-files');
-  document.getElementById('mode-row').classList.remove('show');
-  document.getElementById('start-btn').classList.remove('show');
   document.getElementById('file-input').value = '';
   renderStagedFiles([]);
+  setImportState('pick');
 }
 
 function handleFileList(fileList, append = true) {
@@ -830,42 +959,40 @@ function handleFileList(fileList, append = true) {
   if (n <= 5) {
     modeBadge.className = 'mode-badge mode-express';
     modeBadge.textContent = 'Express';
-    modeDesc.textContent = 'Small batch — results in ~15 seconds';
+    modeDesc.textContent = 'Typically finishes in 15\u201345 seconds';
   } else {
     modeBadge.className = 'mode-badge mode-bulk';
     modeBadge.textContent = 'Bulk';
     modeDesc.textContent = n + ' files — live progress bar will appear';
   }
   const startBtn = document.getElementById('start-btn');
-  startBtn.classList.add('show');
   renderStagedFiles(selectedFiles);
+  setImportState('ready');
   startBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
 async function startImport() {
-  if (!USER_EMAIL) { alert('Please log in first.'); return; }
+  const activeEmail = await resolveUserEmail();
+  if (!activeEmail) { showError(SIGN_IN_AGAIN_MSG); return; }
   if (!selectedFiles.length) { alert('No files selected.'); return; }
 
   sessionId = 'sess_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
 
-  const uploadCard = document.getElementById('upload-card');
-  uploadCard.style.opacity = '0.5';
-  uploadCard.style.pointerEvents = 'none';
-  document.getElementById('start-btn').disabled = true;
-
+  setImportState('processing');
   const progressPanel = document.getElementById('progress-panel');
-  progressPanel.classList.add('show');
   progressPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
-  const compressImagesEnabled = document.getElementById('compress-images-checkbox').checked;
-  const maskPiiEnabled = document.getElementById('mask-pii-checkbox').checked;
+  const compressEl = document.getElementById('compress-images-checkbox');
+  const maskPiiEl = document.getElementById('mask-pii-checkbox');
+  const compressImagesEnabled = compressEl ? compressEl.checked : true;
+  const maskPiiEnabled = maskPiiEl ? maskPiiEl.checked : true;
 
   let filesToUpload = [...selectedFiles];
 
   try {
     const hasImages = filesToUpload.some(f => classifyFile(f.name) === 'image');
     if (compressImagesEnabled && hasImages) {
-      document.getElementById('progress-label').textContent = 'Compressing images...';
+      document.getElementById('progress-label').textContent = 'Preparing images...';
       for (let i = 0; i < filesToUpload.length; i++) {
         let f = filesToUpload[i];
         if (classifyFile(f.name) === 'image') {
@@ -892,7 +1019,7 @@ async function startImport() {
 
       const formData = new FormData();
       formData.append('file', f);
-      formData.append('user_email', USER_EMAIL);
+      formData.append('user_email', activeEmail);
       formData.append('session_id', sessionId);
 
       const controller = new AbortController();
@@ -940,7 +1067,7 @@ async function startImport() {
     const procResp = await fetch(API_BASE + '/api/import/process', {
       method: 'POST',
       headers: Object.assign({'Content-Type':'application/json'}, await requireAuthHeader()),
-      body: JSON.stringify({ user_email: USER_EMAIL, session_id: sessionId, mask_pii: maskPiiEnabled }),
+      body: JSON.stringify({ user_email: activeEmail, session_id: sessionId, mask_pii: maskPiiEnabled }),
     });
     checkAuthResp(procResp);
 
@@ -1005,7 +1132,7 @@ function updateProgress(done, total, label) {
 }
 
 function startPolling() {
-  document.getElementById('progress-label').innerHTML = '<span class="pulse-dot"></span> AI processing...';
+  document.getElementById('progress-label').innerHTML = '<span class="pulse-dot"></span> Reading your invoice with AI&hellip; (0s elapsed)';
   const startTime = Date.now();
   let lastProgressTime = Date.now();
   let lastProcessedCount = 0;
@@ -1013,10 +1140,11 @@ function startPolling() {
   pollInterval = setInterval(async () => {
     try {
       const elapsed = Date.now() - startTime;
+      const activeEmail = await resolveUserEmail();
       const authHeaders = await getAuthHeader();
       const r = await fetch(
-        API_BASE + '/api/import/status/' + sessionId + '?user_email=' + encodeURIComponent(USER_EMAIL),
-        { headers: await getAuthHeader() }
+        API_BASE + '/api/import/status/' + sessionId + '?user_email=' + encodeURIComponent(activeEmail),
+        { headers: authHeaders }
       );
       if (r.status === 401 || r.status === 403) { clearInterval(pollInterval); showError(SIGN_IN_AGAIN_MSG); return; }
       if (!r.ok) {
@@ -1071,9 +1199,9 @@ function startPolling() {
       } else if (data.status === 'linking') {
         document.getElementById('progress-label').textContent = 'Linking receipts to coins...';
       } else {
-        const remainingSec = Math.max(0, Math.ceil((MAX_POLL_MS - elapsed) / 1000));
+        const elapsedSec = Math.max(0, Math.floor(elapsed / 1000));
         document.getElementById('progress-label').innerHTML =
-          '<span class="pulse-dot"></span> AI processing (' + remainingSec + 's remaining)...';
+          '<span class="pulse-dot"></span> Reading your invoice with AI&hellip; (' + elapsedSec + 's elapsed &mdash; multi-page invoices can take up to a minute)';
       }
     } catch(e) {
       showError('Network/connection issue while checking status: ' + (e.message || e), true);
@@ -1082,8 +1210,8 @@ function startPolling() {
 }
 
 function showSummary(s, hasErrors = false) {
+  setImportState('done');
   const sumPanel = document.getElementById('summary-panel');
-  sumPanel.classList.add('show');
   sumPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
   const titleEl = document.getElementById('summary-title');
   if (titleEl) {
@@ -1102,6 +1230,17 @@ function showSummary(s, hasErrors = false) {
   document.getElementById('stat-dupes').textContent    = s.duplicates_flagged || 0;
   document.getElementById('stat-value').textContent =
     '$' + (s.total_purchase_value || 0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const breakdownEl = document.getElementById('stat-value-breakdown');
+  if (breakdownEl) {
+    const itemsVal = Number(s.total_items_value || 0);
+    const feesVal = Number(s.total_shipping_fees || 0);
+    if (itemsVal > 0 && feesVal > 0) {
+      breakdownEl.textContent = '$' + itemsVal.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}) + ' items + $' + feesVal.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}) + ' S&H';
+      breakdownEl.style.display = 'block';
+    } else {
+      breakdownEl.style.display = 'none';
+    }
+  }
   if (s.unlinked_receipts > 0) {
     document.getElementById('stat-unlinked').textContent = s.unlinked_receipts;
     document.getElementById('unlinked-stat').style.display = 'block';
@@ -1121,9 +1260,10 @@ function showSummary(s, hasErrors = false) {
 
 async function loadReceipts() {
   try {
+    const activeEmail = await resolveUserEmail();
     const authHeader = await getAuthHeader();
     const r = await fetch(
-      API_BASE + '/api/receipts/' + encodeURIComponent(USER_EMAIL) + '?session_id=' + sessionId,
+      API_BASE + '/api/receipts/' + encodeURIComponent(activeEmail) + '?session_id=' + sessionId,
       { headers: authHeader }
     );
     if (r.status === 401 || r.status === 403) { showError(SIGN_IN_AGAIN_MSG); return; }
@@ -1142,8 +1282,9 @@ function renderReceiptsTable(receipts) {
   const unlinkedItems = [];
 
   receipts.forEach(rec => {
-    const linked   = (rec.linked_coin_ids || []).length;
-    const unlinkN  = (rec.unlinked_items  || []).length;
+    const linkedDocs = (rec.linked_coins_count != null ? rec.linked_coins_count : (rec.linked_coin_ids || []).length);
+    const linked     = (rec.linked_units_count != null ? rec.linked_units_count : linkedDocs);
+    const unlinkN    = (rec.unlinked_items  || []).length;
     if (unlinkN) { hasUnlinked = true; unlinkedItems.push(...(rec.unlinked_items||[]).map(u=>({...u,receipt:rec}))); }
 
     const tr = document.createElement('tr');
@@ -1185,9 +1326,10 @@ async function viewReceipt(receiptId, e) {
   const origText = link.innerHTML;
   link.textContent = 'Loading...';
   try {
+    const activeEmail = await resolveUserEmail();
     const authHeader = await getAuthHeader();
     const r = await fetch(
-      API_BASE + '/api/receipts/' + encodeURIComponent(USER_EMAIL) + '/' + receiptId + '/view_url',
+      API_BASE + '/api/receipts/' + encodeURIComponent(activeEmail) + '/' + receiptId + '/view_url',
       { headers: authHeader }
     );
     if (r.status === 401 || r.status === 403) { showError(SIGN_IN_AGAIN_MSG); return; }
@@ -1204,7 +1346,7 @@ async function viewReceipt(receiptId, e) {
 function showPaperTrail() {
   document.getElementById('paper-trail-panel').scrollIntoView({ behavior:'smooth' });
 }
-function goToReviewQueue() { window.location.href = '/?route=Review%20Hub&email=' + encodeURIComponent(getUserEmail()); }
+function goToReviewQueue() { window.location.href = '/?route=' + encodeURIComponent('Review Hub'); }
 function exitAddCoins() {
   if (window.parent && window.parent !== window) {
     window.parent.postMessage({ type: 'ADD_COINS_CLOSE' }, '*');
@@ -1214,16 +1356,13 @@ function exitAddCoins() {
 }
 function resetImport() {
   selectedFiles = []; sessionId = null; clearInterval(pollInterval);
+  const errBox = document.getElementById('error-banner');
+  if (errBox) errBox.remove();
   renderStagedFiles([]);
-  ['upload-card','progress-panel','summary-panel','paper-trail-panel'].forEach(id => {
-    const el = document.getElementById(id);
-    el.style.opacity=''; el.style.pointerEvents=''; el.classList.remove('show');
-  });
   document.getElementById('file-count-badge').classList.remove('show');
-  document.getElementById('start-btn').classList.remove('show');
-  document.getElementById('mode-row').classList.remove('show');
   dropZone.classList.remove('has-files');
   document.getElementById('file-input').value = '';
+  setImportState('pick');
 }
 
 function formatBytes(b) {

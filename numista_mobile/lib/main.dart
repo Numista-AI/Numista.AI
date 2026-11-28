@@ -228,7 +228,10 @@ Future<void> main() async {
     showResetForm = true;
   }
 
-  // ── General Route deep-link detection (e.g., ?route=Review%20Hub) ────────────
+  // ── General Route deep-link detection (e.g., ?route=Review%20Hub or ?view=add_chooser) ──
+  if (uri.queryParameters['view'] == 'add_chooser') {
+    WelcomeScreen.pendingShowChooser = true;
+  }
   if (uri.queryParameters.containsKey('route') && uri.queryParameters['route']!.isNotEmpty) {
     WelcomeScreen.pendingRoute = uri.queryParameters['route'];
   }

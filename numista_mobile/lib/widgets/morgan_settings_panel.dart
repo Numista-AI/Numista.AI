@@ -13,6 +13,7 @@ class MorganSettingsService extends ChangeNotifier {
   MorganSettingsService._();
 
   static const String _prefConsentDecided = 'morgan_consent_decided';
+  static const String _prefBannerDismissed = 'morgan_consent_banner_dismissed';
   static const String _prefAllowVision = 'morgan_allow_vision_rescue';
   static const String _prefAllowMic = 'morgan_allow_voice_mic';
   static const String _prefAllowTts = 'morgan_allow_voice_tts';
@@ -21,8 +22,9 @@ class MorganSettingsService extends ChangeNotifier {
 
   bool _loaded = false;
   bool consentDecided = false;
-  bool allowVisionRescue = true;
-  bool allowVoiceMic = true;
+  bool consentBannerDismissed = false;
+  bool allowVisionRescue = false;
+  bool allowVoiceMic = false;
   bool allowVoiceTts = true;
   bool reduceMotion = false;
   bool dockToSide = true;
@@ -31,8 +33,10 @@ class MorganSettingsService extends ChangeNotifier {
     if (_loaded) return;
     final prefs = await SharedPreferences.getInstance();
     consentDecided = prefs.getBool(_prefConsentDecided) ?? false;
-    allowVisionRescue = prefs.getBool(_prefAllowVision) ?? true;
-    allowVoiceMic = prefs.getBool(_prefAllowMic) ?? true;
+    consentBannerDismissed = prefs.getBool(_prefBannerDismissed) ?? false;
+    // D7: Undecided users default silently to Text-Only Mode until they opt in.
+    allowVisionRescue = prefs.getBool(_prefAllowVision) ?? false;
+    allowVoiceMic = prefs.getBool(_prefAllowMic) ?? false;
     allowVoiceTts = prefs.getBool(_prefAllowTts) ?? true;
     reduceMotion = prefs.getBool(_prefReduceMotion) ?? false;
     dockToSide = prefs.getBool(_prefDockToSide) ?? true;
@@ -44,7 +48,7 @@ class MorganSettingsService extends ChangeNotifier {
   void _syncServices() {
     MorganScreenStateRegistry.instance.allowVisionCapture = allowVisionRescue;
     MorganScreenStateRegistry.instance.visionConsentAccepted =
-        !consentDecided || allowVisionRescue;
+        consentDecided && allowVisionRescue;
     MorganActionBus.instance.reducedMotionEnabled = reduceMotion;
     SttVoiceService.instance.micAllowed = allowVoiceMic;
     if (!allowVoiceTts) {
@@ -52,13 +56,22 @@ class MorganSettingsService extends ChangeNotifier {
     }
   }
 
+  Future<void> dismissConsentBanner() async {
+    final prefs = await SharedPreferences.getInstance();
+    consentBannerDismissed = true;
+    await prefs.setBool(_prefBannerDismissed, true);
+    notifyListeners();
+  }
+
   Future<void> acceptFullCopilotConsent() async {
     final prefs = await SharedPreferences.getInstance();
     consentDecided = true;
+    consentBannerDismissed = true;
     allowVisionRescue = true;
     allowVoiceMic = true;
     allowVoiceTts = true;
     await prefs.setBool(_prefConsentDecided, true);
+    await prefs.setBool(_prefBannerDismissed, true);
     await prefs.setBool(_prefAllowVision, true);
     await prefs.setBool(_prefAllowMic, true);
     await prefs.setBool(_prefAllowTts, true);
@@ -69,9 +82,11 @@ class MorganSettingsService extends ChangeNotifier {
   Future<void> chooseTextOnlyConsent() async {
     final prefs = await SharedPreferences.getInstance();
     consentDecided = true;
+    consentBannerDismissed = true;
     allowVisionRescue = false;
     allowVoiceMic = false;
     await prefs.setBool(_prefConsentDecided, true);
+    await prefs.setBool(_prefBannerDismissed, true);
     await prefs.setBool(_prefAllowVision, false);
     await prefs.setBool(_prefAllowMic, false);
     _syncServices();
@@ -121,8 +136,9 @@ class MorganSettingsService extends ChangeNotifier {
   void resetForTesting() {
     _loaded = false;
     consentDecided = false;
-    allowVisionRescue = true;
-    allowVoiceMic = true;
+    consentBannerDismissed = false;
+    allowVisionRescue = false;
+    allowVoiceMic = false;
     allowVoiceTts = true;
     reduceMotion = false;
     dockToSide = true;

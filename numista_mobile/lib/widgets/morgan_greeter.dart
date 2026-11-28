@@ -1,6 +1,12 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../constants.dart';
+import '../screens/add_coins_hub.dart' show buildAddCoinsHtmlPath;
+import '../services/auth_service.dart';
 import '../services/morgan_prefs.dart';
+import '../utils/web_history_helper.dart';
 import 'morgan_setup_dialog.dart';
 import 'morgan_guide_flow.dart';
 import 'morgan_guides.dart';
@@ -14,6 +20,10 @@ import '../utils/platform_gate.dart';
 /// Displays Morgan's avatar, a personal greeting, and 4 large plain-English
 /// action tiles that route to the key app features.
 class MorganGreeter extends StatefulWidget {
+  /// Tracks whether the most recent navigation out of MorganGreeter came from
+  /// the "Add to Collection" sub-menu chooser so BaseLayout builds exact Back history.
+  static bool lastActionFromChooser = false;
+
   /// Called when the user picks an action tile or dismisses Morgan.
   /// [route] is the BaseLayout route string to navigate to,
   /// or null if the user tapped "Browse on my own".
@@ -23,10 +33,23 @@ class MorganGreeter extends StatefulWidget {
   /// Affects the greeting message slightly.
   final bool isFirstVisit;
 
+  /// Opens directly onto the "Add to Collection" sub-menu chooser (e.g. from /?view=add_chooser or Back).
+  final bool initialShowSubMenu;
+
+  /// Optional override when the chooser is embedded in BaseLayout and Back should pop to Home.
+  final VoidCallback? onBackFromSubMenu;
+
+  /// Optional test hook for intercepting direct importer launches.
+  @visibleForTesting
+  final Future<void> Function(Uri uri)? testLaunchUrl;
+
   const MorganGreeter({
     super.key,
     required this.onAction,
     this.isFirstVisit = true,
+    this.initialShowSubMenu = false,
+    this.onBackFromSubMenu,
+    this.testLaunchUrl,
   });
 
   static const String _prefKey = 'morgan_greeter_seen';
@@ -70,6 +93,10 @@ class _MorganGreeterState extends State<MorganGreeter>
   @override
   void initState() {
     super.initState();
+    _showingSubMenu = widget.initialShowSubMenu;
+    if (_showingSubMenu) {
+      AppHistoryHelper.syncWebRouteHistory('Add to Collection', inChooser: true, replace: true);
+    }
 
     // Load preferred name async — rebuild once loaded
     MorganPrefs.getDisplayName().then((name) {
@@ -180,6 +207,7 @@ class _MorganGreeterState extends State<MorganGreeter>
       subtitle: 'Photo or PDF — I\'ll read and extract coins',
       route: 'Add New Coins',
       tabName: 'upload',
+      directImporterMode: 'invoice',
     ),
     _ActionTile(
       tileId: 'spreadsheet',
@@ -190,6 +218,7 @@ class _MorganGreeterState extends State<MorganGreeter>
       subtitle: 'Import list from Excel or CSV files',
       route: 'Add New Coins',
       tabName: 'upload',
+      directImporterMode: 'spreadsheet',
     ),
     _ActionTile(
       tileId: 'camera_scanner',
@@ -221,37 +250,51 @@ class _MorganGreeterState extends State<MorganGreeter>
     final isDesktop = MediaQuery.of(context).size.width >= 800;
     final maxWidth = isDesktop && _showingSubMenu ? 780.0 : 540.0;
 
-    return Scaffold(
-      backgroundColor: _bg,
-      body: SafeArea(
-        child: FadeTransition(
-          opacity: _fadeAnim,
-          child: Center(
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 250),
-              curve: Curves.easeInOut,
-              constraints: BoxConstraints(maxWidth: maxWidth),
-              child: ScrollConfiguration(
-                behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-                  child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 350),
-                    switchInCurve: Curves.easeOutCubic,
-                    switchOutCurve: Curves.easeInCubic,
-                    transitionBuilder: (Widget child, Animation<double> animation) {
-                      final isSubMenu = child.key == const ValueKey('sub_menu');
-                      final beginOffset = isSubMenu ? const Offset(0.2, 0.0) : const Offset(-0.2, 0.0);
-                      final slide = Tween<Offset>(begin: beginOffset, end: Offset.zero)
-                          .animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic));
-                      return FadeTransition(
-                        opacity: animation,
-                        child: SlideTransition(position: slide, child: child),
-                      );
-                    },
-                    child: _showingSubMenu
-                        ? _buildSubMenu(context, isDesktop)
-                        : _buildMainMenu(context),
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_showingSubMenu) {
+          if (widget.onBackFromSubMenu != null) {
+            widget.onBackFromSubMenu!();
+          } else {
+            setState(() => _showingSubMenu = false);
+            AppHistoryHelper.syncWebRouteHistory('Home Dashboard', replace: true);
+          }
+        }
+      },
+      child: Scaffold(
+        backgroundColor: _bg,
+        body: SafeArea(
+          child: FadeTransition(
+            opacity: _fadeAnim,
+            child: Center(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 250),
+                curve: Curves.easeInOut,
+                constraints: BoxConstraints(maxWidth: maxWidth),
+                child: ScrollConfiguration(
+                  behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 350),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: (Widget child, Animation<double> animation) {
+                        final isSubMenu = child.key == const ValueKey('sub_menu');
+                        final beginOffset = isSubMenu ? const Offset(0.2, 0.0) : const Offset(-0.2, 0.0);
+                        final slide = Tween<Offset>(begin: beginOffset, end: Offset.zero)
+                            .animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic));
+                        return FadeTransition(
+                          opacity: animation,
+                          child: SlideTransition(position: slide, child: child),
+                        );
+                      },
+                      child: _showingSubMenu
+                          ? _buildSubMenu(context, isDesktop)
+                          : _buildMainMenu(context),
+                    ),
                   ),
                 ),
               ),
@@ -352,7 +395,14 @@ class _MorganGreeterState extends State<MorganGreeter>
           children: [
             IconButton(
               icon: Icon(Icons.arrow_back_rounded, color: _text, size: 24),
-              onPressed: () => setState(() => _showingSubMenu = false),
+              onPressed: () {
+                if (widget.onBackFromSubMenu != null) {
+                  widget.onBackFromSubMenu!();
+                } else {
+                  setState(() => _showingSubMenu = false);
+                  AppHistoryHelper.syncWebRouteHistory('Home Dashboard', replace: true);
+                }
+              },
               tooltip: 'Back to main menu',
             ),
             const SizedBox(width: 8),
@@ -444,6 +494,7 @@ class _MorganGreeterState extends State<MorganGreeter>
       setState(() {
         _showingSubMenu = true;
       });
+      AppHistoryHelper.syncWebRouteHistory('Add to Collection', inChooser: true);
       return;
     }
 
@@ -461,6 +512,34 @@ class _MorganGreeterState extends State<MorganGreeter>
     final guide = MorganGuides.forTileId(tile.tileId);
     if (guide != null) MorganGuideService.start(guide);
 
+    // 1-click direct launch to focused importer for Receipt/Invoice Scan & Spreadsheet/CSV (D2/D3)
+    if (tile.directImporterMode != null) {
+      AppHistoryHelper.syncWebRouteHistory('Add to Collection', inChooser: true, replace: true);
+      String email = '';
+      try {
+        email = AuthService.userEmail;
+      } catch (_) {}
+      final path = buildAddCoinsHtmlPath(
+        email,
+        mode: tile.directImporterMode,
+        from: 'chooser',
+      );
+      final uri = kIsWeb
+          ? Uri.base.resolve(path)
+          : Uri.parse('https://$kAppPublicDomain$path');
+      if (widget.testLaunchUrl != null) {
+        await widget.testLaunchUrl!(uri);
+        return;
+      }
+      if (kIsWeb) {
+        await launchUrl(uri, webOnlyWindowName: '_self');
+      } else {
+        await launchUrl(uri, mode: LaunchMode.platformDefault);
+      }
+      return;
+    }
+
+    MorganGreeter.lastActionFromChooser = _showingSubMenu;
     // Navigate to the target screen
     if (mounted) widget.onAction(tile.route, tile.tabName);
   }
@@ -545,6 +624,7 @@ class _ActionTile {
   final String subtitle;
   final String route;
   final String? tabName;
+  final String? directImporterMode;
 
   const _ActionTile({
     required this.tileId,
@@ -555,6 +635,7 @@ class _ActionTile {
     required this.subtitle,
     required this.route,
     this.tabName,
+    this.directImporterMode,
   });
 }
 
