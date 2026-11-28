@@ -4890,7 +4890,8 @@ class MyCollectionSegmentedControl extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: tabs.map((tab) {
           final isSelected = selectedTab == tab;
-          return GestureDetector(
+          final tabChip = GestureDetector(
+            key: Key('collection_tab_$tab'),
             onTap: () => onTabChanged(tab),
             child: AnimatedContainer(
               duration: Duration(milliseconds: 200),
@@ -4918,6 +4919,13 @@ class MyCollectionSegmentedControl extends StatelessWidget {
               ),
             ),
           );
+          if (tab == 'All') {
+            return Tooltip(
+              message: 'Overview & Recent Additions',
+              child: tabChip,
+            );
+          }
+          return tabChip;
         }).toList(),
       ),
     );

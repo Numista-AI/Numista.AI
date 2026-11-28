@@ -10,6 +10,7 @@ import 'package:numista_ai/widgets/morgan_full_site_toggle.dart';
 import 'package:numista_ai/widgets/morgan_owl_avatar.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
 
 enum _MorganStep { home, typeCoin, answerCard, photoScan, confirmCard, fixDetails, done }
 
@@ -276,6 +277,80 @@ class MorganFirstHomeScreen extends StatefulWidget {
     };
   }
 
+  /// Detects the image [MediaType] from magic bytes rather than filename extensions.
+  static MediaType? detectImageMediaType(Uint8List bytes) {
+    if (bytes.length < 4) return null;
+    if (bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
+      return MediaType('image', 'jpeg');
+    }
+    if (bytes.length >= 8 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47 &&
+        bytes[4] == 0x0D &&
+        bytes[5] == 0x0A &&
+        bytes[6] == 0x1A &&
+        bytes[7] == 0x0A) {
+      return MediaType('image', 'png');
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return MediaType('image', 'webp');
+    }
+    if (bytes.length >= 6) {
+      final header6 = String.fromCharCodes(bytes.sublist(0, 6));
+      if (header6 == 'GIF87a' || header6 == 'GIF89a') {
+        return MediaType('image', 'gif');
+      }
+    }
+    if (bytes.length >= 12 &&
+        bytes[4] == 0x66 &&
+        bytes[5] == 0x74 &&
+        bytes[6] == 0x79 &&
+        bytes[7] == 0x70) {
+      final brand = String.fromCharCodes(bytes.sublist(8, 12));
+      const heicBrands = {
+        'heic',
+        'heix',
+        'hevc',
+        'hevx',
+        'mif1',
+        'msf1',
+        'heim',
+        'heis',
+      };
+      if (heicBrands.contains(brand)) {
+        return MediaType('image', 'heic');
+      }
+    }
+    return null;
+  }
+
+  /// Returns the canonical multipart filename for [slot] and [mediaType].
+  static String filenameForSlot(String slot, MediaType mediaType) {
+    switch (mediaType.mimeType) {
+      case 'image/png':
+        return '$slot.png';
+      case 'image/webp':
+        return '$slot.webp';
+      case 'image/gif':
+        return '$slot.gif';
+      case 'image/heic':
+        return '$slot.heic';
+      case 'image/jpeg':
+      default:
+        return '$slot.jpg';
+    }
+  }
+
   @override
   State<MorganFirstHomeScreen> createState() => _MorganFirstHomeScreenState();
 }
@@ -487,6 +562,21 @@ class _MorganFirstHomeScreenState extends State<MorganFirstHomeScreen> {
       _errorMsg = null;
     });
     try {
+      final frontType =
+          MorganFirstHomeScreen.detectImageMediaType(_frontBytes!);
+      final backType = _backBytes != null
+          ? MorganFirstHomeScreen.detectImageMediaType(_backBytes!)
+          : null;
+      if (frontType == null || (_backBytes != null && backType == null)) {
+        if (mounted) {
+          setState(() {
+            _errorMsg =
+                'Unsupported file format. Please choose a JPEG, PNG, WebP, or HEIC coin photo.';
+          });
+        }
+        return;
+      }
+
       Map<String, dynamic> idResult;
       if (widget.identifyPhotoFn != null) {
         idResult = await widget.identifyPhotoFn!(
@@ -496,13 +586,16 @@ class _MorganFirstHomeScreenState extends State<MorganFirstHomeScreen> {
           http.MultipartFile.fromBytes(
             'image_a',
             _frontBytes!,
-            filename: 'front.jpg',
+            filename: MorganFirstHomeScreen.filenameForSlot('front', frontType),
+            contentType: frontType,
           ),
-          if (_backBytes != null)
+          if (_backBytes != null && backType != null)
             http.MultipartFile.fromBytes(
               'image_b',
               _backBytes!,
-              filename: 'back.jpg',
+              filename:
+                  MorganFirstHomeScreen.filenameForSlot('back', backType),
+              contentType: backType,
             ),
         ];
         final streamed = await HttpAuthClient.multipartPost(
@@ -514,6 +607,17 @@ class _MorganFirstHomeScreenState extends State<MorganFirstHomeScreen> {
         );
         final resp = await http.Response.fromStream(streamed);
         if (resp.statusCode != 200) {
+          String? detail;
+          try {
+            final errBody = jsonDecode(resp.body);
+            if (errBody is Map<String, dynamic> && errBody['detail'] != null) {
+              detail = errBody['detail'].toString().trim();
+            }
+          } catch (_) {}
+          if (detail != null && detail.isNotEmpty) {
+            if (mounted) setState(() => _errorMsg = detail);
+            return;
+          }
           throw Exception('Identify failed (${resp.statusCode})');
         }
         final rawBody = jsonDecode(resp.body) as Map<String, dynamic>;
@@ -1463,8 +1567,12 @@ class _MorganFirstHomeScreenState extends State<MorganFirstHomeScreen> {
           if (p.frontBytes != null) ...[
             ClipRRect(
               borderRadius: BorderRadius.circular(10),
-              child: Image.memory(p.frontBytes!,
-                  height: 160, fit: BoxFit.contain),
+              child: Image.memory(
+                p.frontBytes!,
+                height: 160,
+                fit: BoxFit.contain,
+                errorBuilder: (_, _, _) => const SizedBox.shrink(),
+              ),
             ),
             const SizedBox(height: 14),
           ],

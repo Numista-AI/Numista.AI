@@ -22,6 +22,7 @@ from google.cloud import documentai
 # AI SDK -- google-genai (replaces deprecated vertexai SDK, shutdown Jun 24 2026)
 # Migration guide: https://cloud.google.com/vertex-ai/generative-ai/docs/deprecations/genai-vertexai-sdk
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 import feedparser
 import functools
@@ -4390,7 +4391,79 @@ async def dedup_auto_clean(user_email: str = Form(...), _admin: dict = Depends(r
 # |  These endpoints power the "Add Coins by Holder Image" feature.             |
 # +==============================================================================+
 
-# --- HEIC Conversion --------------------------------------------------------
+# --- HEIC Conversion & Coin Photo MIME Validation -----------------------------
+
+MAX_COIN_PHOTO_BYTES = 20 * 1024 * 1024  # 20 MiB inline limit
+SUPPORTED_VERTEX_IMAGE_MIMES = {
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+}
+_HEIC_FTYP_BRANDS = {
+    b"heic",
+    b"heix",
+    b"hevc",
+    b"hevx",
+    b"mif1",
+    b"msf1",
+    b"heim",
+    b"heis",
+}
+
+
+def _sniff_image_mime(raw_bytes: bytes) -> Optional[str]:
+    """Sniff authoritative image MIME type from magic bytes; returns None if unsupported."""
+    if not raw_bytes or len(raw_bytes) < 4:
+        return None
+    if raw_bytes.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    if raw_bytes[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if (
+        len(raw_bytes) >= 12
+        and raw_bytes[4:8] == b"ftyp"
+        and raw_bytes[8:12] in _HEIC_FTYP_BRANDS
+    ):
+        return "image/heic"
+    return None
+
+
+def _validate_and_prepare_coin_image(
+    raw_bytes: bytes,
+    declared_mime: Optional[str],
+) -> tuple[bytes, str]:
+    """Validate coin photo size/magic bytes and convert HEIC to JPEG before Vertex AI."""
+    if not raw_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail="Empty image file. Please choose a valid coin photo.",
+        )
+    if len(raw_bytes) > MAX_COIN_PHOTO_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="Photo is larger than 20 MB. Please choose a smaller image.",
+        )
+    sniffed = _sniff_image_mime(raw_bytes)
+    if sniffed == "image/heic":
+        converted, cmime = _convert_heic_to_jpeg(raw_bytes)
+        if cmime == "image/jpeg" and converted:
+            return converted, "image/jpeg"
+        raise HTTPException(
+            status_code=415,
+            detail="Could not convert HEIC photo. Please upload a JPEG or PNG photo instead.",
+        )
+    if sniffed not in SUPPORTED_VERTEX_IMAGE_MIMES:
+        raise HTTPException(
+            status_code=415,
+            detail="Unsupported image format. Please upload a JPEG, PNG, WebP, or HEIC coin photo.",
+        )
+    return raw_bytes, sniffed
+
 
 def _convert_heic_to_jpeg(raw_bytes: bytes) -> tuple:
     """Convert HEIC/HEIF to JPEG. Strips GPS EXIF for privacy, keeps orientation.
@@ -6534,28 +6607,24 @@ async def identify_coin_photo(
 
     logger.info(f"Identify coin photo: save={save_to_collection}", extra={"user_email": user_email})
 
-    # -- 1. Read image bytes ---------------------------------------------------
-    bytes_a      = await image_a.read()
-    mime_a       = image_a.content_type or "image/jpeg"
-    converted_a, cmime_a = _convert_heic_to_jpeg(bytes_a)
-    if cmime_a:
-        bytes_a, mime_a = converted_a, cmime_a
-
-    part_a_img   = genai_types.Part.from_bytes(data=bytes_a, mime_type=mime_a)
-    label_a      = genai_types.Part.from_text(text="[Image A]")
+    # -- 1. Read & validate image bytes before cert_task or Pass 1 -------------
+    bytes_a = await image_a.read()
+    bytes_a, mime_a = _validate_and_prepare_coin_image(bytes_a, image_a.content_type)
 
     single_image_mode = (image_b is None)
     if not single_image_mode:
-        bytes_b      = await image_b.read()
-        mime_b       = image_b.content_type or "image/jpeg"
-        converted_b, cmime_b = _convert_heic_to_jpeg(bytes_b)
-        if cmime_b:
-            bytes_b, mime_b = converted_b, cmime_b
-        part_b_img   = genai_types.Part.from_bytes(data=bytes_b, mime_type=mime_b)
-        label_b      = genai_types.Part.from_text(text="[Image B]")
+        bytes_b = await image_b.read()
+        bytes_b, mime_b = _validate_and_prepare_coin_image(bytes_b, image_b.content_type)
     else:
         bytes_b = None
         mime_b = None
+
+    part_a_img = genai_types.Part.from_bytes(data=bytes_a, mime_type=mime_a)
+    label_a = genai_types.Part.from_text(text="[Image A]")
+    if not single_image_mode:
+        part_b_img = genai_types.Part.from_bytes(data=bytes_b, mime_type=mime_b)
+        label_b = genai_types.Part.from_text(text="[Image B]")
+    else:
         part_b_img = None
         label_b = None
 
@@ -6603,9 +6672,36 @@ async def identify_coin_photo(
         if cert_task and not cert_task.done():
             cert_task.cancel()
         raise
+    except genai_errors.ClientError as e:
+        if cert_task and not cert_task.done():
+            cert_task.cancel()
+        err_str = str(e)
+        if (
+            "INVALID_ARGUMENT" in err_str
+            or "mimeType" in err_str
+            or "Unable to submit request" in err_str
+            or "image" in err_str.lower()
+            or getattr(e, "code", None) == 400
+        ):
+            logger.warning(f"Coin ID pass 1 invalid image/MIME ClientError: {err_str}")
+            raise HTTPException(
+                status_code=415,
+                detail="Unsupported or unreadable coin photo. Please try a JPEG or PNG image.",
+            )
+        logger.exception("Coin ID pass 1 ClientError")
+        raise HTTPException(status_code=500, detail="AI identification failed. Please try again.")
     except Exception as e:
         if cert_task and not cert_task.done():
             cert_task.cancel()
+        err_str = str(e)
+        if "INVALID_ARGUMENT" in err_str and (
+            "mimeType" in err_str or "Unable to submit request" in err_str
+        ):
+            logger.warning(f"Coin ID pass 1 invalid image/MIME error: {err_str}")
+            raise HTTPException(
+                status_code=415,
+                detail="Unsupported or unreadable coin photo. Please try a JPEG or PNG image.",
+            )
         logger.exception("Coin ID pass 1 error")
         raise HTTPException(status_code=500, detail="AI identification failed. Please try again.")
 

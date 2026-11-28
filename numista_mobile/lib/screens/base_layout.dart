@@ -696,7 +696,10 @@ class _BaseLayoutState extends State<BaseLayout> {
               MorganFirstService.setPreference('full_site');
             },
             onSeeMyCoins: () {
-              setState(() => _viewingFullSiteTemporarily = true);
+              setState(() {
+                _viewingFullSiteTemporarily = true;
+                _myCollectionTab = 'All';
+              });
               _navigateTo('My Collection');
             },
             onSignOut: () => _confirmSignOut(context),

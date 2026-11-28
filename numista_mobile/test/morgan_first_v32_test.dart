@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -723,6 +724,326 @@ void main() {
     await tester.tap(find.byKey(const Key('back_to_morgan_button')));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text("Hello. I'm Morgan."), findsOneWidget);
+    await tester.pump(const Duration(seconds: 26));
+  });
+
+  test('D1-FIX: detectImageMediaType & filenameForSlot magic-byte detection', () {
+    final jpegBytes = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
+    final pngBytes = Uint8List.fromList([
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00,
+    ]);
+    final heicBytes = Uint8List.fromList([
+      0x00, 0x00, 0x00, 0x18,
+      ...utf8.encode('ftypheic'),
+      0x00, 0x00, 0x00, 0x00,
+    ]);
+    final heifMif1Bytes = Uint8List.fromList([
+      0x00, 0x00, 0x00, 0x18,
+      ...utf8.encode('ftypmif1'),
+    ]);
+    final webpBytes = Uint8List.fromList([
+      ...utf8.encode('RIFF'),
+      0x24, 0x00, 0x00, 0x00,
+      ...utf8.encode('WEBP'),
+    ]);
+    final gifBytes = Uint8List.fromList(utf8.encode('GIF89a\x01\x00'));
+
+    final jpegType = MorganFirstHomeScreen.detectImageMediaType(jpegBytes);
+    expect(jpegType, isNotNull);
+    expect(jpegType!.mimeType, 'image/jpeg');
+    expect(MorganFirstHomeScreen.filenameForSlot('front', jpegType), 'front.jpg');
+
+    final pngType = MorganFirstHomeScreen.detectImageMediaType(pngBytes);
+    expect(pngType, isNotNull);
+    expect(pngType!.mimeType, 'image/png');
+    expect(MorganFirstHomeScreen.filenameForSlot('front', pngType), 'front.png');
+
+    final heicType = MorganFirstHomeScreen.detectImageMediaType(heicBytes);
+    expect(heicType, isNotNull);
+    expect(heicType!.mimeType, 'image/heic');
+    expect(MorganFirstHomeScreen.filenameForSlot('front', heicType), 'front.heic');
+
+    final mif1Type = MorganFirstHomeScreen.detectImageMediaType(heifMif1Bytes);
+    expect(mif1Type?.mimeType, 'image/heic');
+
+    final webpType = MorganFirstHomeScreen.detectImageMediaType(webpBytes);
+    expect(webpType?.mimeType, 'image/webp');
+    expect(MorganFirstHomeScreen.filenameForSlot('back', webpType!), 'back.webp');
+
+    final gifType = MorganFirstHomeScreen.detectImageMediaType(gifBytes);
+    expect(gifType?.mimeType, 'image/gif');
+    expect(MorganFirstHomeScreen.filenameForSlot('back', gifType!), 'back.gif');
+
+    // Non-image / empty / truncated -> null
+    expect(MorganFirstHomeScreen.detectImageMediaType(Uint8List(0)), isNull);
+    expect(MorganFirstHomeScreen.detectImageMediaType(Uint8List.fromList([0xFF, 0xD8, 0xFF])), isNull);
+    expect(MorganFirstHomeScreen.detectImageMediaType(Uint8List.fromList(utf8.encode('%PDF-1.7\n'))), isNull);
+    expect(MorganFirstHomeScreen.detectImageMediaType(Uint8List.fromList(utf8.encode('not an image'))), isNull);
+  });
+
+  testWidgets(
+      'D1-FIX: Outgoing MultipartRequest sends explicit contentType & filename (JPEG, PNG, HEIC, >5MB) with Bearer & no user_email',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(1024, 768));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final jpegBytes = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46]);
+    final pngBytes = Uint8List.fromList(base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='));
+    final heicBytes = Uint8List.fromList([
+      0x00, 0x00, 0x00, 0x18,
+      ...utf8.encode('ftypheic'),
+      0x00, 0x00, 0x00, 0x00,
+    ]);
+    final bigJpegBytes = Uint8List(5805785)
+      ..[0] = 0xFF
+      ..[1] = 0xD8
+      ..[2] = 0xFF
+      ..[3] = 0xE0;
+
+    final cases = <({
+      String label,
+      Uint8List front,
+      Uint8List? back,
+      String expectedMime,
+      String expectedFilename,
+      int? expectedLength,
+    })>[
+      (
+        label: 'JPEG',
+        front: jpegBytes,
+        back: null,
+        expectedMime: 'image/jpeg',
+        expectedFilename: 'front.jpg',
+        expectedLength: null,
+      ),
+      (
+        label: 'PNG',
+        front: pngBytes,
+        back: jpegBytes,
+        expectedMime: 'image/png',
+        expectedFilename: 'front.png',
+        expectedLength: null,
+      ),
+      (
+        label: 'HEIC',
+        front: heicBytes,
+        back: null,
+        expectedMime: 'image/heic',
+        expectedFilename: 'front.heic',
+        expectedLength: null,
+      ),
+      (
+        label: '5.8MB JPEG',
+        front: bigJpegBytes,
+        back: null,
+        expectedMime: 'image/jpeg',
+        expectedFilename: 'front.jpg',
+        expectedLength: 5805785,
+      ),
+    ];
+
+    for (final c in cases) {
+      final captured = <http.BaseRequest>[];
+      HttpAuthClient.tokenProviderOverride = () async => 'test-bearer-token';
+      HttpAuthClient.httpClientOverride = MockClient.streaming((req, _) async {
+        captured.add(req);
+        if (req.url.path.endsWith('/api/identify_coin_photo')) {
+          return http.StreamedResponse(
+            Stream.value(utf8.encode(jsonEncode({
+              'Year': '1921',
+              'Denomination': 'Morgan Dollar',
+              'Mint Mark': 'D',
+              'Condition': 'Fine',
+              'confidence': 92,
+            }))),
+            200,
+          );
+        }
+        if (req.url.path.endsWith('/api/morgan/propose')) {
+          return http.StreamedResponse(
+            Stream.value(utf8.encode(jsonEncode({
+              'status': 'proposed',
+              'proposal_id': 'prop-${c.label}',
+            }))),
+            200,
+          );
+        }
+        return http.StreamedResponse(Stream.value(utf8.encode('{}')), 404);
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MorganFirstHomeScreen(
+            key: ValueKey(c.label),
+            onSwitchToFullSite: () {},
+            pickFileFn: (slot) async => slot == 'front' ? c.front : c.back,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('tile_photo')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('pick_front_file_btn')));
+      await tester.pumpAndSettle();
+      if (c.back != null) {
+        await tester.tap(find.byKey(const Key('pick_back_file_btn')));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.byKey(const Key('identify_photo_btn')));
+      await tester.pumpAndSettle();
+
+      final idReqs = captured
+          .where((r) => r.url.path.endsWith('/api/identify_coin_photo'))
+          .toList();
+      expect(idReqs.length, 1, reason: '${c.label}: expected 1 identify request');
+      expect(idReqs.first.headers['Authorization'], 'Bearer test-bearer-token');
+      expect(idReqs.first, isA<http.MultipartRequest>());
+      final mpReq = idReqs.first as http.MultipartRequest;
+      expect(mpReq.fields.containsKey('user_email'), isFalse);
+      expect(mpReq.fields['save_to_collection'], 'false');
+
+      final fileA = mpReq.files.firstWhere((f) => f.field == 'image_a');
+      expect(fileA.contentType.mimeType, isNot('application/octet-stream'));
+      expect(fileA.contentType.mimeType, c.expectedMime);
+      expect(fileA.filename, c.expectedFilename);
+      if (c.expectedLength != null) {
+        expect(fileA.length, c.expectedLength);
+      }
+
+      if (c.back != null) {
+        final fileB = mpReq.files.firstWhere((f) => f.field == 'image_b');
+        expect(fileB.contentType.mimeType, 'image/jpeg');
+        expect(fileB.filename, 'back.jpg');
+      }
+
+      expect(find.byKey(const Key('morgan_confirm_card')), findsOneWidget,
+          reason: '${c.label}: should reach confirm card');
+    }
+  });
+
+  testWidgets(
+      'D1-FIX: Invalid non-image rejected locally (0 HTTP calls + X dismiss) and server 415 detail rendered cleanly',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(1024, 768));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final captured = <http.BaseRequest>[];
+    Uint8List currentPick = Uint8List.fromList(utf8.encode('%PDF-1.7 invalid'));
+
+    HttpAuthClient.tokenProviderOverride = () async => 'test-bearer-token';
+    HttpAuthClient.httpClientOverride = MockClient.streaming((req, _) async {
+      captured.add(req);
+      return http.StreamedResponse(
+        Stream.value(utf8.encode(jsonEncode({
+          'detail':
+              'Unsupported image format. Please upload a JPEG, PNG, WebP, or HEIC coin photo.',
+        }))),
+        415,
+      );
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MorganFirstHomeScreen(
+          onSwitchToFullSite: () {},
+          pickFileFn: (_) async => currentPick,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('tile_photo')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('pick_front_file_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('identify_photo_btn')));
+    await tester.pumpAndSettle();
+
+    // 1. Local invalid file -> 0 HTTP requests, error banner shown, X dismisses cleanly
+    expect(captured, isEmpty);
+    expect(find.byKey(const Key('morgan_error_banner')), findsOneWidget);
+    expect(
+      find.text(
+          'Unsupported file format. Please choose a JPEG, PNG, WebP, or HEIC coin photo.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const Key('error_banner_dismiss_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('morgan_error_banner')), findsNothing);
+
+    // 2. Server 415 -> displays plain-English JSON detail without Exception: prefix
+    currentPick = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
+    await tester.tap(find.byKey(const Key('pick_front_file_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('identify_photo_btn')));
+    await tester.pumpAndSettle();
+
+    expect(captured.length, 1);
+    expect(find.byKey(const Key('morgan_error_banner')), findsOneWidget);
+    expect(
+      find.text(
+          'Unsupported image format. Please upload a JPEG, PNG, WebP, or HEIC coin photo.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Exception:'), findsNothing);
+  });
+
+  testWidgets(
+      'D10: BaseLayout See my coins opens My Collection All tab even when another tab was active',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    SharedPreferences.setMockInitialValues({'my_collection_default_tab': 'Coins'});
+    final captured = <http.BaseRequest>[];
+    HttpAuthClient.tokenProviderOverride = () async => 'test-bearer-token';
+    HttpAuthClient.httpClientOverride = MockClient((req) async {
+      captured.add(req);
+      if (req.url.path.endsWith('/api/morgan/propose')) {
+        return http.Response(jsonEncode({'status': 'proposed', 'proposal_id': 'prop-d10'}), 200);
+      }
+      if (req.url.path.endsWith('/api/morgan/confirm')) {
+        return http.Response(jsonEncode({'status': 'success', 'coin_id': 'coin-d10'}), 200);
+      }
+      return http.Response('{}', 200);
+    });
+
+    MorganFirstService.state.value = const MorganHomeFlagsState(
+      morganHomeAllowlist: true,
+      eligible: true,
+      preferredHome: 'morgan',
+      showMorganHome: true,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: BaseLayout(
+          testSkipFirebase: true,
+          testRouteBuilder: (route, _, myCollectionTab) =>
+              Center(child: Text('ROUTE:$route:$myCollectionTab')),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+
+    await tester.tap(find.byKey(const Key('tile_type')));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.enterText(find.byKey(const Key('morgan_type_input')), '1921 Morgan dollar');
+    await tester.tap(find.byKey(const Key('type_submit_btn')));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byKey(const Key('confirm_add_btn')));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    await tester.tap(find.byKey(const Key('see_my_coins_btn')));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('ROUTE:My Collection:All'), findsOneWidget);
+    expect(
+      captured.where((r) => r.url.path.endsWith('/api/morgan/home_preference')),
+      isEmpty,
+    );
     await tester.pump(const Duration(seconds: 26));
   });
 }

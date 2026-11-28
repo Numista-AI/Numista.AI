@@ -540,3 +540,203 @@ def test_d2_deep_dive_and_copilot_accept_no_user_email_in_body(env_setup):
         )
         assert res_dd.status_code != 422
         assert client.captured[-1]["authorization"] == "Bearer tok-eric"
+
+
+def _make_mock_identify_genai():
+    mock_r1 = MagicMock()
+    mock_r1.text = json.dumps({
+        "year": "1921",
+        "denomination": "Morgan Dollar",
+        "country": "United States",
+        "program_series": "Morgan Dollars",
+        "mint_mark": "D",
+        "grade": "About Fine",
+        "confidence": "HIGH",
+        "obverse_image": "A",
+    })
+    mock_r2 = MagicMock()
+    mock_r2.text = json.dumps({
+        "refined_grade": "About Fine",
+        "estimated_value_usd": "$35.00",
+        "confidence": "HIGH",
+    })
+    mock_models = MagicMock()
+    mock_models.generate_content.side_effect = [mock_r1, mock_r2]
+    mock_genai = MagicMock()
+    mock_genai.models = mock_models
+    return mock_genai, mock_models
+
+
+def test_d1_fix_identify_photo_magic_byte_mimes_and_vertex_spy(env_setup, monkeypatch):
+    """D1-FIX: Sniffs JPEG, PNG, HEIC, >5MB JPEG even when uploaded as application/octet-stream."""
+    client, _ = env_setup
+    jpeg_bytes = b"\xff\xd8\xff\xe0\x00\x10JFIF"
+    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+    heic_bytes = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00"
+    big_jpeg_bytes = b"\xff\xd8\xff\xe0" + (b"\x00" * (5_805_785 - 4))
+
+    real_from_bytes = main.genai_types.Part.from_bytes
+
+    def _run_case(filename, raw_bytes, declared_mime, expected_mime, heic_ret=None):
+        mock_genai, mock_models = _make_mock_identify_genai()
+        monkeypatch.setattr(main, "genai_client", mock_genai)
+        part_calls = []
+        cert_calls = []
+
+        def spy_from_bytes(*, data, mime_type):
+            part_calls.append((len(data), mime_type))
+            return real_from_bytes(data=data, mime_type=mime_type)
+
+        async def spy_cert(image_bytes, mime_type="image/jpeg", timeout=10.0):
+            cert_calls.append((len(image_bytes), mime_type))
+            return {}
+
+        monkeypatch.setattr(main.genai_types.Part, "from_bytes", staticmethod(spy_from_bytes))
+        monkeypatch.setattr(main, "_extract_cert_with_budget", spy_cert)
+        if heic_ret is not None:
+            monkeypatch.setattr(main, "_convert_heic_to_jpeg", lambda b: heic_ret)
+
+        res = client.post(
+            "/api/identify_coin_photo",
+            headers={"Authorization": "Bearer tok-eric"},
+            data={"save_to_collection": "false"},
+            files={"image_a": (filename, io.BytesIO(raw_bytes), declared_mime)},
+        )
+        assert res.status_code == 200, f"{filename} ({declared_mime}) failed: {res.text}"
+        assert part_calls == [(len(heic_ret[0]) if heic_ret else len(raw_bytes), expected_mime)]
+        assert cert_calls == [(len(heic_ret[0]) if heic_ret else len(raw_bytes), expected_mime)]
+        assert mock_models.generate_content.call_count >= 1
+
+    # 1. JPEG sent as application/octet-stream
+    _run_case("front.jpg", jpeg_bytes, "application/octet-stream", "image/jpeg")
+    # 2. PNG sent as application/octet-stream
+    _run_case("front.png", png_bytes, "application/octet-stream", "image/png")
+    # 3. HEIC sent as application/octet-stream and image/heic
+    _run_case(
+        "front.heic",
+        heic_bytes,
+        "application/octet-stream",
+        "image/jpeg",
+        heic_ret=(jpeg_bytes, "image/jpeg"),
+    )
+    _run_case(
+        "front.heic",
+        heic_bytes,
+        "image/heic",
+        "image/jpeg",
+        heic_ret=(jpeg_bytes, "image/jpeg"),
+    )
+    # 4. Photo > 5 MB (5,805,785 B JPEG as application/octet-stream)
+    _run_case("big.jpg", big_jpeg_bytes, "application/octet-stream", "image/jpeg")
+
+
+def test_d1_fix_rejects_corrupt_heic_bad_mime_empty_oversized_and_dual_bad_image_b(env_setup, monkeypatch):
+    """D1-FIX: Corrupt HEIC, bad/spoofed MIME, empty, >20MB, and bad image_b fail 415/400/413 with 0 Vertex calls."""
+    client, _ = env_setup
+    jpeg_bytes = b"\xff\xd8\xff\xe0\x00\x10JFIF"
+    heic_bytes = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00"
+
+    mock_genai, mock_models = _make_mock_identify_genai()
+    monkeypatch.setattr(main, "genai_client", mock_genai)
+
+    part_calls = []
+    cert_calls = []
+    real_from_bytes = main.genai_types.Part.from_bytes
+
+    def spy_from_bytes(*, data, mime_type):
+        part_calls.append((len(data), mime_type))
+        return real_from_bytes(data=data, mime_type=mime_type)
+
+    async def spy_cert(image_bytes, mime_type="image/jpeg", timeout=10.0):
+        cert_calls.append((len(image_bytes), mime_type))
+        return {}
+
+    monkeypatch.setattr(main.genai_types.Part, "from_bytes", staticmethod(spy_from_bytes))
+    monkeypatch.setattr(main, "_extract_cert_with_budget", spy_cert)
+
+    # Corrupt HEIC (conversion returns None) sent as application/octet-stream & image/heic -> 415
+    monkeypatch.setattr(main, "_convert_heic_to_jpeg", lambda b: (b, None))
+    for decl in ("application/octet-stream", "image/heic"):
+        res = client.post(
+            "/api/identify_coin_photo",
+            headers={"Authorization": "Bearer tok-eric"},
+            data={"save_to_collection": "false"},
+            files={"image_a": ("bad.heic", io.BytesIO(heic_bytes), decl)},
+        )
+        assert res.status_code == 415
+
+    # Bad / non-image / spoofed MIME -> 415 (never 500)
+    bad_cases = [
+        ("note.txt", b"just some plain text", "text/plain"),
+        ("doc.pdf", b"%PDF-1.7\n1 0 obj\n", "application/pdf"),
+        ("blob.bin", b"garbage random bytes", "application/octet-stream"),
+        ("spoof.jpg", b"ASCII text pretending to be jpeg", "image/jpeg"),
+    ]
+    for fname, payload, decl in bad_cases:
+        res = client.post(
+            "/api/identify_coin_photo",
+            headers={"Authorization": "Bearer tok-eric"},
+            data={"save_to_collection": "false"},
+            files={"image_a": (fname, io.BytesIO(payload), decl)},
+        )
+        assert res.status_code == 415, f"Expected 415 for {fname} ({decl}), got {res.status_code}"
+
+    # Dual-photo: valid image_a + invalid image_b -> 415 before cert_task or Pass 1
+    res_dual = client.post(
+        "/api/identify_coin_photo",
+        headers={"Authorization": "Bearer tok-eric"},
+        data={"save_to_collection": "false"},
+        files={
+            "image_a": ("front.jpg", io.BytesIO(jpeg_bytes), "image/jpeg"),
+            "image_b": ("back.pdf", io.BytesIO(b"%PDF-1.7\n"), "application/pdf"),
+        },
+    )
+    assert res_dual.status_code == 415
+
+    # Empty upload -> 400
+    res_empty = client.post(
+        "/api/identify_coin_photo",
+        headers={"Authorization": "Bearer tok-eric"},
+        data={"save_to_collection": "false"},
+        files={"image_a": ("empty.jpg", io.BytesIO(b""), "image/jpeg")},
+    )
+    assert res_empty.status_code == 400
+
+    # Oversized (> 20 MiB) -> 413
+    oversized = b"\xff\xd8\xff\xe0" + (b"\x00" * (20 * 1024 * 1024 + 1 - 4))
+    res_big = client.post(
+        "/api/identify_coin_photo",
+        headers={"Authorization": "Bearer tok-eric"},
+        data={"save_to_collection": "false"},
+        files={"image_a": ("huge.jpg", io.BytesIO(oversized), "image/jpeg")},
+    )
+    assert res_big.status_code == 413
+
+    assert part_calls == []
+    assert cert_calls == []
+    assert mock_models.generate_content.call_count == 0
+
+
+def test_d1_fix_vertex_client_error_mime_maps_to_415_not_500(env_setup, monkeypatch):
+    """D1-FIX defense-in-depth: residual Vertex 400 INVALID_ARGUMENT mimeType ClientError maps to 415."""
+    client, _ = env_setup
+    jpeg_bytes = b"\xff\xd8\xff\xe0\x00\x10JFIF"
+    mock_genai, mock_models = _make_mock_identify_genai()
+    mock_models.generate_content.side_effect = main.genai_errors.ClientError(
+        400,
+        {"error": {"message": "Unable to submit request because it has a mimeType parameter", "status": "INVALID_ARGUMENT"}},
+    )
+    monkeypatch.setattr(main, "genai_client", mock_genai)
+
+    async def spy_cert(image_bytes, mime_type="image/jpeg", timeout=10.0):
+        return {}
+
+    monkeypatch.setattr(main, "_extract_cert_with_budget", spy_cert)
+
+    res = client.post(
+        "/api/identify_coin_photo",
+        headers={"Authorization": "Bearer tok-eric"},
+        data={"save_to_collection": "false"},
+        files={"image_a": ("front.jpg", io.BytesIO(jpeg_bytes), "image/jpeg")},
+    )
+    assert res.status_code == 415
