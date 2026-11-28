@@ -642,6 +642,20 @@ async function resolveUserEmail() {
   return '';
 }
 
+// AI-9 (reconciled with Invoice R2 resolveUserEmail): only show inline branded card if both URL param and Firebase auth yield no email
+document.addEventListener('DOMContentLoaded', async function() {
+  const email = await resolveUserEmail();
+  if (!email) {
+    document.body.innerHTML =
+      '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;font-family:system-ui,-apple-system,sans-serif;padding:24px;">' +
+      '<div style="max-width:420px;width:100%;background:#1e293b;border:1px solid #334155;border-radius:16px;padding:32px;text-align:center;color:#f8fafc;">' +
+      '<div style="font-size:22px;font-weight:800;margin-bottom:8px;">Numista.AI</div>' +
+      '<p style="color:#cbd5e1;font-size:14px;line-height:1.5;margin-bottom:20px;">Please open the Bulk Importer from inside your signed-in Numista.AI Vault so your account is connected.</p>' +
+      '<a href="/" style="display:inline-block;background:#2563eb;color:#fff;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:10px;font-size:14px;">Open Numista.AI</a>' +
+      '</div></div>';
+  }
+});
+
 function getBackTargetUrl() {
   if (_fromParam === 'chooser') return '/?view=add_chooser';
   if (_fromParam === 'add_coins') return '/?route=' + encodeURIComponent('Add New Coins');
@@ -816,7 +830,7 @@ function classifyFile(filename) {
   return 'other';
 }
 const TYPE_ICON  = { spreadsheet:'&#128202;', invoice:'&#128196;', image:'&#128248;', other:'&#10067;' };
-const TYPE_LABEL = { spreadsheet:'Spreadsheet', invoice:'Invoice / Receipt', image:'Coin Image', other:'Unknown' };
+const TYPE_LABEL = { spreadsheet:'Spreadsheet', invoice:'Invoice / Receipt', image:'Image / Receipt Scan', other:'Unknown' };
 
 // Drag and drop
 const dropZone = document.getElementById('drop-zone');
@@ -1323,7 +1337,7 @@ function renderReceiptsTable(receipts) {
     tr.innerHTML =
       '<td>' + (rec.invoice_date || '&mdash;') + '</td>' +
       '<td>' + escHtml(maskPII(rec.retailer || 'Unknown')) + '</td>' +
-      '<td style="font-family:\'JetBrains Mono\',monospace;font-size:0.78rem;">' + escHtml(maskPII(rec.invoice_number || '&mdash;')) + '</td>' +
+      '<td style="font-family:\'JetBrains Mono\',monospace;font-size:0.78rem;">' + (rec.invoice_number ? escHtml(maskPII(rec.invoice_number)) : '&mdash;') + '</td>' +
       '<td>$' + (rec.total_amount||0).toFixed(2) + '</td>' +
       '<td><span class="linked-badge ' + (linked?'linked':'unlinked') + '">' +
         linked + ' linked' + (unlinkN ? ' &middot; ' + unlinkN + ' unlinked' : '') +

@@ -1505,7 +1505,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'Processes multi-page PDFs and photo batches asynchronously in parallel chunks via Gemini 3.8 Flash.',
+                      'Processes multi-page PDFs and photo batches asynchronously in parallel chunks via Numista AI.',
                       style: TextStyle(color: _isDark ? const Color(0xFF94A3B8) : const Color(0xFF5A5C69), fontSize: 12),
                     ),
                     const SizedBox(height: 16),
@@ -3616,7 +3616,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
           if (mounted) {
             setState(() {
               _scanErrorType = 'no_camera';
-              _scanErrorMsg = 'No camera found on this device';
+              _scanErrorMsg = 'No camera found on this device — upload a photo file instead.';
             });
           }
           return;
@@ -3631,7 +3631,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
           if (mounted) {
             setState(() {
               _scanErrorType = 'no_camera';
-              _scanErrorMsg = 'No camera found on this device';
+              _scanErrorMsg = 'No camera found on this device — upload a photo file instead.';
             });
           }
           return;
@@ -3857,7 +3857,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
           _scanErrorMsg = "Scan didn't return a result — please try again";
         } else if (msg.contains('notfound') || msg.contains('not found') || msg.contains('camera')) {
           _scanErrorType = 'no_camera';
-          _scanErrorMsg = 'No camera found on this device';
+          _scanErrorMsg = 'No camera found on this device — upload a photo file instead.';
         } else {
           _scanErrorType = 'error';
           _scanErrorMsg = "Scan didn't return a result — please try again";

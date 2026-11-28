@@ -409,6 +409,15 @@ class GreysheetService:
                         f"'{greysheet_name}' appears to be {other_mint}."
                     )
 
+        # ── Check 2b (AI-8 Founder Decision): Proof-only strike enforcement ──
+        # Proof coins MUST match a Greysheet Proof (PR/PF) row and NEVER fall back to MS.
+        # If no Proof row exists, return False so lookup yields None (no price) rather than MS price.
+        if self._is_proof_coin(coin_data) and not self._is_proof_greysheet_name(gs_lower):
+            return False, (
+                f"Strike mismatch (AI-8): Proof coin requires a Proof (PR/PF) row; "
+                f"rejected non-Proof candidate '{greysheet_name}'."
+            )
+
         # ── Check 3: Series family ─────────────────────────────────────────────
         for series_kw, gs_must_have, gs_must_not_have in self._SERIES_FAMILIES:
             if series_kw in coin_desc:
@@ -455,6 +464,37 @@ class GreysheetService:
                 logger.warning(f"[Greysheet] validate_match Gemini check failed: {e} — skipping AI check")
 
         return True, "ok"
+
+    @staticmethod
+    def _is_proof_coin(coin_data: Dict[str, Any]) -> bool:
+        """Return True if coin_data describes a Proof coin (AI-8)."""
+        import re as _re
+        strike = str(coin_data.get("strike_type") or coin_data.get("Strike Type") or "").lower()
+        cond = str(coin_data.get("Condition") or coin_data.get("condition") or
+                   coin_data.get("Grade") or coin_data.get("grade") or "").lower()
+        series = str(coin_data.get("Program/Series") or coin_data.get("series") or
+                     coin_data.get("ProgramSeries") or "").lower()
+        theme = str(coin_data.get("Theme/Subject") or coin_data.get("theme_subject") or "").lower()
+        variety = str(coin_data.get("Variety") or coin_data.get("variety") or "").lower()
+        sku = str(coin_data.get("sku") or coin_data.get("mint_product_id") or "").strip().upper()
+        if sku == "26EA":
+            return True
+        combined = f"{strike} {cond} {series} {theme} {variety}"
+        if "proof" in combined:
+            return True
+        if _re.search(r"\b(?:pr|pf)[\s\-]?\d{1,2}\b", cond):
+            return True
+        return False
+
+    @staticmethod
+    def _is_proof_greysheet_name(gs_lower: str) -> bool:
+        """Return True if a Greysheet row name represents a Proof (PR/PF) issue (AI-8)."""
+        import re as _re
+        if "proof" in gs_lower or "dcam" in gs_lower or "deep cameo" in gs_lower:
+            return True
+        if _re.search(r"\b(?:pr|pf)(?:[\s\-]?\d{1,2})?\b", gs_lower):
+            return True
+        return False
 
     # ── GSID resolution ───────────────────────────────────────────────────────
 

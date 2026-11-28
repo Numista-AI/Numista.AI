@@ -3866,12 +3866,20 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
   }
 
   void _onDelete(String id, Map<String, dynamic> data) {
+    final ym = _yearMint(data).trim();
+    final denom = (data[_F.denomination] ?? '').toString().trim();
+    final theme = (data[_F.themeSubject] ?? data['theme_subject'] ?? '').toString().trim();
+    final series = (data[_F.programSeries] ?? data['program_series'] ?? '').toString().trim();
+    final itemLabel = [ym, denom.isNotEmpty ? denom : (theme.isNotEmpty ? theme : series)]
+        .where((s) => s.isNotEmpty)
+        .join(' ')
+        .trim();
+    final safeLabel = itemLabel.isNotEmpty ? itemLabel : 'this item';
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Delete Coin'),
-        content: Text('Remove ${_yearMint(data)} '
-            '${data[_F.denomination] ?? ''} from your collection?'),
+        content: Text('Remove $safeLabel from your collection?'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx),
