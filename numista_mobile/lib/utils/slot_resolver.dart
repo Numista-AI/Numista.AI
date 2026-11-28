@@ -537,6 +537,15 @@ class SlotResolver {
       return false;
     }
 
+    // AI-2: Never match Unknown/missing-year coins to single-year programs (e.g. 2026 America250)
+    final yearLower = year.toLowerCase();
+    final hasValidYear = yearLower.isNotEmpty && yearLower != 'unknown' && RegExp(r'\d{4}').hasMatch(year);
+    final progYearsTrim = program.years.trim();
+    final isSingleYearProg = RegExp(r'^\d{4}$').hasMatch(progYearsTrim);
+    if (isSingleYearProg && (!hasValidYear || !year.contains(progYearsTrim))) {
+      return false;
+    }
+
     // 1. Check Multi-coin Mint / Proof Set Matching
     if (denom == 'set' || progSeries.toLowerCase().contains('uncirculated set') || progSeries.toLowerCase().contains('proof set')) {
       final setContents = item['SetContents'] as List? ?? item['set_coins'] as List? ?? [];

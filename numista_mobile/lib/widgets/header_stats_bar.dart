@@ -146,7 +146,7 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
           label: widget.isFiltered ? 'FILTERED COINS' : 'TOTAL COINS',
           value: widget.isFiltered
               ? '$filteredCount of ${widget.totalCoinsCount}'
-              : '${widget.totalCoinsCount} coins',
+              : '${widget.totalCoinsCount} ${widget.totalCoinsCount == 1 ? 'coin' : 'coins'}',
           subtext: widget.isFiltered ? 'for current filter settings' : null,
           cardBg: cardBg,
           borderCol: borderCol,

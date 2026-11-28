@@ -9,7 +9,7 @@ ADD_COINS_HTML = ROOT / "numista_mobile" / "web" / "add_coins.html"
 def test_ai6_26rg_official_catalog_entry():
     src = US_MINT_SVC.read_text(encoding="utf-8")
     assert '"26RG":' in src
-    assert "2026 Semiquincentennial Proof Set" in src
+    assert "2026 Semiquincentennial (250th Anniversary) 10-Coin Proof Set" in src
     assert "26rg_b.webp" in src
 
 
