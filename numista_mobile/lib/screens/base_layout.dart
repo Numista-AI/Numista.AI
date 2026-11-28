@@ -100,6 +100,8 @@ class _BaseLayoutState extends State<BaseLayout> {
   String? _popoutInitialQuery;
   int _popoutInitialQueryNonce = 0;
   bool _isSidebarCollapsed = false;
+  bool _verifyBannerDismissed = false;
+  bool _verifyResending = false;
   bool _desktopHotkeysEnabled = true;
   FocusNode? _previousFocusNode;
   String? _openAccordionGroup; // null | 'Research' | 'Estate & Transfers' | 'Settings & Help'
@@ -839,6 +841,41 @@ class _BaseLayoutState extends State<BaseLayout> {
     );
   }
 
+  bool _shouldShowVerifyEmailBanner() {
+    if (widget.testSkipFirebase || widget.isDemoMode || GuestSeedService.isBrowseDemoMode || _verifyBannerDismissed) {
+      return false;
+    }
+    final u = FirebaseAuth.instance.currentUser;
+    return u != null && !u.isAnonymous && !u.emailVerified;
+  }
+
+  /// SU-1: Compact (<= 40px), session-dismissible email verification banner.
+  Widget _buildVerifyEmailBanner() {
+    return VerifyEmailBanner(
+      resending: _verifyResending,
+      onResend: () async {
+        setState(() => _verifyResending = true);
+        try {
+          await FirebaseAuth.instance.currentUser?.sendEmailVerification();
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Verification link sent — please check your inbox.')),
+            );
+          }
+        } catch (_) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Could not resend verification link right now. Please try again shortly.')),
+            );
+          }
+        } finally {
+          if (mounted) setState(() => _verifyResending = false);
+        }
+      },
+      onDismiss: () => setState(() => _verifyBannerDismissed = true),
+    );
+  }
+
   // ─── Mobile layout: labeled Menu header + full-screen drill-in overlay ───
   Widget _buildMobileLayout(String email, String displayName) {
     final badgeCount = _isReviewCountLoading ? 0 : _reviewQueueCount;
@@ -858,6 +895,7 @@ class _BaseLayoutState extends State<BaseLayout> {
                       AuthGate.navigateTo(context, initialAuthTab: 1);
                     }),
                   if (!widget.testSkipFirebase && AuthService.isGuest) _GuestBanner(),
+                  if (_shouldShowVerifyEmailBanner()) _buildVerifyEmailBanner(),
                   // Phone top bar: Numista.Ai + labeled Menu button (>= 56px)
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -1343,6 +1381,7 @@ class _BaseLayoutState extends State<BaseLayout> {
                             AuthGate.navigateTo(context, initialAuthTab: 1);
                           }),
                         if (!widget.testSkipFirebase && !widget.isDemoMode && AuthService.isGuest) _GuestBanner(),
+                    if (_shouldShowVerifyEmailBanner()) _buildVerifyEmailBanner(),
                         Expanded(child: _wrapBodyWithMaxWidth(_buildBody(), _activeRoute)),
                       ],
                     ),
@@ -2082,6 +2121,66 @@ class PhoneMenuOverlay extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+// ─── SU-1: Compact (<= 40px) Email Verification Banner ────────────────────────
+class VerifyEmailBanner extends StatelessWidget {
+  final bool resending;
+  final VoidCallback onResend;
+  final VoidCallback onDismiss;
+
+  const VerifyEmailBanner({
+    super.key,
+    required this.resending,
+    required this.onResend,
+    required this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 36,
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: const BoxDecoration(
+        color: Color(0xFFFFFBEB),
+        border: Border(bottom: BorderSide(color: Color(0xFFFDE68A))),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.mark_email_unread_outlined, size: 16, color: Color(0xFFB45309)),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text(
+              'Verify your email address to protect your Vault.',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFF92400E)),
+            ),
+          ),
+          TextButton(
+            onPressed: resending ? null : onResend,
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              minimumSize: const Size(0, 28),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: Text(
+              resending ? 'Sending...' : 'Resend link',
+              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF1565C0)),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Dismiss for this session',
+            onPressed: onDismiss,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            icon: const Icon(Icons.close, size: 16, color: Color(0xFF92400E)),
+          ),
+        ],
       ),
     );
   }

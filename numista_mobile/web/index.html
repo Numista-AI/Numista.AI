@@ -114,6 +114,23 @@
 
 </head>
 <body>
+  <!-- SU-2: Branded first-paint splash removed automatically on flutter-first-frame -->
+  <div id="numista-splash" style="position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;background:linear-gradient(135deg,#F0F4FA 0%,#E8EFF8 100%);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#0F172A;text-align:center;padding:24px;transition:opacity .25s ease;">
+    <div style="width:72px;height:72px;border-radius:50%;background:#1565C0;color:#fff;display:flex;align-items:center;justify-content:center;font-size:32px;font-weight:900;box-shadow:0 8px 24px rgba(21,101,192,.22);margin-bottom:16px;">N</div>
+    <div style="font-size:26px;font-weight:900;letter-spacing:2px;margin-bottom:6px;">NUMISTA.AI</div>
+    <div style="font-size:14px;color:#334155;margin-bottom:18px;">AI-Powered Coin Collection Manager</div>
+    <div style="width:180px;height:4px;border-radius:999px;background:#CBD5E1;overflow:hidden;margin-bottom:18px;">
+      <div style="width:45%;height:100%;background:#1565C0;border-radius:999px;animation:numistaLoad 1.2s ease-in-out infinite;"></div>
+    </div>
+    <div style="font-size:12px;color:#475569;max-width:360px;">Independent platform — not affiliated with Numista.com</div>
+  </div>
+  <style>@keyframes numistaLoad{0%{transform:translateX(-100%)}50%{transform:translateX(120%)}100%{transform:translateX(260%)}}</style>
+  <script>
+    window.addEventListener('flutter-first-frame', function() {
+      var el = document.getElementById('numista-splash');
+      if (el) { el.style.opacity = '0'; setTimeout(function() { if (el.parentNode) el.parentNode.removeChild(el); }, 280); }
+    });
+  </script>
   <noscript>
     <div style="padding: 20px; text-align: center; font-family: sans-serif;">
       <h1>Numista.AI — AI-Powered Coin Collection Manager</h1>
