@@ -66,6 +66,12 @@ def init_firebase():
     return firestore.client()
 
 
+def is_quarter_denomination(denom: str) -> bool:
+    """Return True only for Quarter denominations, excluding Quarter Eagles and non-quarters."""
+    d = str(denom or "").strip().lower()
+    return "quarter" in d and "eagle" not in d
+
+
 def run_inventory(db):
     logger.info("🔍 Running Pre-Migration Inventory Scan across all users...")
     users = db.collection("users").stream()
@@ -79,6 +85,9 @@ def run_inventory(db):
         for c in coins:
             total_scanned += 1
             data = c.to_dict() or {}
+            denom = data.get("Denomination") or data.get("denomination") or ""
+            if not is_quarter_denomination(denom):
+                continue
             p_series = str(data.get("Program/Series", "")).strip()
             t_subject = str(data.get("Theme/Subject", "")).strip()
             variety = str(data.get("Variety", "")).strip()
@@ -118,6 +127,9 @@ def run_migration(db, mode="dry-run"):
         coins = db.collection("users").document(u_email).collection("coins").stream()
         for c in coins:
             data = c.to_dict() or {}
+            denom = data.get("Denomination") or data.get("denomination") or ""
+            if not is_quarter_denomination(denom):
+                continue
             c_id = c.id
             p_series = str(data.get("Program/Series", "")).strip()
             t_subject = str(data.get("Theme/Subject", "")).strip()
@@ -209,8 +221,16 @@ def main():
     parser.add_argument("--inventory", action="store_true", help="Scan and summarize generic metadata across Firestore.")
     parser.add_argument("--dry-run", action="store_true", help="Simulate repair without modifying data.")
     parser.add_argument("--live", action="store_true", help="Execute live in-place repair updates.")
+    parser.add_argument(
+        "--allow-legacy-quarter-repair",
+        action="store_true",
+        help="Required explicit opt-in to run retired legacy repair in --live mode.",
+    )
 
     args = parser.parse_args()
+
+    if args.live and not args.allow_legacy_quarter_repair:
+        parser.error("--live requires --allow-legacy-quarter-repair (retired legacy migration script).")
 
     db = init_firebase()
 

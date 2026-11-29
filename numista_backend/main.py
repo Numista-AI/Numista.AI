@@ -2430,17 +2430,43 @@ def normalize_denomination(raw_denom: str) -> str:
     if not raw_denom:
         return "Cent"
     val = raw_denom.strip().lower()
-    if any(k in val for k in ["penny", "pennies", "1c", "1 cent", "wheat", "lincoln"]):
-        return "Cent"
-    if any(k in val for k in ["nickel", "nickels", "5c", "5 cents", "jefferson"]):
-        return "Five Cents"
-    if any(k in val for k in ["dime", "dimes", "10c", "roosevelt", "mercury"]):
-        return "Dime"
-    if any(k in val for k in ["quarter", "quarters", "25c", "washington", "statehood", "park"]):
-        return "Quarter Dollar"
-    if any(k in val for k in ["half", "halves", "50c", "kennedy", "walking liberty", "franklin"]):
+
+    # Check Silver Eagle / non-precious-metal American Eagle before Walking Liberty or generic keywords.
+    if (
+        "silver eagle" in val
+        or re.search(r"\base\b", val)
+        or ("american eagle" in val and not any(m in val for m in ("gold", "platinum", "palladium")))
+    ):
+        return "Dollar"
+    if any(m in val for m in ("gold eagle", "platinum eagle", "palladium eagle")):
+        return raw_denom.strip().title()
+
+    # Check explicit denomination strings before president/design names (e.g. "George Washington Presidential Dollar").
+    if any(k in val for k in ["half dollar", "50c", "50 cents", "fifty cents"]):
         return "Half Dollar"
-    if any(k in val for k in ["dollar", "dollars", "buck", "morgan", "peace", "ike", "eisenhower", "sacagawea", "sba", "susan b"]):
+    if "eagle" not in val and any(k in val for k in ["quarter dollar", "25c", "25 cents", "quarter", "quarters"]):
+        return "Quarter Dollar"
+    if any(k in val for k in ["dollar", "dollars", "$1"]):
+        return "Dollar"
+    if any(k in val for k in ["dime", "dimes", "10c"]):
+        return "Dime"
+    if any(k in val for k in ["nickel", "nickels", "5c", "5 cents", "five cents"]):
+        return "Five Cents"
+    if any(k in val for k in ["cent", "cents", "penny", "pennies", "1c"]):
+        return "Cent"
+
+    # Informal slang / design / president fallbacks (word-bounded where substrings collide, e.g. "park" vs "Parker").
+    if any(k in val for k in ["wheat", "lincoln"]):
+        return "Cent"
+    if "jefferson" in val:
+        return "Five Cents"
+    if any(k in val for k in ["roosevelt", "mercury"]):
+        return "Dime"
+    if any(k in val for k in ["washington", "statehood"]) or re.search(r"\bpark\b", val):
+        return "Quarter Dollar"
+    if any(k in val for k in ["half", "halves", "kennedy", "walking liberty", "franklin"]):
+        return "Half Dollar"
+    if any(k in val for k in ["buck", "morgan", "peace", "ike", "eisenhower", "sacagawea", "sba", "susan b"]):
         return "Dollar"
     return raw_denom.strip().title()
 

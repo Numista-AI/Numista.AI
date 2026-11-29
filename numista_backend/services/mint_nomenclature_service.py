@@ -117,13 +117,24 @@ def resolve_coin_catalog_metadata(
     NO-MATCH CONTRACT: On zero matches, preserves raw user/Morgan input as-is or sets 'Unmapped'.
     Never invents synthesized generic strings like 'f"{year} {denomination}"'.
     """
-    norm_denom = sanitize_denomination_title(normalize_coin_nomenclature(denomination or "").strip())
-    if norm_denom in ["Quarter", "25c", "25 Cents"]:
-        norm_denom = "Quarter Dollar"
-    elif norm_denom in ["Cent", "Penny", "1c"]:
-        norm_denom = "Cent"
+    raw_denom = (denomination or "").strip()
+    if raw_denom.lower() in {"silver eagle", "american silver eagle", "american silver eagle dollar"}:
+        norm_denom = "Dollar"
+    else:
+        norm_denom = sanitize_denomination_title(normalize_coin_nomenclature(raw_denom).strip())
+        if norm_denom in ["Quarter", "25c", "25 Cents"]:
+            norm_denom = "Quarter Dollar"
+        elif norm_denom in ["Cent", "Penny", "1c"]:
+            norm_denom = "Cent"
 
     raw_series = (program_series or "").strip()
+    if not norm_denom and raw_series:
+        try:
+            from services.denomination_normalizer import infer_denomination_from_program
+        except ImportError:
+            from .denomination_normalizer import infer_denomination_from_program
+        norm_denom = infer_denomination_from_program(raw_series) or ""
+
     raw_theme = (theme_subject or "").strip()
     raw_variety = (variety or "").strip()
     country_clean = (country or "").strip() or "United States"
@@ -139,7 +150,7 @@ def resolve_coin_catalog_metadata(
         raw_mint_mark=(mint_mark or "").strip(),
         year=str(year).strip(),
         series=raw_series,
-        denomination=norm_denom or "Quarter Dollar",
+        denomination=norm_denom,
         variety=raw_variety,
         country=country_clean,  # F8: never default a non-US coin to US rules
     )
@@ -147,7 +158,7 @@ def resolve_coin_catalog_metadata(
         "year": str(year).strip(),
         "mint": mint_facility,
         "mint_mark": resolved_mm,
-        "denomination": norm_denom or "Quarter Dollar",
+        "denomination": norm_denom,
         "program_series": raw_series or "Unmapped / General Collection",
         "series_slug": slugify(raw_series or "unmapped"),
         "theme_subject": raw_theme or "Unmapped",
