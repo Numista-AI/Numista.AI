@@ -49,7 +49,7 @@ class _FeedbackDrawerOverlayState extends State<FeedbackDrawerOverlay> {
   @override
   void initState() {
     super.initState();
-    _keyboardFocusNode = FocusNode();
+    _keyboardFocusNode = FocusNode(skipTraversal: true, debugLabel: 'FeedbackDrawerKeyboardListener');
     FeedbackTriggerObserver.instance.registerCallbacks(
       onOpenDrawer: _openDrawer,
       onOpenFallback: _openFallback,

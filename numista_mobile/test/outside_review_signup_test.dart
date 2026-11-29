@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:numista_ai/screens/base_layout.dart';
 import 'package:numista_ai/screens/login_screen.dart';
+import 'package:numista_ai/widgets/morgan_feedback_drawer.dart';
 
 void main() {
   group('DEC-008 Wave 2 (SU-1..SU-9)', () {
@@ -70,6 +71,30 @@ void main() {
       expect(size.height, lessThanOrEqualTo(40));
       await tester.tap(find.byIcon(Icons.close));
       expect(dismissed, isTrue);
+    });
+
+    testWidgets('FeedbackDrawerOverlay KeyboardListener uses skipTraversal over LoginScreen on desktop and mobile',
+        (WidgetTester tester) async {
+      for (final size in const [Size(1280, 800), Size(390, 844)]) {
+        for (final tab in const [0, 1]) {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1.0;
+          await tester.pumpWidget(MaterialApp(
+            home: FeedbackDrawerOverlay(child: LoginScreen(initialTab: tab)),
+          ));
+          await tester.pumpAndSettle();
+          final klFinder = find.descendant(
+            of: find.byType(FeedbackDrawerOverlay),
+            matching: find.byType(KeyboardListener),
+          );
+          expect(klFinder, findsOneWidget);
+          final kl = tester.widget<KeyboardListener>(klFinder);
+          expect(kl.focusNode.skipTraversal, isTrue);
+          expect(tester.takeException(), isNull);
+        }
+      }
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
     });
   });
 }
