@@ -71,6 +71,7 @@ class CoinPicturePicker {
 
   static const _obverseKeys = <String>[
     'image_url_obverse',
+    'image_url_obverse_gcs',
     'imageUrlObverse',
     'obverse_image_url',
     'obverse_url',
@@ -82,6 +83,7 @@ class CoinPicturePicker {
 
   static const _reverseKeys = <String>[
     'image_url_reverse',
+    'image_url_reverse_gcs',
     'imageUrlReverse',
     'reverse_image_url',
     'reverse_url',

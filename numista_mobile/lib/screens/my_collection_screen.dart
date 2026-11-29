@@ -41,6 +41,7 @@ import '../widgets/morgan_guide_flow.dart'; // Morgan guide step advancement
 import '../services/morgan_screen_state_registry.dart';
 import '../widgets/header_stats_bar.dart';
 import '../services/set_expansion_helper.dart';
+import '../services/collection_stats_service.dart';
 import '../services/set_grouping_service.dart';
 import '../models/collection_row.dart';
 import '../constants.dart';
@@ -885,6 +886,12 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
       final isSupply = m['is_supply'] == true || itemType == 'supply';
       if (isSupply) return false;
 
+      // Non-destructive read fallback (AI-3): keep legacy misfiled currency/medals/other out of Coins tab
+      const nonCoinTypes = {'paper_currency', 'medal', 'token', 'bar', 'exonumia', 'other'};
+      if (_currentTab == 'Coins' && nonCoinTypes.contains(itemType)) {
+        return false;
+      }
+
       // Virtual children: tab gate
       if (row.isVirtualChild) {
         // Coins tab: only coin-type virtual children
@@ -1242,11 +1249,18 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                         const SizedBox(width: 12),
                         Expanded(
                           child: HeaderStatsBar(
-                            docs: _sorted(_filtered(_cachedCoinsDocs)),
-                            totalCoinsCount: expandCollection(
-                              _cachedCoinsDocs.map((d) => d.data()).toList(),
-                              _cachedCoinsDocs.map((d) => d.id).toList(),
-                            ).totalCoins,
+                            docs: _sorted(_filtered(_cachedCoinsDocs))
+                                .where((d) => CollectionStatsService.isOwnedCoinOrSetDoc(
+                                      (d.data() as Map<String, dynamic>?) ?? {},
+                                    ))
+                                .toList(),
+                            totalCoinsCount: CollectionStatsService.computeUnifiedCounts(
+                              coinsDocs: _cachedCoinsDocs
+                                  .map((d) => (d.data() as Map<String, dynamic>?) ?? {})
+                                  .toList(),
+                              currencyDocs: const [],
+                              worldDocsCount: 0,
+                            ).ownedCoinLots,
                             spotPrices: _spotPrices,
                             valuation: _valuation,
                             onRunValuation: () => BatchValuationService.instance.start(),
@@ -1273,11 +1287,18 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                       if (_currentTab == 'Coins' && _cachedCoinsDocs.isNotEmpty) ...[
                         const SizedBox(height: 6),
                         HeaderStatsBar(
-                          docs: _sorted(_filtered(_cachedCoinsDocs)),
-                          totalCoinsCount: expandCollection(
-                            _cachedCoinsDocs.map((d) => d.data()).toList(),
-                            _cachedCoinsDocs.map((d) => d.id).toList(),
-                          ).totalCoins,
+                          docs: _sorted(_filtered(_cachedCoinsDocs))
+                              .where((d) => CollectionStatsService.isOwnedCoinOrSetDoc(
+                                    (d.data() as Map<String, dynamic>?) ?? {},
+                                  ))
+                              .toList(),
+                          totalCoinsCount: CollectionStatsService.computeUnifiedCounts(
+                            coinsDocs: _cachedCoinsDocs
+                                .map((d) => (d.data() as Map<String, dynamic>?) ?? {})
+                                .toList(),
+                            currencyDocs: const [],
+                            worldDocsCount: 0,
+                          ).ownedCoinLots,
                           spotPrices: _spotPrices,
                           valuation: _valuation,
                           onRunValuation: () => BatchValuationService.instance.start(),
@@ -1535,7 +1556,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                         for (final doc in coinsDocs) {
                           try {
                             final data = doc.data();
-                            if (data['item_type'] == 'supply' || data['is_supply'] == true) continue;
+                            if (!CollectionStatsService.isOwnedCoinOrSetDoc(data)) continue;
                             final coinCpg = _parseNumber(data['cpgRetail']);
                             final gVal = coinCpg;
                             if (gVal > 0) {
@@ -1546,19 +1567,20 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                           } catch (_) {}
                         }
 
-                        final liveExpansion = expandCollection(
-                          coinsDocs.map((d) => d.data()).toList(),
-                          coinsDocs.map((d) => d.id).toList(),
+                        final unifiedCounts = CollectionStatsService.computeUnifiedCounts(
+                          coinsDocs: coinsDocs.map((d) => d.data()).toList(),
+                          currencyDocs: currencyDocs.map((d) => d.data()).toList(),
+                          worldDocsCount: worldDocs.length,
                         );
-                        final liveCoinsCount = liveExpansion.totalCoins;
-                        final liveSuppliesCount = coinsDocs.where((d) => (d.data()['item_type'] == 'supply' || d.data()['is_supply'] == true)).length;
-                        final coinsCount = coinsDocs.isNotEmpty ? liveCoinsCount : ((stats['coin_count'] as num?)?.toInt() ?? 0);
-                        final suppliesCount = coinsDocs.isNotEmpty ? liveSuppliesCount : ((stats['supply_count'] as num?)?.toInt() ?? 0);
+                        final coinsCount = coinsDocs.isNotEmpty
+                            ? unifiedCounts.ownedCoinLots
+                            : ((stats['coin_count'] as num?)?.toInt() ?? 0);
                         final coinsValue = fallbackCoinsValue > 0 ? fallbackCoinsValue : ((stats['est_value'] as num?)?.toDouble() ?? 0.0);
 
-                        final currencyCount = currencyDocs.length;
-                        final worldCount = worldDocs.length;
-                        final otherItemsCount = worldCount + suppliesCount;
+                        final currencyCount = unifiedCounts.currencyCount;
+                        final otherItemsCount = coinsDocs.isNotEmpty
+                            ? unifiedCounts.otherItemsCount
+                            : (worldDocs.length + ((stats['supply_count'] as num?)?.toInt() ?? 0));
 
                         double currencyValue = 0;
                         for (final doc in currencyDocs) {
@@ -1695,7 +1717,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                                 _buildDashboardCard(
                                   'Coins',
                                   'COIN COLLECTION',
-                                  '$coinsCount Items',
+                                  '$coinsCount ${coinsCount == 1 ? 'Item' : 'Items'}',
                                   'Valued at ${allTabCurrencyFmt.format(coinsValue)}',
                                   Icons.monetization_on_rounded,
                                   Colors.amber,
@@ -1703,7 +1725,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                                 _buildDashboardCard(
                                   'Currency',
                                   'PAPER BANKNOTES',
-                                  '$currencyCount Items',
+                                  '$currencyCount ${currencyCount == 1 ? 'Item' : 'Items'}',
                                   'Valued at ${allTabCurrencyFmt.format(currencyValue)}',
                                   Icons.money_rounded,
                                   Colors.green,
@@ -1711,7 +1733,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                                 _buildDashboardCard(
                                   'Non-Legal Tender',
                                   'OTHER ITEMS',
-                                  '$otherItemsCount Items',
+                                  '$otherItemsCount ${otherItemsCount == 1 ? 'Item' : 'Items'}',
                                   'Valued at ${allTabCurrencyFmt.format(worldValue)}',
                                   Icons.language_rounded,
                                   Colors.teal,
@@ -3844,12 +3866,20 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
   }
 
   void _onDelete(String id, Map<String, dynamic> data) {
+    final ym = _yearMint(data).trim();
+    final denom = (data[_F.denomination] ?? '').toString().trim();
+    final theme = (data[_F.themeSubject] ?? data['theme_subject'] ?? '').toString().trim();
+    final series = (data[_F.programSeries] ?? data['program_series'] ?? '').toString().trim();
+    final itemLabel = [ym, denom.isNotEmpty ? denom : (theme.isNotEmpty ? theme : series)]
+        .where((s) => s.isNotEmpty)
+        .join(' ')
+        .trim();
+    final safeLabel = itemLabel.isNotEmpty ? itemLabel : 'this item';
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Delete Coin'),
-        content: Text('Remove ${_yearMint(data)} '
-            '${data[_F.denomination] ?? ''} from your collection?'),
+        content: Text('Remove $safeLabel from your collection?'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx),

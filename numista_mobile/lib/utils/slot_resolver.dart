@@ -478,6 +478,13 @@ class SlotResolver {
   /// Evaluates an item from Firestore against a program coin slot.
 
   static bool isMatch(Map<String, dynamic> item, CoinProgram program, ProgramCoin coinSlot) {
+    // ── 0. Unknown / missing year guard for year-specific programs (AI-2) ──
+    final rawYearLower = (item['Year']?.toString() ?? item['year']?.toString() ?? item['date']?.toString() ?? '').trim().toLowerCase();
+    final isDatedProgram = program.id.startsWith('2026_') || RegExp(r'^\d{4}$').hasMatch(program.years.trim());
+    if (isDatedProgram && (rawYearLower.isEmpty || rawYearLower == 'unknown' || rawYearLower == 'n/a' || rawYearLower == 'multiple')) {
+      return false;
+    }
+
     // ── 0a. program_id fast path ────────────────────────────────────────────
     // Coins added via POST /api/checklist/add_coins carry a mandatory
     // snake_case `program_id` field written by the server. When present, use it

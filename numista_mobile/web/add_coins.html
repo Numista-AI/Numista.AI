@@ -642,6 +642,20 @@ async function resolveUserEmail() {
   return '';
 }
 
+// AI-9 (reconciled with Invoice R2 resolveUserEmail): only show inline branded card if both URL param and Firebase auth yield no email
+document.addEventListener('DOMContentLoaded', async function() {
+  const email = await resolveUserEmail();
+  if (!email) {
+    document.body.innerHTML =
+      '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;font-family:system-ui,-apple-system,sans-serif;padding:24px;">' +
+      '<div style="max-width:420px;width:100%;background:#1e293b;border:1px solid #334155;border-radius:16px;padding:32px;text-align:center;color:#f8fafc;">' +
+      '<div style="font-size:22px;font-weight:800;margin-bottom:8px;">Numista.AI</div>' +
+      '<p style="color:#cbd5e1;font-size:14px;line-height:1.5;margin-bottom:20px;">Please open the Bulk Importer from inside your signed-in Numista.AI Vault so your account is connected.</p>' +
+      '<a href="/" style="display:inline-block;background:#2563eb;color:#fff;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:10px;font-size:14px;">Open Numista.AI</a>' +
+      '</div></div>';
+  }
+});
+
 function getBackTargetUrl() {
   if (_fromParam === 'chooser') return '/?view=add_chooser';
   if (_fromParam === 'add_coins') return '/?route=' + encodeURIComponent('Add New Coins');
@@ -816,7 +830,7 @@ function classifyFile(filename) {
   return 'other';
 }
 const TYPE_ICON  = { spreadsheet:'&#128202;', invoice:'&#128196;', image:'&#128248;', other:'&#10067;' };
-const TYPE_LABEL = { spreadsheet:'Spreadsheet', invoice:'Invoice / Receipt', image:'Coin Image', other:'Unknown' };
+const TYPE_LABEL = { spreadsheet:'Spreadsheet', invoice:'Invoice / Receipt', image:'Image / Receipt Scan', other:'Unknown' };
 
 // Drag and drop
 const dropZone = document.getElementById('drop-zone');
@@ -968,7 +982,39 @@ function handleFileList(fileList, append = true) {
   const startBtn = document.getElementById('start-btn');
   renderStagedFiles(selectedFiles);
   setImportState('ready');
+  renderCsvPreview(selectedFiles);
   startBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+// AI-7: 5-row client-side CSV Preview & Column Check before Start Import
+function renderCsvPreview(files) {
+  let box = document.getElementById('csv-preview-box');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'csv-preview-box';
+    box.style.cssText = 'margin-top:14px;display:none;background:#0f172a;border:1px solid #334155;border-radius:10px;padding:12px;overflow-x:auto;';
+    const startBtn = document.getElementById('start-btn');
+    if (startBtn && startBtn.parentNode) startBtn.parentNode.insertBefore(box, startBtn);
+  }
+  const csvFile = (files || []).find(f => f.name.toLowerCase().endsWith('.csv'));
+  if (!csvFile) { box.style.display = 'none'; box.innerHTML = ''; return; }
+  const reader = new FileReader();
+  reader.onload = function(ev) {
+    const lines = String(ev.target.result || '').split(/\r?\n/).filter(l => l.trim()).slice(0, 6);
+    if (lines.length < 2) { box.style.display = 'none'; return; }
+    const rows = lines.map(l => l.split(',').map(c => c.replace(/^"|"$/g, '').trim()));
+    const hdr = rows[0];
+    const body = rows.slice(1, 6);
+    let html = '<div style="font-size:0.82rem;font-weight:700;color:#e2e8f0;margin-bottom:8px;">CSV Preview &amp; Column Check (first ' + body.length + ' rows)</div>';
+    html += '<table style="width:100%;border-collapse:collapse;font-size:0.75rem;color:#cbd5e1;"><thead><tr>' +
+      hdr.map(h => '<th style="text-align:left;padding:4px 8px;border-bottom:1px solid #334155;color:#93c5fd;">' + escHtml(h) + '</th>').join('') +
+      '</tr></thead><tbody>' +
+      body.map(r => '<tr>' + hdr.map((_, i) => '<td style="padding:4px 8px;border-bottom:1px solid #1e293b;">' + escHtml(r[i] || '') + '</td>').join('') + '</tr>').join('') +
+      '</tbody></table>';
+    box.innerHTML = html;
+    box.style.display = 'block';
+  };
+  reader.readAsText(csvFile);
 }
 
 async function startImport() {
@@ -1291,7 +1337,7 @@ function renderReceiptsTable(receipts) {
     tr.innerHTML =
       '<td>' + (rec.invoice_date || '&mdash;') + '</td>' +
       '<td>' + escHtml(maskPII(rec.retailer || 'Unknown')) + '</td>' +
-      '<td style="font-family:\'JetBrains Mono\',monospace;font-size:0.78rem;">' + escHtml(maskPII(rec.invoice_number || '&mdash;')) + '</td>' +
+      '<td style="font-family:\'JetBrains Mono\',monospace;font-size:0.78rem;">' + (rec.invoice_number ? escHtml(maskPII(rec.invoice_number)) : '&mdash;') + '</td>' +
       '<td>$' + (rec.total_amount||0).toFixed(2) + '</td>' +
       '<td><span class="linked-badge ' + (linked?'linked':'unlinked') + '">' +
         linked + ' linked' + (unlinkN ? ' &middot; ' + unlinkN + ' unlinked' : '') +

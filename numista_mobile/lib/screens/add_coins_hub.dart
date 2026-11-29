@@ -188,10 +188,17 @@ const Map<String, Map<String, dynamic>> kFallbackUsMintSkus = {
   },
   '26RG': {
     'sku': '26RG',
-    'name': 'Clad Proof Set',
+    'name': '2026 Semiquincentennial (250th Anniversary) 10-Coin Proof Set',
+    'title': '2026 Semiquincentennial (250th Anniversary) 10-Coin Proof Set',
     'program_series': 'Proof Sets',
+    'theme_subject': '2026 Semiquincentennial (250th Anniversary) 10-Coin Proof Set',
+    'strike_type': 'Proof',
+    'implied_condition': 'Proof',
     'year': '2026',
     'item_type': 'set',
+    'thumbnail_url': 'https://storage.googleapis.com/numista-reference-library/reference_library/us_mint_official/2026_products/26rg_b.webp',
+    'image_url': 'https://storage.googleapis.com/numista-reference-library/reference_library/us_mint_official/2026_products/26rg_b.webp',
+    'image_url_obverse': 'https://storage.googleapis.com/numista-reference-library/reference_library/us_mint_official/2026_products/26rg_b.webp',
   },
   '23RG': {
     'sku': '23RG',
@@ -279,6 +286,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
   String _skuRetailer = 'US Mint';
   bool _skuSearching = false;
   Map<String, dynamic>? _skuSearchResult;
+  int _skuQty = 1;
   String _skuError = '';
 
   // ─── AI Photo ID state ───────────────────────────────────────────────────
@@ -1497,7 +1505,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'Processes multi-page PDFs and photo batches asynchronously in parallel chunks via Gemini 3.8 Flash.',
+                      'Processes multi-page PDFs and photo batches asynchronously in parallel chunks via Numista AI.',
                       style: TextStyle(color: _isDark ? const Color(0xFF94A3B8) : const Color(0xFF5A5C69), fontSize: 12),
                     ),
                     const SizedBox(height: 16),
@@ -2769,7 +2777,38 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
                       ),
                   ],
                 ),
-                const SizedBox(height: 24),
+                // AI-6: Thumbnail preview + Quantity selector (1..99)
+                if ((data['thumbnail_url'] ?? data['image_url'] ?? data['image_url_obverse'] ?? '').toString().isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.network(
+                      (data['thumbnail_url'] ?? data['image_url'] ?? data['image_url_obverse']).toString(),
+                      height: 88,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    const Text('Quantity:', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Color(0xFF334155))),
+                    const SizedBox(width: 12),
+                    IconButton(
+                      tooltip: 'Decrease quantity',
+                      onPressed: _skuQty > 1 ? () => setState(() => _skuQty--) : null,
+                      icon: const Icon(Icons.remove_circle_outline),
+                    ),
+                    Text('$_skuQty', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF0F172A))),
+                    IconButton(
+                      tooltip: 'Increase quantity',
+                      onPressed: _skuQty < 99 ? () => setState(() => _skuQty++) : null,
+                      icon: const Icon(Icons.add_circle_outline),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
                 
                 // Confirm and Add Button
                 SizedBox(
@@ -2904,7 +2943,9 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
       
       final coinDoc = CoinDataNormalizer.normalizeCoinMap(
         AddCoinsHub.buildSkuCoinDoc(data, itemSku),
-      )..['_norm_v2'] = true;
+      )..['_norm_v2'] = true
+       ..['Quantity'] = _skuQty
+       ..['quantity'] = _skuQty;
 
       final docRef = await FirebaseFirestore.instance
           .collection(AuthService.coinsPath)
@@ -3575,7 +3616,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
           if (mounted) {
             setState(() {
               _scanErrorType = 'no_camera';
-              _scanErrorMsg = 'No camera found on this device';
+              _scanErrorMsg = 'No camera found on this device — upload a photo file instead.';
             });
           }
           return;
@@ -3590,7 +3631,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
           if (mounted) {
             setState(() {
               _scanErrorType = 'no_camera';
-              _scanErrorMsg = 'No camera found on this device';
+              _scanErrorMsg = 'No camera found on this device — upload a photo file instead.';
             });
           }
           return;
@@ -3816,7 +3857,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
           _scanErrorMsg = "Scan didn't return a result — please try again";
         } else if (msg.contains('notfound') || msg.contains('not found') || msg.contains('camera')) {
           _scanErrorType = 'no_camera';
-          _scanErrorMsg = 'No camera found on this device';
+          _scanErrorMsg = 'No camera found on this device — upload a photo file instead.';
         } else {
           _scanErrorType = 'error';
           _scanErrorMsg = "Scan didn't return a result — please try again";
@@ -5608,7 +5649,8 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
     });
 
     try {
-      final uri = Uri.parse('$kApiBaseUrl/api/identify_coin_photo');
+      // Fast-path save (AI-1): persist already-identified + user-edited fields without re-running Gemini Vision
+      final uri = Uri.parse('$kApiBaseUrl/api/photo_id/save');
 
       MediaType getMediaType(String filename) {
         final ext = filename.split('.').last.toLowerCase();
@@ -5621,23 +5663,28 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
       }
 
       final files = <http.MultipartFile>[
-        http.MultipartFile.fromBytes(
-          'image_a',
-          _camObverseBytes!,
-          filename: _camObverseName ?? 'obverse.jpg',
-          contentType: getMediaType(_camObverseName ?? 'obverse.jpg'),
-        ),
-        http.MultipartFile.fromBytes(
-          'image_b',
-          _camReverseBytes!,
-          filename: _camReverseName ?? 'reverse.jpg',
-          contentType: getMediaType(_camReverseName ?? 'reverse.jpg'),
-        ),
+        if (_camObverseBytes != null)
+          http.MultipartFile.fromBytes(
+            'image_a',
+            _camObverseBytes!,
+            filename: _camObverseName ?? 'obverse.jpg',
+            contentType: getMediaType(_camObverseName ?? 'obverse.jpg'),
+          ),
+        if (_camReverseBytes != null)
+          http.MultipartFile.fromBytes(
+            'image_b',
+            _camReverseBytes!,
+            filename: _camReverseName ?? 'reverse.jpg',
+            contentType: getMediaType(_camReverseName ?? 'reverse.jpg'),
+          ),
       ];
+
+      final existingCoin = _camResult?['coin'] is Map
+          ? Map<String, dynamic>.from(_camResult!['coin'] as Map)
+          : <String, dynamic>{};
 
       final fields = <String, String>{
         'user_email': AuthService.userEmail,
-        'save_to_collection': 'true',
         'override_year': _picYear.text.trim(),
         'override_denom': _picDenom.text.trim(),
         'override_series': _picSeries.text.trim(),
@@ -5645,11 +5692,15 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
         'override_mint': (_picMint.text.trim().toUpperCase() == 'W' || _picMint.text.trim().toUpperCase() == 'W (WEST POINT)') ? 'W' : _picMint.text.trim(),
         'override_grade': _picGrade.text.trim(),
         'override_metal': _picMetal.text.trim(),
+        'override_variety': _picVariety.text.trim(),
         'override_cost': _picCost.text.trim(),
         'override_storage': _picStorage.text.trim(),
         'override_notes': _picNotes.text.trim(),
         'override_grading_service': _picGradingService.text.trim(),
         'override_cert_number': _picCertNum.text.trim(),
+        'ai_estimated_value': (existingCoin['AI Estimated Value'] ?? '').toString(),
+        'numismatic_report': (existingCoin['Numismatic Report'] ?? '').toString(),
+        'ai_confidence': (existingCoin['ai_confidence'] ?? '').toString(),
       };
 
       final streamedResponse = await HttpAuthClient.multipartPost(
@@ -6119,7 +6170,33 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
             ),
             const SizedBox(height: 12),
             _camInputField('Personal Notes', _picNotes, maxLines: 3),
-            const SizedBox(height: 24),
+            const SizedBox(height: 20),
+
+            // Inline error directly above Confirm & Save so scrolled users always see it (AI-1)
+            if (_camError != null) ...[
+              Container(
+                padding: const EdgeInsets.all(12),
+                margin: const EdgeInsets.only(bottom: 14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEF2F2),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFFCA5A5)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.error_outline, color: Color(0xFFDC2626), size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _camError!,
+                        style: const TextStyle(color: Color(0xFF991B1B), fontSize: 14, fontWeight: FontWeight.w500),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
 
             // Confirm & Save Button
             ElevatedButton.icon(

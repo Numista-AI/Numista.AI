@@ -261,11 +261,14 @@ class ReviewHubScreen extends StatefulWidget {
   static bool isHighConfidenceItem(Map<String, dynamic> data) {
     final status = (data['status'] ?? 'staged').toString().toLowerCase();
     final reviewNeeded = data['review_needed'] == true;
+    // AI-5: Never auto-commit items flagged as possible duplicates
+    final isPossibleDuplicate = data['possible_duplicate'] == true;
     if (status == 'quarantined' ||
         status == 'aborted' ||
         status == 'superseded' ||
         status == 'committed' ||
         reviewNeeded ||
+        isPossibleDuplicate ||
         !passesMathSanityCheck(data) ||
         !passesDataQualityGate(data)) {
       return false;

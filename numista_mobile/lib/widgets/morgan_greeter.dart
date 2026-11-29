@@ -366,7 +366,7 @@ class _MorganGreeterState extends State<MorganGreeter>
         ),
         const SizedBox(height: 8),
 
-        // ── "Browse on my own" link ────────────────────────────
+        // ── "Browse on my own" link (SU-9: WCAG AA contrast >= 4.5:1) ──
         TextButton(
           onPressed: () async {
             await MorganGreeter.markSeen();
@@ -374,7 +374,13 @@ class _MorganGreeterState extends State<MorganGreeter>
           },
           child: Text(
             'I\'ll browse on my own, thanks',
-            style: TextStyle(color: _sub, fontSize: 13),
+            style: TextStyle(
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFFE2E8F0)
+                  : const Color(0xFF334155),
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ),
         const SizedBox(height: 12),

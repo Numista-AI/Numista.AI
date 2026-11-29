@@ -327,8 +327,17 @@ async def commit_batch(req: CommitBatchRequest, user: Dict[str, Any] = Depends(g
             from services.duplicate_check import check_and_flag_duplicate
             check_and_flag_duplicate(coins_ref, coin_data)
 
+            # Route by item_type to canonical collection (AI-3)
+            _it = str(coin_data.get("item_type") or coin_data.get("Item Type") or "coin").strip().lower()
+            if _it == "paper_currency":
+                target_col = db.collection(f"users/{owner}/currency")
+            elif _it in ("medal", "token", "bar", "exonumia", "other"):
+                target_col = db.collection(f"users/{owner}/world_items")
+            else:
+                target_col = coins_ref
+
             # Write to collection
-            batch.set(coins_ref.document(coin_id), coin_data)
+            batch.set(target_col.document(coin_id), coin_data)
             # Delete from staging
             batch.delete(staging_ref.document(sid))
             committed += 1

@@ -54,6 +54,37 @@ String formatChatErrorResponse(int statusCode, String body) {
   return 'Error $statusCode: please try again.';
 }
 
+/// Parses inline **bold** and *italic* markdown into TextSpans so raw asterisks never leak (AI-2).
+List<TextSpan> parseInlineMarkdownSpans(String input, TextStyle baseStyle) {
+  final spans = <TextSpan>[];
+  final pattern = RegExp(r'\*\*(.+?)\*\*|\*(.+?)\*');
+  int lastEnd = 0;
+  for (final match in pattern.allMatches(input)) {
+    if (match.start > lastEnd) {
+      spans.add(TextSpan(text: input.substring(lastEnd, match.start), style: baseStyle));
+    }
+    if (match.group(1) != null) {
+      spans.add(TextSpan(
+        text: match.group(1),
+        style: baseStyle.copyWith(fontWeight: FontWeight.bold),
+      ));
+    } else if (match.group(2) != null) {
+      spans.add(TextSpan(
+        text: match.group(2),
+        style: baseStyle.copyWith(fontStyle: FontStyle.italic),
+      ));
+    }
+    lastEnd = match.end;
+  }
+  if (lastEnd < input.length) {
+    spans.add(TextSpan(text: input.substring(lastEnd), style: baseStyle));
+  }
+  if (spans.isEmpty) {
+    spans.add(TextSpan(text: input, style: baseStyle));
+  }
+  return spans;
+}
+
 class AiChatScreen extends StatefulWidget {
   /// Optional pre-populated query (from "Ask Morgan" button on a catalog item or coin).
   final String? initialQuery;
@@ -1291,6 +1322,12 @@ class _AiChatScreenState extends State<AiChatScreen> {
     );
   }
 
+  Widget _buildFormattedMessageText(String content, TextStyle baseStyle) {
+    return RichText(
+      text: TextSpan(children: parseInlineMarkdownSpans(content, baseStyle)),
+    );
+  }
+
   Widget _buildConfirmationCard(Map<String, dynamic> payload) {
     final year = payload['year'] ?? '';
     final denom = payload['denomination'] ?? '';
@@ -1513,12 +1550,13 @@ class _AiChatScreenState extends State<AiChatScreen> {
                   ),
                 ),
               ),
-            Text(
+            _buildFormattedMessageText(
               content,
-              style: TextStyle(
-                  fontSize: 16,
-                  color: _textPrimary,
-                  height: 1.5),
+              TextStyle(
+                fontSize: 16,
+                color: _textPrimary,
+                height: 1.5,
+              ),
             ),
             if (payload != null && payload['action'] == 'add_coin')
               _buildConfirmationCard(payload),
@@ -1898,11 +1936,27 @@ class _AiChatScreenState extends State<AiChatScreen> {
             ],
           ),
           SizedBox(height: 10),
-          ...coins.map((c) => Padding(
-            padding: const EdgeInsets.only(bottom: 4),
-            child: Text('• ${c["year"]}${c["mint_mark"]?.isNotEmpty == true ? "-${c["mint_mark"]}" : ""} ${c["denomination"]}',
-                style: TextStyle(color: _sub, fontSize: 12)),
-          )),
+          ...coins.map((c) {
+            final yr = (c['year'] ?? '').toString().trim();
+            final mm = (c['mint_mark'] ?? '').toString().trim();
+            final denom = (c['denomination'] ?? '').toString().trim();
+            final series = (c['program_series'] ?? '').toString().trim();
+            final theme = (c['theme_subject'] ?? '').toString().trim();
+            final strike = (c['strike_type'] ?? '').toString().trim();
+            final privy = (c['privy_mark'] ?? '').toString().trim();
+            final design = [series, theme].where((s) => s.isNotEmpty).join(' — ');
+            final extras = [
+              if (strike.isNotEmpty && strike.toLowerCase() != 'business strike') strike,
+              if (privy.isNotEmpty) 'Privy: $privy',
+            ].join(', ');
+            final label = '• $yr${mm.isNotEmpty ? '-$mm' : ''} $denom'
+                '${design.isNotEmpty ? ' ($design)' : ''}'
+                '${extras.isNotEmpty ? ' [$extras]' : ''}';
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(label, style: TextStyle(color: _sub, fontSize: 12)),
+            );
+          }),
           SizedBox(height: 10),
           Wrap(
             spacing: 8,
@@ -2375,7 +2429,7 @@ class _AiChatScreenState extends State<AiChatScreen> {
         setState(() {
           _messages.add({
             'role': 'assistant',
-            'content': 'Successfully saved ${coinIds.length} coins!$costSummary',
+            'content': 'Successfully saved ${coinIds.length} ${coinIds.length == 1 ? 'coin' : 'coins'}!$costSummary',
             'action_payload': {
               'action': 'group_photo_success',
               'coin_ids': coinIds,

@@ -93,9 +93,8 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
       final rawAi = m['AI Estimated Value'] ?? m['ai_estimated_value'];
       final aiVal = _parseNumber(rawAi);
       final valueStatus = m['ai_value_status']?.toString() ?? '';
-      final isPending = valueStatus == 'pending' || 
-          rawAi?.toString() == 'Pending' ||
-          rawAi?.toString() == '\$0.50';
+      final isPending = valueStatus == 'pending' ||
+          rawAi?.toString() == 'Pending';
       if (!isPending && (aiVal > 0 || cpgVal > 0)) {
         estimatedCount++;
       } else if (isPending) {
@@ -146,7 +145,7 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
           label: widget.isFiltered ? 'FILTERED COINS' : 'TOTAL COINS',
           value: widget.isFiltered
               ? '$filteredCount of ${widget.totalCoinsCount}'
-              : '${widget.totalCoinsCount} coins',
+              : '${widget.totalCoinsCount} ${widget.totalCoinsCount == 1 ? 'coin' : 'coins'}',
           subtext: widget.isFiltered ? 'for current filter settings' : null,
           cardBg: cardBg,
           borderCol: borderCol,

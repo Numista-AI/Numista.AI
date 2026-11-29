@@ -12,10 +12,10 @@ import 'dart:convert';
 import 'dart:math' as math;
 import '../services/melt_value_service.dart';
 import '../services/portfolio_snapshot_service.dart';
-import '../services/set_expansion_helper.dart';
 import '../services/batch_valuation_service.dart';
 import '../widgets/collection_card_image.dart';
 import '../services/coin_programs_data.dart';
+import '../services/collection_stats_service.dart';
 import '../models/program_model.dart';
 import '../utils/slot_resolver.dart';
 import '../services/display_preferences_service.dart';
@@ -276,12 +276,14 @@ class _HomeDashboardState extends State<HomeDashboard> {
               builder: (context) {
                 final isNativePhone = outerConstraints.maxWidth < 800;
 
-                // ── Compute portfolio metrics ──────────────────────────────────
-                // Use expansion-aware counting (Dimes Bug v2.2)
-                final coinDocIds = coins.map((d) => (d['id'] ?? '').toString()).toList();
-                final expansion = expandCollection(coins, coinDocIds);
-                final int totalCoins = expansion.totalCoins;
-                final int totalItems = totalCoins + currency.length + worldItems.length;
+                // ── Compute portfolio metrics (Unified AI-4 formula) ──────────
+                final counts = CollectionStatsService.computeUnifiedCounts(
+                  coinsDocs: coins,
+                  currencyDocs: currency,
+                  worldDocsCount: worldItems.length,
+                );
+                final int totalCoins = counts.ownedCoinLots;
+                final int totalItems = counts.totalOwnedItems;
             double cpgTotal = 0;
             double acquisitionCost = 0;
             double meltValue       = 0;
@@ -289,13 +291,13 @@ class _HomeDashboardState extends State<HomeDashboard> {
 
             Map<String, double> programValues = {};
 
-            // 1. Process Coins collection
+            // 1. Process Coins collection (skip legacy misfiled non-coin/supply docs)
             for (final data in coins) {
+              if (!CollectionStatsService.isOwnedCoinOrSetDoc(data)) continue;
               final valStr = data['ai_estimated_value'] ?? data['AI Estimated Value'];
               final valueStatus = data['ai_value_status']?.toString() ?? '';
-              final isPending = valueStatus == 'pending' || 
-                  valStr?.toString() == 'Pending' ||
-                  valStr?.toString() == '\$0.50';
+              final isPending = valueStatus == 'pending' ||
+                  valStr?.toString() == 'Pending';
 
               final coinValue = _parseCurrency(valStr);
 
@@ -428,20 +430,20 @@ class _HomeDashboardState extends State<HomeDashboard> {
                     _buildAskMorganCard(isNativePhone),
                     const SizedBox(height: 16),
                     if (isNativePhone) ...[
-                      _buildCollectionValueCard(totalCoins, portfolioValue),
+                      _buildCollectionValueCard(totalItems, portfolioValue),
                       const SizedBox(height: 16),
                       _buildCoinProgramCard(coins),
                     ] else
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Expanded(child: _buildCollectionValueCard(totalCoins, portfolioValue)),
+                          Expanded(child: _buildCollectionValueCard(totalItems, portfolioValue)),
                           const SizedBox(width: 16),
                           Expanded(child: _buildCoinProgramCard(coins)),
                         ],
                       ),
                     const SizedBox(height: 16),
-                    _buildYourNextActionCard(totalCoins),
+                    _buildYourNextActionCard(totalItems),
                     const SizedBox(height: 16),
                     _buildRecentlyAddedCard(last5, isNativePhone),
                   ],
@@ -1009,7 +1011,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
       onPressed = widget.onAddCoin;
     } else {
       headline = 'Explore your collection';
-      subtitle = 'You have $totalCoins coin${totalCoins == 1 ? '' : 's'} saved. Open your collection or track a coin program.';
+      subtitle = 'You have $totalCoins item${totalCoins == 1 ? '' : 's'} saved. Open your collection or track a coin program.';
       buttonLabel = 'My Collection';
       onPressed = widget.onNavigateToCollection;
     }

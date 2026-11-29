@@ -1240,6 +1240,17 @@
     ]
   },
   {
+    "path": "/api/photo_id/save",
+    "methods": [
+      "POST"
+    ],
+    "name": "save_photo_id_coin",
+    "tags": [],
+    "dependencies": [
+      "get_current_user"
+    ]
+  },
+  {
     "path": "/api/portfolio/snapshot",
     "methods": [
       "GET"
