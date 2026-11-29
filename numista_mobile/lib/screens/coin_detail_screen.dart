@@ -17,6 +17,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../utils/mint_helpers.dart';
+import '../services/canonical_mint_asset_service.dart';
 import '../services/coin_picture_picker.dart';
 import '../widgets/signed_storage_image.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -1201,7 +1202,8 @@ class _HeroHeader extends StatelessWidget {
 // looks up a reference image from the coin_image_index collection.
 class _CoinImagePair extends StatefulWidget {
   final CoinModel coin;
-  const _CoinImagePair({required this.coin});
+  final bool? showFlagOverride;
+  const _CoinImagePair({required this.coin, this.showFlagOverride});
 
   @override
   State<_CoinImagePair> createState() => _CoinImagePairState();
@@ -1210,6 +1212,8 @@ class _CoinImagePair extends StatefulWidget {
 class _CoinImagePairState extends State<_CoinImagePair> {
   String _obvUrl = '';
   String _revUrl = '';
+  String _detailUrl = '';
+  String _detailLabel = 'DETAIL';
   String _refObvUrl = '';
   String _refRevUrl = '';
   bool _hasUserObv = false;
@@ -1233,6 +1237,17 @@ class _CoinImagePairState extends State<_CoinImagePair> {
     _hasUserObv = sel.hasUserObverse;
     _hasUserRev = sel.hasUserReverse;
     _attribution = sel.attribution;
+    final canon = CanonicalMintAssetService.resolveFromMap(coinMap);
+    if (canon != null && (canon.detailImageUrl ?? '').isNotEmpty) {
+      _detailUrl = canon.detailImageUrl!;
+      _detailLabel = canon.detailImageLabel ?? 'DETAIL';
+    } else {
+      final rawDetail = (coinMap['image_url_detail'] ?? coinMap['image_url_ogp'] ?? '').toString().trim();
+      if (rawDetail.startsWith('http')) {
+        _detailUrl = rawDetail;
+      }
+      _detailLabel = (coinMap['image_detail_label'] ?? 'OGP').toString();
+    }
     // Fetch reference images for any missing side OR as fallback for user photos
     if (_obvUrl.isEmpty || _revUrl.isEmpty || _hasUserObv || _hasUserRev) {
       _fetchReferenceImages();
@@ -1429,7 +1444,7 @@ class _CoinImagePairState extends State<_CoinImagePair> {
     );
   }  @override
   Widget build(BuildContext context) {
-    final showFlag = AuthService.isBetaTester;
+    final showFlag = widget.showFlagOverride ?? AuthService.isBetaTester;
     final isSet = widget.coin.isSet;
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -1475,6 +1490,18 @@ class _CoinImagePairState extends State<_CoinImagePair> {
                     });
                   }
                 : null,
+          ),
+        ],
+        if (!isSet && _detailUrl.isNotEmpty && _detailUrl != _obvUrl && _detailUrl != _revUrl) ...[
+          const SizedBox(width: 8),
+          _CoinImageTile(
+            url: _detailUrl,
+            label: _detailLabel,
+            heroTag: 'coin_detail_${widget.coin.id}',
+            isLoading: false,
+            attribution: _attribution,
+            isSet: false,
+            onFlag: showFlag ? () => _reportImageError(context, 'detail') : null,
           ),
         ],
       ],
@@ -4408,21 +4435,30 @@ class _OwnerPhotoHero extends StatelessWidget {
   Widget build(BuildContext context) {
     final hasPhotos = coin.ownerPhotos.isNotEmpty;
     final primaryPhoto = hasPhotos ? coin.ownerPhotos.first : null;
+    final coinMap = <String, dynamic>{
+      ...coin.toFirestore(),
+      'source': coin.source,
+      'Personal Notes': coin.personalNotes,
+    };
+    final canon = CanonicalMintAssetService.resolveFromMap(coinMap);
+    final fallbackRefUrl = canon?.obverseUrl ??
+        (coin.imageUrlObverse.startsWith('http') ? coin.imageUrlObverse : '');
+    final hasRefHero = !hasPhotos && fallbackRefUrl.isNotEmpty;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // Hero image or folder icon
+        // Hero image (owner photo -> official canonical/stored set photo -> folder icon)
         GestureDetector(
           onTap: hasPhotos
               ? () => _showPhotoGallery(context)
               : () => _addOwnerPhoto(context),
           onLongPress: hasPhotos ? () => _showPhotoOptions(context, primaryPhoto!) : null,
           child: Container(
-            width: 120,
+            width: hasRefHero ? 160 : 120,
             height: 120,
             decoration: BoxDecoration(
-              color: const Color(0xFF1A1A2E),
+              color: hasRefHero ? Colors.white : const Color(0xFF1A1A2E),
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
                 color: const Color(0xFFC9A227).withAlpha(80),
@@ -4443,24 +4479,54 @@ class _OwnerPhotoHero extends StatelessWidget {
                       ),
                     ),
                   )
-                : Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      const Icon(Icons.folder_open, color: Color(0xFFC9A227), size: 48),
-                      Positioned(
-                        bottom: 8,
-                        right: 8,
-                        child: Container(
-                          padding: const EdgeInsets.all(4),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFC9A227),
-                            borderRadius: BorderRadius.circular(12),
+                : hasRefHero
+                    ? Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(9),
+                            child: SignedStorageImage(
+                              url: fallbackRefUrl,
+                              fit: BoxFit.contain,
+                              errorBuilder: (_) => const Icon(
+                                Icons.folder_open,
+                                color: Color(0xFFC9A227),
+                                size: 48,
+                              ),
+                            ),
                           ),
-                          child: const Icon(Icons.add_a_photo, color: Colors.black, size: 16),
-                        ),
+                          Positioned(
+                            bottom: 6,
+                            right: 6,
+                            child: Container(
+                              padding: const EdgeInsets.all(4),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFC9A227),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: const Icon(Icons.add_a_photo, color: Colors.black, size: 14),
+                            ),
+                          ),
+                        ],
+                      )
+                    : Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          const Icon(Icons.folder_open, color: Color(0xFFC9A227), size: 48),
+                          Positioned(
+                            bottom: 8,
+                            right: 8,
+                            child: Container(
+                              padding: const EdgeInsets.all(4),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFC9A227),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: const Icon(Icons.add_a_photo, color: Colors.black, size: 16),
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
           ),
         ),
         // Photo count indicator
@@ -4854,3 +4920,14 @@ class _OwnerPhotoHero extends StatelessWidget {
     }
   }
 }
+
+@visibleForTesting
+Widget buildOwnerPhotoHeroForTest({required CoinModel coin}) =>
+    _OwnerPhotoHero(coin: coin);
+
+@visibleForTesting
+Widget buildCoinImagePairForTest({
+  required CoinModel coin,
+  bool showFlagOverride = false,
+}) =>
+    _CoinImagePair(coin: coin, showFlagOverride: showFlagOverride);

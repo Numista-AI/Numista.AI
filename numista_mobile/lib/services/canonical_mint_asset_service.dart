@@ -2,6 +2,8 @@ class CanonicalMintAssetPair {
   final String sku;
   final String obverseUrl;
   final String reverseUrl;
+  final String? detailImageUrl;
+  final String? detailImageLabel;
   final String? fallbackObverseUrl;
   final String? fallbackReverseUrl;
   final bool isSet;
@@ -12,6 +14,8 @@ class CanonicalMintAssetPair {
     required this.sku,
     required this.obverseUrl,
     required this.reverseUrl,
+    this.detailImageUrl,
+    this.detailImageLabel,
     this.fallbackObverseUrl,
     this.fallbackReverseUrl,
     this.isSet = false,
@@ -25,17 +29,34 @@ class CanonicalMintAssetService {
   /// If existing stored images are user uploads (under uploads bucket or /microscope/),
   /// or scan_source is microscope / hardware agent, return true to preserve existing.
   static bool hasUserUploadedPhotos(Map<String, dynamic> data) {
+    final imgSrc = (data['image_source_obverse'] ?? '').toString().trim().toLowerCase();
+    final isCopiedRef = imgSrc.contains('gcs_reference') ||
+        imgSrc.contains('usmint_gov') ||
+        imgSrc.contains('us_mint_reference') ||
+        imgSrc.contains('wikimedia_commons') ||
+        imgSrc.contains('smithsonian_');
     final scanSource = (data['scan_source'] ?? data['source'] ?? '').toString().toLowerCase();
-    if (scanSource == 'microscope' || scanSource == 'hardware agent') return true;
+    if (!isCopiedRef && (scanSource == 'microscope' || scanSource == 'hardware agent' || scanSource == 'manual_upload')) {
+      return true;
+    }
 
     bool isUserUrl(dynamic val) {
       if (val == null) return false;
       final s = val.toString().trim().toLowerCase();
       if (s.isEmpty) return false;
-      if (s.contains('/reference_images/') || s.contains('reference_library')) return false;
-      return s.contains('/microscope/') ||
-             s.contains('studio-9101802118-8c9a8-uploads') ||
-             s.contains('numista-uploads-studio-') ||
+      if (s.contains('/reference_images/') ||
+          s.contains('reference_library') ||
+          s.contains('/ai_generated') ||
+          s.contains('/kaggle/')) {
+        return false;
+      }
+      if (s.contains('/microscope/') ||
+          s.contains('studio-9101802118-8c9a8-uploads') ||
+          s.contains('firebasestorage.googleapis.com')) {
+        return true;
+      }
+      if (isCopiedRef) return false;
+      return s.contains('numista-uploads-studio-') ||
              s.contains('/users/') ||
              s.contains('users%2f') ||
              s.contains('/user_uploads/') ||
@@ -276,55 +297,68 @@ class CanonicalMintAssetService {
             'mint_mark': cleanMint,
           });
 
-    // 1. Exact / Inferred SKU Match
+    // 1. Exact / Inferred SKU Match (clean standalone full-coin Obverse & Reverse;
+    //    optional 3rd detail slot carries Privy closeup or OGP presentation box)
     switch (cleanSku) {
       case '26EA':
         return const CanonicalMintAssetPair(
           sku: '26EA',
-          obverseUrl: '$_mintBase/2026_products/26EA_image_1.jpg',
-          reverseUrl: '$_mintBase/2026_products/26EA_image_2.jpg',
-          fallbackObverseUrl: '$_mintBase/2026_products/26ea_a.webp',
-          fallbackReverseUrl: '$_mintBase/2026_products/26ea_b.webp',
+          obverseUrl: '$_mintBase/2026_products/26ea_a.webp',
+          reverseUrl: '$_mintBase/2026_products/26ea_b.webp',
+          detailImageUrl: '$_mintBase/2026_products/26EA_image_2.jpg',
+          detailImageLabel: 'OGP',
+          fallbackObverseUrl: '$_mintBase/2026_products/26EA_image_1.jpg',
+          fallbackReverseUrl: '$_mintBase/2026_products/26EA_image_2.jpg',
           isSet: false,
           isGenuine2026: true,
         );
       case '26XE':
         return const CanonicalMintAssetPair(
           sku: '26XE',
-          obverseUrl: '$_mintBase/2026_products/26XE_image_2.jpg',
-          reverseUrl: '$_mintBase/2026_products/26XE_image_3.jpg',
-          fallbackObverseUrl: '$_mintBase/2026_products/26xe_a.webp',
-          fallbackReverseUrl: '$_mintBase/2026_products/26xe_b.webp',
+          obverseUrl: '$_mintBase/2026_products/26xe_a.webp',
+          reverseUrl: '$_mintBase/2026_products/26xe_b.webp',
+          detailImageUrl: '$_mintBase/2026_products/26XE_image_3.jpg',
+          detailImageLabel: 'PRIVY',
+          fallbackObverseUrl: '$_mintBase/2026_products/26XE_image_2.jpg',
+          fallbackReverseUrl: '$_mintBase/2026_products/26XE_image_3.jpg',
           isSet: false,
-          isRepresentativePreview: true,
+          isGenuine2026: true,
         );
       case '26XL':
         return const CanonicalMintAssetPair(
           sku: '26XL',
-          obverseUrl: '$_mintBase/2026_products/26XL_image_3.jpg',
-          reverseUrl: '$_mintBase/2026_products/26XL_image_2.jpg',
-          fallbackObverseUrl: '$_mintBase/2026_products/26xl___a.webp',
-          fallbackReverseUrl: '$_mintBase/2026_products/26XL_image_1.jpg',
+          obverseUrl: '$_mintBase/2026_products/26xl___a.webp',
+          reverseUrl: '$_mintBase/2026_products/26XL_image_3.jpg',
+          detailImageUrl: '$_mintBase/2026_products/26XL_image_2.jpg',
+          detailImageLabel: 'PRIVY',
+          fallbackObverseUrl: '$_mintBase/2026_products/26XL_image_1.jpg',
+          fallbackReverseUrl: '$_mintBase/2026_products/26XL_image_3.jpg',
           isSet: false,
-          isRepresentativePreview: true,
+          isGenuine2026: true,
         );
       case '26XH':
         return const CanonicalMintAssetPair(
           sku: '26XH',
-          obverseUrl: '$_mintBase/2026_products/26XH_image_2.jpg',
-          reverseUrl: '$_mintBase/2026_products/26XH_image_3.jpg',
+          obverseUrl: '$_mintBase/2026_products/26XH_image_3.jpg',
+          // Left empty per DEC-015 Amend-1 §2B pending SAG >=95 review of staged
+          // owned-GCS candidate 26xh_b.webp (SHA8 15a6261b); never use a 26XL asset.
+          reverseUrl: '',
+          detailImageUrl: '$_mintBase/2026_products/26XH_image_2.jpg',
+          detailImageLabel: 'OGP',
           fallbackObverseUrl: '$_mintBase/2026_products/26XH_image_1.jpg',
-          fallbackReverseUrl: '$_mintBase/2026_products/26xh_image_3.jpg',
+          fallbackReverseUrl: null,
           isSet: false,
-          isRepresentativePreview: true,
+          isGenuine2026: true,
         );
       case '26XF':
         return const CanonicalMintAssetPair(
           sku: '26XF',
-          obverseUrl: '$_mintBase/2026_products/26XF_image_1.jpg',
-          reverseUrl: '$_mintBase/2026_products/26XF_image_2.jpg',
-          fallbackObverseUrl: '$_mintBase/2026_products/26XE_image_2.jpg',
-          fallbackReverseUrl: '$_mintBase/2026_products/26XE_image_3.jpg',
+          obverseUrl: '$_mintBase/2026_products/26xe_a.webp',
+          reverseUrl: '$_mintBase/2026_products/26xe_b.webp',
+          detailImageUrl: '$_mintBase/2026_products/26XF_image_2.jpg',
+          detailImageLabel: 'PRIVY',
+          fallbackObverseUrl: '$_mintBase/2026_products/26XF_image_1.jpg',
+          fallbackReverseUrl: '$_mintBase/2026_products/26XF_image_2.jpg',
           isSet: false,
           isRepresentativePreview: true,
         );
@@ -332,10 +366,10 @@ class CanonicalMintAssetService {
         return const CanonicalMintAssetPair(
           sku: '26RJ',
           obverseUrl:
-              '$_base/user_contributed/coin_sets/uncirculated-coin-set-2026/26rj_e.jpg',
+              '$_base/user_contributed/coin_sets/uncirculated-coin-set-2026/26rj_a.jpg',
           reverseUrl:
               '$_base/user_contributed/coin_sets/uncirculated-coin-set-2026/26rj_b.jpg',
-          fallbackObverseUrl: '$_mintBase/2026_products/26RJ_image_1.jpg',
+          fallbackObverseUrl: '$_mintBase/2026_products/26rj_a.webp',
           fallbackReverseUrl: '$_mintBase/2026_products/26RJ_image_2.jpg',
           isSet: true,
           isGenuine2026: true,
@@ -343,52 +377,54 @@ class CanonicalMintAssetService {
       case '26GC':
         return const CanonicalMintAssetPair(
           sku: '26GC',
-          obverseUrl: '$_mintBase/2026_products/26GC_image_1.jpg',
-          reverseUrl: '$_mintBase/2026_products/26gc_b.webp',
-          fallbackObverseUrl: '$_base/2026_series/2026_american_innovation_obverse.jpg',
-          fallbackReverseUrl: '$_mintBase/2026_products/26GC_image_2.jpg',
+          obverseUrl: '$_mintBase/2026_products/26gc_b.webp',
+          reverseUrl: '$_mintBase/2026_products/26GC_image_2.jpg',
+          fallbackObverseUrl: '$_base/2023_series/2023_american_innovation_shared_obverse.jpg',
+          fallbackReverseUrl: '$_mintBase/2026_products/26GC_image_1.jpg',
           isSet: true,
           isGenuine2026: true,
         );
       case '26SQRP':
         return const CanonicalMintAssetPair(
           sku: '26SQRP',
-          obverseUrl: '$_mintBase/2026_products/MASTER_SEMIQDJT_image_1.jpg',
-          reverseUrl: '$_mintBase/2026_products/26sqrp_b.webp',
-          fallbackObverseUrl: '$_mintBase/2026_products/MASTER_SEMIQDJT_image_2.jpg',
-          fallbackReverseUrl: null,
-          isSet: true,
+          obverseUrl: '$_mintBase/2026_products/26sqrp_b.webp',
+          reverseUrl: '$_mintBase/2026_products/MASTER_SEMIQDJT_image_2.jpg',
+          fallbackObverseUrl: '$_mintBase/2026_products/26sqrp_b.webp',
+          fallbackReverseUrl: '$_mintBase/2026_products/MASTER_SEMIQDJT_image_1.jpg',
+          isSet: false,
           isGenuine2026: true,
         );
       case '26RG':
       case '23RG':
         return CanonicalMintAssetPair(
           sku: cleanSku,
-          obverseUrl: '$_mintBase/2026_products/26RG_image_1.jpg',
-          reverseUrl: '$_mintBase/2026_products/26rg_b.webp',
+          obverseUrl: '$_mintBase/2026_products/26rg_b.webp',
+          reverseUrl: '$_mintBase/2026_products/26RG_image_3.jpg',
+          detailImageUrl: '$_mintBase/2026_products/26RG_image_2.jpg',
+          detailImageLabel: 'OGP',
           fallbackObverseUrl: '$_mintBase/2026_products/26RG_image_2.jpg',
           fallbackReverseUrl: '$_mintBase/2026_products/26RG_image_3.jpg',
           isSet: true,
-          isRepresentativePreview: true,
+          isGenuine2026: cleanSku == '26RG',
+          isRepresentativePreview: cleanSku != '26RG',
         );
       case '26RH':
         return const CanonicalMintAssetPair(
           sku: '26RH',
-          obverseUrl: '$_mintBase/2026_products/26RH_image_1.jpg',
-          reverseUrl: '$_mintBase/2026_products/26RH_image_2.jpg',
-          fallbackObverseUrl: '$_mintBase/2026_products/26RH_image_3.jpg',
-          fallbackReverseUrl: null,
+          obverseUrl: '$_mintBase/2026_products/26RH_image_2.jpg',
+          reverseUrl: '$_mintBase/2026_products/26RH_image_3.jpg',
+          fallbackObverseUrl: '$_mintBase/2026_products/26RH_image_1.jpg',
+          fallbackReverseUrl: '$_mintBase/2026_products/26RH_image_3.jpg',
           isSet: true,
-          isRepresentativePreview: true,
+          isGenuine2026: true,
         );
       case '23RH':
         return const CanonicalMintAssetPair(
           sku: '23RH',
-          obverseUrl:
+          obverseUrl: '$_mintBase/2023_products/23rh_b.webp',
+          reverseUrl: '$_mintBase/2023_products/23rh_c.webp',
+          fallbackObverseUrl:
               '$_base/2023_series/2023_american_women_quarters_five_honorees_composite.jpg',
-          reverseUrl:
-              '$_base/2023_series/2023_american_innovation_four_states_composite.jpg',
-          fallbackObverseUrl: '$_mintBase/2023_products/23rh_b.webp',
           fallbackReverseUrl: '$_mintBase/2023_products/23rh_c.webp',
           isSet: true,
         );

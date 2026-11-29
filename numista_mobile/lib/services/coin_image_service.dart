@@ -724,10 +724,10 @@ class CoinImageService {
       'lincoln-cent':              'cent',
       'indian-head-cent':          'cent',
       'flying-eagle-cent':         'cent',
-      'kennedy-half-dollar':       'dollar',
-      'franklin-half-dollar':      'dollar',
-      'liberty-walking-half-dollar':'dollar',
-      'barber-half-dollar':        'dollar',
+      'kennedy-half-dollar':       'half-dollar',
+      'franklin-half-dollar':      'half-dollar',
+      'liberty-walking-half-dollar':'half-dollar',
+      'barber-half-dollar':        'half-dollar',
       'native-american-dollar':    'dollar',
       'presidential-dollars':      'dollar',
       'morgan-dollar':             'dollar',
@@ -735,7 +735,7 @@ class CoinImageService {
       'eisenhower-dollar':         'dollar',
       '50-state-quarters':         'quarter',
       'american-women-quarters':   'quarter',
-      'american-innovation':       'quarter',
+      'american-innovation':       'dollar',
       'america-the-beautiful':     'quarter',
       'barber-quarter':            'quarter',
       'jefferson-nickel':          'nickel',
@@ -892,7 +892,9 @@ class CoinImageService {
 
         final isSubjectBase = subjectSlug != null && base.contains(subjectSlug);
 
-        if (needsObv && (!hasSubject || isSubjectBase)) {
+        // Generic bases may supply the shared OBVERSE (e.g. Washington portrait);
+        // only the distinctive REVERSE is restricted to subject-containing bases.
+        if (needsObv) {
           final obvDoc = await db.collection(_collection)
               .doc('${base}_obverse').get();
           if (obvDoc.exists) {
