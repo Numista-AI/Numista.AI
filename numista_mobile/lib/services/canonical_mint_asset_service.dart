@@ -340,9 +340,9 @@ class CanonicalMintAssetService {
         return const CanonicalMintAssetPair(
           sku: '26XH',
           obverseUrl: '$_mintBase/2026_products/26XH_image_3.jpg',
-          // Left empty per DEC-015 Amend-1 §2B pending SAG >=95 review of staged
-          // owned-GCS candidate 26xh_b.webp (SHA8 15a6261b); never use a 26XL asset.
-          reverseUrl: '',
+          // SAG 98/100 PASS (15a6261b, 1r-S-OX6WAUTxeT_LPbj1QoJONrnLiYyE) + CoS GO
+          // under DEC-015 Amend-1 §2B; official U.S. Mint 26XH reverse in owned GCS.
+          reverseUrl: '$_mintBase/2026_products/26xh_b.webp',
           detailImageUrl: '$_mintBase/2026_products/26XH_image_2.jpg',
           detailImageLabel: 'OGP',
           fallbackObverseUrl: '$_mintBase/2026_products/26XH_image_1.jpg',
