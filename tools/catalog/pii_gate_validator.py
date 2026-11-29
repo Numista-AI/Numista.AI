@@ -41,6 +41,12 @@ EXACT_WHITELIST = [
     "acquired with the Lilly Collection",
     "collectors still hunt",
     "a-collectors-guide",
+    # P10 Option A (§3.3-W institutional URLs & proper-noun sources; Muse 98, SAG 98, Gemini 97; AUTH 1RXbbMFhUI4rSsSh7lP8N2OqrnjaMj-MN)
+    "loc.gov/collections/",
+    "American Numismatic Society collection",
+    "banknote.ws/COLLECTION/",
+    "coins.www.collectors-society.com/",
+    "Collectors Universe",
 ]
 
 # Forbidden tokens (case-insensitive unless specified)
