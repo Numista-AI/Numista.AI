@@ -38,8 +38,8 @@ void main() {
           reason: '26XH must NEVER use a 26XL asset as its reverseUrl');
       expect(xh.fallbackReverseUrl?.toUpperCase().contains('26XL') ?? false, isFalse,
           reason: '26XH fallbackReverseUrl must NEVER reference 26XL');
-      // Pending SAG >=95 review of staged candidate 26xh_b.webp, reverse stays empty (no substitute).
-      expect(xh.reverseUrl, isEmpty);
+      // SAG 98/100 PASS (15a6261b) + CoS GO under DEC-015 Amend-1 §2B: wired to owned-GCS 26xh_b.webp.
+      expect(xh.reverseUrl, endsWith('/2026_products/26xh_b.webp'));
       expect(xh.detailImageUrl, endsWith('/2026_products/26XH_image_2.jpg'));
       expect(xh.detailImageLabel, equals('OGP'));
 
