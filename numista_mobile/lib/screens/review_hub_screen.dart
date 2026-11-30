@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:http/http.dart' as http;
 import 'dart:convert';
 import 'package:url_launcher/url_launcher.dart';
 import '../constants.dart';
@@ -255,6 +254,43 @@ class ReviewHubScreen extends StatefulWidget {
         style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.bold),
       ),
     );
+  }
+
+  /// Formats the Paper Trail drawer row subtitle using unit count, grammar, invoice #, and total.
+  static String formatPaperTrailSubtitle(Map<String, dynamic> receipt, String date) {
+    final linked = ((receipt['linked_units_count'] ??
+                receipt['linked_coins_count'] ??
+                (receipt['linked_coin_ids'] as List?)?.length ??
+                0) as num)
+        .toInt();
+    final noun = linked == 1 ? 'coin' : 'coins';
+    final invoiceNum = (receipt['invoice_number'] ?? '').toString().trim();
+    final total = (receipt['total_amount'] as num?)?.toDouble();
+
+    final parts = <String>['Ingested: $date'];
+    if (invoiceNum.isNotEmpty) {
+      parts.add(invoiceNum);
+    }
+    if (total != null && total > 0) {
+      parts.add('Total: \$${total.toStringAsFixed(2)}');
+    }
+    parts.add('Linked: $linked $noun');
+    return parts.join(' • ');
+  }
+
+  /// Formats the combined Paper Trail drawer summary header.
+  static String formatPaperTrailHeaderSummary(List<dynamic> receipts) {
+    double sumTotals = 0.0;
+    for (final raw in receipts) {
+      if (raw is Map) {
+        final total = (raw['total_amount'] as num?)?.toDouble();
+        if (total != null && total > 0) {
+          sumTotals += total;
+        }
+      }
+    }
+    final docNoun = receipts.length == 1 ? 'document' : 'documents';
+    return '${receipts.length} $docNoun • Combined Total: \$${sumTotals.toStringAsFixed(2)}';
   }
 
   /// Predicate for 100% AI Confidence items eligible for auto-commit.
@@ -555,199 +591,34 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
   // ─── View Paper Trail Dialog ─────────────────────────────────────────────
   Future<void> _showPaperTrailDialog() async {
     final user = FirebaseAuth.instance.currentUser;
-    if (user == null) return;
-
-    List<dynamic>? cachedReceipts;
+    if (user == null || user.email == null) return;
 
     showDialog(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlgState) => AlertDialog(
-          backgroundColor: const Color(0xFF1A1D27),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: Row(
-            children: const [
-              Icon(Icons.receipt_long_outlined, color: Color(0xFFFFD700), size: 22),
-              SizedBox(width: 10),
-              Text('Paper Trail — Ingested Documents', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
-            ],
-          ),
-          content: SizedBox(
-            width: 650,
-            child: cachedReceipts != null
-                ? _buildReceiptsList(cachedReceipts!, user, setDlgState)
-                : FutureBuilder<http.Response>(
-                    future: () async {
-                      return HttpAuthClient.get(
-                        Uri.parse("$_apiUrl/api/receipts/${Uri.encodeComponent(user.email!)}"),
-                      );
-                    }(),
-                    builder: (context, snapshot) {
-                      if (snapshot.connectionState == ConnectionState.waiting) {
-                        return const Center(child: Padding(padding: EdgeInsets.all(32), child: CircularProgressIndicator(color: Color(0xFFFFD700))));
-                      }
-                      List<dynamic> receipts = [];
-                      if (snapshot.hasData && snapshot.data!.statusCode == 200) {
-                        try {
-                          final body = jsonDecode(snapshot.data!.body);
-                          receipts = List<dynamic>.from(body['receipts'] ?? []);
-                        } catch (_) {}
-                      }
-                      cachedReceipts = receipts;
-                      return _buildReceiptsList(cachedReceipts!, user, setDlgState);
-                    },
-                  ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Close', style: TextStyle(color: Colors.white70)),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildReceiptsList(List<dynamic> receipts, User user, void Function(void Function()) setDlgState) {
-    if (receipts.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1A1D27),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
           children: const [
-            Icon(Icons.inventory_2_outlined, color: Colors.white38, size: 40),
-            SizedBox(height: 12),
-            Text('No uploaded scans or receipts found for this session.', style: TextStyle(color: Colors.white70)),
+            Icon(Icons.receipt_long_outlined, color: Color(0xFFFFD700), size: 22),
+            SizedBox(width: 10),
+            Text('Paper Trail — Ingested Documents', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
           ],
         ),
-      );
-    }
-
-    return ListView.separated(
-      shrinkWrap: true,
-      itemCount: receipts.length,
-      separatorBuilder: (context, index) => const Divider(color: Colors.white10),
-      itemBuilder: (context, idx) {
-        final r = receipts[idx] as Map<String, dynamic>;
-        final name = r['original_filename'] ?? r['receipt_id'] ?? 'Document ${idx + 1}';
-        final rawDate = r['uploaded_at'] ?? r['invoice_date'];
-        String date = 'Recent';
-        if (rawDate != null && rawDate.toString().isNotEmpty) {
-          try {
-            final dt = DateTime.parse(rawDate.toString()).toLocal();
-            date = '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
-          } catch (_) {
-            date = rawDate.toString().split('T').first;
-          }
-        }
-        final linked = r['linked_coins_count'] ?? (r['linked_coin_ids'] as List?)?.length ?? 0;
-        final isPdf = name.toLowerCase().endsWith('.pdf');
-        final isImg = name.toLowerCase().endsWith('.jpg') ||
-            name.toLowerCase().endsWith('.jpeg') ||
-            name.toLowerCase().endsWith('.png') ||
-            name.toLowerCase().endsWith('.webp');
-        return ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: Icon(
-            isPdf
-                ? Icons.picture_as_pdf
-                : (isImg ? Icons.image_outlined : Icons.description_outlined),
-            color: isPdf
-                ? const Color(0xFF60A5FA)
-                : (isImg ? const Color(0xFF34D399) : const Color(0xFFA78BFA)),
-            size: 28,
+        content: SizedBox(
+          width: 650,
+          child: PaperTrailReceiptsDialogContent(
+            userEmail: user.email!,
+            apiUrl: _apiUrl,
           ),
-          title: Text(name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 14)),
-          subtitle: Text('Ingested: $date • Linked: $linked coins', style: const TextStyle(color: Colors.white54, fontSize: 12)),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextButton.icon(
-                onPressed: () async {
-                  final messenger = ScaffoldMessenger.of(context);
-                  try {
-                    final res = await HttpAuthClient.get(
-                      Uri.parse("$_apiUrl/api/receipts/${Uri.encodeComponent(user.email!)}/${r['receipt_id']}/view_url"),
-                    );
-                    if (res.statusCode == 200) {
-                      final data = jsonDecode(res.body);
-                      final url = data['signed_url'] ?? data['url'];
-                      if (url != null && url.toString().isNotEmpty) {
-                        final uri = Uri.parse(url.toString());
-                        final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
-                        if (!launched) {
-                          await launchUrl(uri, mode: LaunchMode.platformDefault);
-                        }
-                      } else {
-                        messenger.showSnackBar(const SnackBar(content: Text('Document URL not available')));
-                      }
-                    } else {
-                      final msg = res.body.isNotEmpty ? ': ${res.body}' : '';
-                      messenger.showSnackBar(SnackBar(content: Text('Could not open document (HTTP ${res.statusCode})$msg')));
-                    }
-                  } catch (e) {
-                    messenger.showSnackBar(SnackBar(content: Text(NumistaErrorHelper.toUserFriendly(e, fallback: 'Error opening file. Please try again.'))));
-                  }
-                },
-                icon: const Icon(Icons.open_in_new, size: 14, color: Color(0xFFFFD700)),
-                label: const Text('View Scan', style: TextStyle(color: Color(0xFFFFD700), fontSize: 12)),
-              ),
-              IconButton(
-                icon: const Icon(Icons.delete_outline, size: 20, color: Colors.redAccent),
-                tooltip: 'Delete Document',
-                onPressed: () {
-                  showDialog(
-                    context: context,
-                    builder: (delCtx) => AlertDialog(
-                      backgroundColor: const Color(0xFF1E293B),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      title: const Text('Delete Document from Paper Trail?', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
-                      content: Text('This will remove "$name" from your Paper Trail. Linked coins in your vault will remain intact.', style: const TextStyle(color: Colors.white70, fontSize: 13)),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.pop(delCtx),
-                          child: const Text('Cancel', style: TextStyle(color: Colors.white60)),
-                        ),
-                        ElevatedButton(
-                          style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
-                          onPressed: () async {
-                            Navigator.pop(delCtx);
-                            try {
-                              final res = await HttpAuthClient.delete(
-                                Uri.parse("$_apiUrl/api/receipts/${Uri.encodeComponent(user.email!)}/${r['receipt_id']}"),
-                              );
-                              if (res.statusCode == 200) {
-                                setDlgState(() {
-                                  receipts.removeAt(idx);
-                                });
-                                if (context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(content: Text('Document deleted from Paper Trail')),
-                                  );
-                                }
-                              } else {
-                                throw Exception('Server returned ${res.statusCode}');
-                              }
-                            } catch (e) {
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(content: Text(NumistaErrorHelper.toUserFriendly(e, fallback: 'Failed to delete document. Please try again.'))),
-                                );
-                              }
-                            }
-                          },
-                          child: const Text('Delete', style: TextStyle(color: Colors.white)),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close', style: TextStyle(color: Colors.white70)),
           ),
-        );
-      },
+        ],
+      ),
     );
   }
 
@@ -3074,6 +2945,312 @@ class _BulkEditBottomSheetState extends State<_BulkEditBottomSheet> {
           const SizedBox(height: 24),
         ],
       ),
+    );
+  }
+}
+
+@visibleForTesting
+class PaperTrailReceiptsDialogContent extends StatefulWidget {
+  final String userEmail;
+  final String apiUrl;
+
+  const PaperTrailReceiptsDialogContent({
+    super.key,
+    required this.userEmail,
+    required this.apiUrl,
+  });
+
+  @override
+  State<PaperTrailReceiptsDialogContent> createState() =>
+      _PaperTrailReceiptsDialogContentState();
+}
+
+class _PaperTrailReceiptsDialogContentState
+    extends State<PaperTrailReceiptsDialogContent> {
+  bool _loading = true;
+  List<dynamic> _receipts = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadReceipts();
+  }
+
+  Future<void> _loadReceipts() async {
+    List<dynamic> receipts = [];
+    try {
+      final res = await HttpAuthClient.get(
+        Uri.parse(
+            "${widget.apiUrl}/api/receipts/${Uri.encodeComponent(widget.userEmail)}"),
+      );
+      if (res.statusCode == 200) {
+        final body = jsonDecode(res.body);
+        receipts = List<dynamic>.from(body['receipts'] ?? []);
+      }
+    } catch (_) {}
+    if (mounted) {
+      setState(() {
+        _receipts = receipts;
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(32),
+          child: CircularProgressIndicator(color: Color(0xFFFFD700)),
+        ),
+      );
+    }
+
+    if (_receipts.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: const [
+            Icon(Icons.inventory_2_outlined, color: Colors.white38, size: 40),
+            SizedBox(height: 12),
+            Text(
+              'No uploaded scans or receipts found for this session.',
+              style: TextStyle(color: Colors.white70),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          margin: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: Colors.white.withAlpha(15),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: Colors.white12),
+          ),
+          child: Text(
+            ReviewHubScreen.formatPaperTrailHeaderSummary(_receipts),
+            key: const Key('paper_trail_summary_header'),
+            style: const TextStyle(
+              color: Color(0xFFFFD700),
+              fontWeight: FontWeight.w600,
+              fontSize: 13,
+            ),
+          ),
+        ),
+        Flexible(
+          child: ListView.separated(
+            shrinkWrap: true,
+            itemCount: _receipts.length,
+            separatorBuilder: (context, index) =>
+                const Divider(color: Colors.white10),
+            itemBuilder: (context, idx) {
+              final r = _receipts[idx] as Map<String, dynamic>;
+              final receiptId = (r['receipt_id'] ?? '').toString();
+              final name = (r['original_filename'] ??
+                      r['receipt_id'] ??
+                      'Document ${idx + 1}')
+                  .toString();
+              final rawDate = r['uploaded_at'] ?? r['invoice_date'];
+              String date = 'Recent';
+              if (rawDate != null && rawDate.toString().isNotEmpty) {
+                try {
+                  final dt = DateTime.parse(rawDate.toString()).toLocal();
+                  date =
+                      '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+                } catch (_) {
+                  date = rawDate.toString().split('T').first;
+                }
+              }
+              final isPdf = name.toLowerCase().endsWith('.pdf');
+              final isImg = name.toLowerCase().endsWith('.jpg') ||
+                  name.toLowerCase().endsWith('.jpeg') ||
+                  name.toLowerCase().endsWith('.png') ||
+                  name.toLowerCase().endsWith('.webp');
+              return ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  isPdf
+                      ? Icons.picture_as_pdf
+                      : (isImg
+                          ? Icons.image_outlined
+                          : Icons.description_outlined),
+                  color: isPdf
+                      ? const Color(0xFF60A5FA)
+                      : (isImg
+                          ? const Color(0xFF34D399)
+                          : const Color(0xFFA78BFA)),
+                  size: 28,
+                ),
+                title: Text(
+                  name,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14,
+                  ),
+                ),
+                subtitle: Text(
+                  ReviewHubScreen.formatPaperTrailSubtitle(r, date),
+                  style: const TextStyle(color: Colors.white54, fontSize: 12),
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextButton.icon(
+                      onPressed: () async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        try {
+                          final res = await HttpAuthClient.get(
+                            Uri.parse(
+                                "${widget.apiUrl}/api/receipts/${Uri.encodeComponent(widget.userEmail)}/${Uri.encodeComponent(receiptId)}/view_url"),
+                          );
+                          if (res.statusCode == 200) {
+                            final data = jsonDecode(res.body);
+                            final url = data['signed_url'] ?? data['url'];
+                            if (url != null && url.toString().isNotEmpty) {
+                              final uri = Uri.parse(url.toString());
+                              final launched = await launchUrl(uri,
+                                  mode: LaunchMode.externalApplication);
+                              if (!launched) {
+                                await launchUrl(uri,
+                                    mode: LaunchMode.platformDefault);
+                              }
+                            } else {
+                              messenger.showSnackBar(const SnackBar(
+                                  content: Text('Document URL not available')));
+                            }
+                          } else {
+                            final msg =
+                                res.body.isNotEmpty ? ': ${res.body}' : '';
+                            messenger.showSnackBar(SnackBar(
+                                content: Text(
+                                    'Could not open document (HTTP ${res.statusCode})$msg')));
+                          }
+                        } catch (e) {
+                          messenger.showSnackBar(SnackBar(
+                              content: Text(NumistaErrorHelper.toUserFriendly(
+                                  e,
+                                  fallback:
+                                      'Error opening file. Please try again.'))));
+                        }
+                      },
+                      icon: const Icon(Icons.open_in_new,
+                          size: 14, color: Color(0xFFFFD700)),
+                      label: const Text('View Scan',
+                          style: TextStyle(
+                              color: Color(0xFFFFD700), fontSize: 12)),
+                    ),
+                    TextButton.icon(
+                      key: Key('paper_trail_delete_btn_$receiptId'),
+                      icon: const Icon(Icons.delete_outline,
+                          size: 16, color: Colors.redAccent),
+                      label: const Text(
+                        'Delete',
+                        style: TextStyle(color: Colors.redAccent, fontSize: 12),
+                      ),
+                      onPressed: () {
+                        showDialog(
+                          context: context,
+                          builder: (delCtx) => AlertDialog(
+                            backgroundColor: const Color(0xFF1E293B),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12)),
+                            title: const Text(
+                              'Delete Document from Paper Trail?',
+                              style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 16),
+                            ),
+                            content: Text(
+                              'This will remove "$name" from your Paper Trail and permanently delete its stored scan file (unless another invoice shares it). Linked coins in your vault will remain intact.',
+                              style: const TextStyle(
+                                  color: Colors.white70, fontSize: 13),
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(delCtx),
+                                child: const Text('Cancel',
+                                    style: TextStyle(color: Colors.white60)),
+                              ),
+                              ElevatedButton(
+                                style: ElevatedButton.styleFrom(
+                                    backgroundColor: Colors.redAccent),
+                                onPressed: () async {
+                                  Navigator.pop(delCtx);
+                                  try {
+                                    final res = await HttpAuthClient.delete(
+                                      Uri.parse(
+                                          "${widget.apiUrl}/api/receipts/${Uri.encodeComponent(widget.userEmail)}/${Uri.encodeComponent(receiptId)}?purge_blob=true"),
+                                    );
+                                    if (res.statusCode == 200) {
+                                      bool gcsDeleted = false;
+                                      try {
+                                        final parsed = jsonDecode(res.body);
+                                        if (parsed is Map) {
+                                          gcsDeleted =
+                                              parsed['gcs_blob_deleted'] ==
+                                                  true;
+                                        }
+                                      } catch (_) {}
+                                      if (mounted) {
+                                        setState(() {
+                                          _receipts.removeAt(idx);
+                                        });
+                                      }
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            content: Text(gcsDeleted
+                                                ? 'Document and stored scan deleted from Paper Trail'
+                                                : 'Document deleted from Paper Trail'),
+                                          ),
+                                        );
+                                      }
+                                    } else {
+                                      throw Exception(
+                                          'Server returned ${res.statusCode}');
+                                    }
+                                  } catch (e) {
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                              NumistaErrorHelper.toUserFriendly(
+                                                  e,
+                                                  fallback:
+                                                      'Failed to delete document. Please try again.')),
+                                        ),
+                                      );
+                                    }
+                                  }
+                                },
+                                child: const Text('Delete',
+                                    style: TextStyle(color: Colors.white)),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }

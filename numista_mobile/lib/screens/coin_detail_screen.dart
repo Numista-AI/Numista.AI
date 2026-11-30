@@ -114,6 +114,81 @@ class CoinDetailScreen extends StatefulWidget {
     this.onEdited,
   });
 
+  static final RegExp _uuidOpaqueRegex = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+    caseSensitive: false,
+  );
+
+  static bool isInternalOpaqueId(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return false;
+    final lower = trimmed.toLowerCase();
+    return lower.startsWith('sess_') ||
+        lower.startsWith('rec_') ||
+        _uuidOpaqueRegex.hasMatch(trimmed);
+  }
+
+  static String formatImportTypeLabel(String rawSource) {
+    final trimmed = rawSource.trim();
+    if (trimmed.isEmpty) return '';
+    final normalized = trimmed.toLowerCase().replaceAll('-', '_').replaceAll(' ', '_');
+    switch (normalized) {
+      case 'bulk_import':
+      case 'invoice_upload':
+        return 'Bulk Invoice Upload';
+      case 'csv_import':
+      case 'spreadsheet_import':
+        return 'Spreadsheet Import';
+      case 'photo_id':
+        return 'Photo Identification';
+      case 'manual_sku':
+        return 'US Mint SKU Lookup';
+      case 'manual':
+        return 'Manual Entry';
+      case 'binder_scan':
+        return 'Binder Scan';
+      default:
+        final words = trimmed.split(RegExp(r'[_\s]+')).where((w) => w.isNotEmpty);
+        return words
+            .map((w) => '${w[0].toUpperCase()}${w.substring(1).toLowerCase()}')
+            .join(' ');
+    }
+  }
+
+  static String formatImportBatchLabel(
+    String importBatch,
+    String importSessionId, {
+    String purchaseDate = '',
+  }) {
+    final batchTrimmed = importBatch.trim();
+    if (batchTrimmed.isNotEmpty && !isInternalOpaqueId(batchTrimmed)) {
+      return batchTrimmed;
+    }
+    if (importSessionId.trim().isNotEmpty) {
+      final dateTrimmed = purchaseDate.trim();
+      return dateTrimmed.isNotEmpty
+          ? 'Invoice Import ($dateTrimmed)'
+          : 'Invoice Import Batch';
+    }
+    return '';
+  }
+
+  static String formatPaperTrailSummary(CoinModel coin) {
+    final parts = <String>[];
+    final retailer = coin.retailer.trim();
+    if (retailer.isNotEmpty) {
+      parts.add(retailer);
+    }
+    final invoiceNo = coin.retailerInvoiceNo.trim();
+    if (invoiceNo.isNotEmpty && !isInternalOpaqueId(invoiceNo)) {
+      parts.add('Invoice $invoiceNo');
+    }
+    if (parts.isNotEmpty) {
+      return parts.join(' • ');
+    }
+    return 'Saved original scan on file';
+  }
+
   /// Convenience: opens the right modal depending on screen width.
   static Future<void> show(
     BuildContext context, {
@@ -1799,11 +1874,16 @@ typedef _DetailsTab = DetailsTab;
 // ─────────────────────────────────────────────────────────────────────────────
 // FINANCIALS TAB
 // ─────────────────────────────────────────────────────────────────────────────
-class _FinancialsTab extends StatelessWidget {
+class FinancialsTab extends StatelessWidget {
   final CoinModel coin;
   final Map<String, double> spotPrices;
   final Function(bool) onCacToggled;
-  const _FinancialsTab({required this.coin, required this.spotPrices, required this.onCacToggled});
+  const FinancialsTab({
+    super.key,
+    required this.coin,
+    required this.spotPrices,
+    required this.onCacToggled,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1895,22 +1975,29 @@ class _FinancialsTab extends StatelessWidget {
             ? 'Pending'
             : coin.aiEstimatedValue);
 
-    // Use the best numeric value for P&L calculation
-    final purchaseAmt = _parseDollar(coin.purchaseCost);
+    // Use the best numeric value for P&L calculation (fee-inclusive per-unit cost)
+    final formattedBaseCost = CoinModel.formatDollarString(coin.purchaseCost);
+    final bool isUkn = formattedBaseCost == 'UKN';
+    final bool hasFee = !isUkn && coin.allocatedFees > 0;
+    final purchaseAmt = isUkn
+        ? 0.0
+        : (hasFee ? coin.feeInclusiveUnitCost : coin.unitCostNumeric);
     final estAmt      = greysheetVal > 0 ? greysheetVal : _parseAiValue(coin.aiEstimatedValue);
     final profit      = estAmt - purchaseAmt;
     final profitPct   = purchaseAmt > 0 ? (profit / purchaseAmt * 100) : null;
 
     // Q3-Option-B + Q5-Option-1: empty/zero = face value ($0.00); UKN = above-face-unknown
-    final rawCost = coin.purchaseCost.trim();
-    final costDisplay = (rawCost.isEmpty || rawCost == r'$0.00' || rawCost == '0' || rawCost == '0.00' || rawCost == r'$0')
-        ? r'$0.00'
-        : (rawCost.toLowerCase() == 'ukn' || rawCost.toLowerCase() == 'unknown'
-            ? 'UKN'
-            : rawCost);
+    final costDisplay = isUkn
+        ? 'UKN'
+        : (hasFee
+            ? '\$${coin.feeInclusiveUnitCost.toStringAsFixed(2)}'
+            : formattedBaseCost);
+    final String? costSubtext = hasFee
+        ? '$formattedBaseCost + ${coin.formattedOrderFeeDetail}'
+        : null;
 
     // Q5-Option-1: face value ($0.00) calculates P&L; UKN suppresses it
-    final canCalcPL = (costDisplay != 'UKN') && estAmt > 0;
+    final canCalcPL = !isUkn && estAmt > 0;
 
     final plDolStr = canCalcPL
         ? '${profit >= 0 ? '+' : '-'}\$${profit.abs().toStringAsFixed(2)}' : '—';
@@ -1918,7 +2005,14 @@ class _FinancialsTab extends StatelessWidget {
         ? '${profitPct >= 0 ? '+' : ''}${profitPct.toStringAsFixed(1)}%' : '—';
     final plColor  = canCalcPL ? (profit >= 0 ? _kGreen : _kRed) : _kSubtext(context);
 
-    Widget metricBox(String label, String value, Color valueColor) => Expanded(
+    Widget metricBox(
+      String label,
+      String value,
+      Color valueColor, {
+      String? subtext,
+      Key? subtextKey,
+    }) =>
+        Expanded(
       child: Semantics(
         label: '$label: $value',
         child: Container(
@@ -1937,6 +2031,16 @@ class _FinancialsTab extends StatelessWidget {
               Text(value, style: TextStyle(
                   fontSize: 15, fontWeight: FontWeight.w600, color: valueColor),
                 maxLines: 1, overflow: TextOverflow.ellipsis),
+              if (subtext != null && subtext.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  subtext,
+                  key: subtextKey,
+                  style: TextStyle(fontSize: 11, color: _kSubtext(context)),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
             ],
           ),
         ),
@@ -1957,7 +2061,13 @@ class _FinancialsTab extends StatelessWidget {
                   fontWeight: FontWeight.w600)),
           SizedBox(height: 8),
           Row(children: [
-            metricBox('ACQUISITION COST', costDisplay, _kText(context)),
+            metricBox(
+              'ACQUISITION COST',
+              costDisplay,
+              _kText(context),
+              subtext: costSubtext,
+              subtextKey: const Key('acquisition_cost_fee_breakdown'),
+            ),
             SizedBox(width: 8),
             metricBox('EST. VALUE', aiDisplay,
                 aiDisplay == 'Pending' ? _kSubtext(context) : _kAccent(context)),
@@ -2113,11 +2223,6 @@ class _FinancialsTab extends StatelessWidget {
         ],
       ),
     );
-  }
-
-  double _parseDollar(String raw) {
-    if (raw.isEmpty) return 0;
-    return double.tryParse(raw.replaceAll(RegExp(r'[^\d.]'), '')) ?? 0;
   }
 
   double _parseAiValue(String raw) {
@@ -2408,23 +2513,34 @@ class _SpotPriceRow extends StatelessWidget {
   }
 }
 
+typedef _FinancialsTab = FinancialsTab;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // PROVENANCE TAB
 // ─────────────────────────────────────────────────────────────────────────────
-class _ProvenanceTab extends StatefulWidget {
+class ProvenanceTab extends StatefulWidget {
   final CoinModel coin;
-  const _ProvenanceTab({required this.coin});
+  final bool skipFirestoreRefresh;
+  const ProvenanceTab({
+    super.key,
+    required this.coin,
+    this.skipFirestoreRefresh = false,
+  });
   @override
-  State<_ProvenanceTab> createState() => _ProvenanceTabState();
+  State<ProvenanceTab> createState() => _ProvenanceTabState();
 }
 
-class _ProvenanceTabState extends State<_ProvenanceTab> {
+typedef _ProvenanceTab = ProvenanceTab;
+
+class _ProvenanceTabState extends State<ProvenanceTab> {
   CoinModel? _freshCoin;
 
   @override
   void initState() {
     super.initState();
-    _fetchFresh();
+    if (!widget.skipFirestoreRefresh) {
+      _fetchFresh();
+    }
   }
 
   Future<void> _fetchFresh() async {
@@ -2444,20 +2560,31 @@ class _ProvenanceTabState extends State<_ProvenanceTab> {
   @override
   Widget build(BuildContext context) {
     final coin = _freshCoin ?? widget.coin;
+    final formattedBaseCost = CoinModel.formatDollarString(coin.purchaseCost);
+    final hasNonZeroCost = coin.purchaseCost.isNotEmpty &&
+        formattedBaseCost != r'$0.00' &&
+        formattedBaseCost.isNotEmpty;
     final hasAcquisition = coin.retailer.isNotEmpty ||
         coin.retailerInvoiceNo.isNotEmpty ||
         coin.retailerItemNo.isNotEmpty ||
         coin.purchaseDate.isNotEmpty ||
-        (coin.purchaseCost.isNotEmpty && coin.purchaseCost != r'$0.00');
+        hasNonZeroCost ||
+        coin.allocatedFees > 0;
     final hasCert = coin.certificationNumber.isNotEmpty ||
         coin.gradingService.isNotEmpty;
     final hasStorage = coin.storageLocation.isNotEmpty;
     final hasNotes = coin.personalNotes.isNotEmpty;
     final hasRef = coin.personalRef.isNotEmpty;
     final hasDesc = coin.originalDescription.isNotEmpty;
-    // Show Record Source whenever source_file is non-empty (not just Binder Scan)
+    // Show Record Source whenever source_file or import metadata is non-empty (not just Binder Scan)
     final hasScanOrigin  = coin.source == 'Binder Scan' && coin.sourceFile.isNotEmpty;
-    final hasImportSource = !hasScanOrigin && coin.sourceFile.isNotEmpty;
+    final batchLabel = CoinDetailScreen.formatImportBatchLabel(
+      coin.importBatch,
+      coin.importSessionId,
+      purchaseDate: coin.purchaseDate,
+    );
+    final hasImportSource = !hasScanOrigin &&
+        (coin.sourceFile.isNotEmpty || batchLabel.isNotEmpty);
     final hasPaperTrail  = coin.receiptId.isNotEmpty;
     final hasAny = hasAcquisition || hasCert || hasStorage || hasNotes ||
         hasRef || hasDesc || hasScanOrigin || hasImportSource || hasPaperTrail;
@@ -2495,12 +2622,28 @@ class _ProvenanceTabState extends State<_ProvenanceTab> {
                       label: 'Purchase Date',
                       value: coin.purchaseDate,
                     ),
-                  if (coin.purchaseCost.isNotEmpty && coin.purchaseCost != r'$0.00')
+                  if (hasNonZeroCost)
                     _ProvenanceRow(
                       icon: Icons.attach_money_outlined,
                       label: 'Purchase Cost',
-                      value: coin.purchaseCost,
+                      value: (coin.effectiveQuantity > 1 && coin.unitCostNumeric > 0)
+                          ? '$formattedBaseCost ($formattedBaseCost x ${coin.effectiveQuantity} = \$${(coin.unitCostNumeric * coin.effectiveQuantity).toStringAsFixed(2)})'
+                          : formattedBaseCost,
                     ),
+                  if (coin.allocatedFees > 0) ...[
+                    _ProvenanceRow(
+                      icon: Icons.local_shipping_outlined,
+                      label: 'Shipping / Order Fee',
+                      value: coin.formattedOrderFeeDetail,
+                    ),
+                    _ProvenanceRow(
+                      icon: Icons.payments_outlined,
+                      label: 'Total Landed Cost',
+                      value: coin.effectiveQuantity > 1
+                          ? '\$${coin.totalLandedOrderCost.toStringAsFixed(2)} (\$${coin.feeInclusiveUnitCost.toStringAsFixed(2)}/ea)'
+                          : '\$${coin.totalLandedOrderCost.toStringAsFixed(2)}',
+                    ),
+                  ],
                   if (coin.retailerInvoiceNo.isNotEmpty)
                     _ProvenanceRow(
                       icon: Icons.receipt_outlined,
@@ -2650,38 +2793,37 @@ class _ProvenanceTabState extends State<_ProvenanceTab> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                  _ProvenanceRow(
-                    icon: Icons.insert_drive_file_outlined,
-                    label: 'Source File',
-                    // Show only the human-readable filename:
-                    // 1. Strip GCS path prefix (everything up to last '/')
-                    // 2. Strip UUID prefix if present (e.g. "uuid_Scan_..." → "Scan_...")
-                    value: () {
-                      final raw = coin.sourceFile;
-                      final slash = raw.lastIndexOf('/');
-                      String name = slash >= 0 ? raw.substring(slash + 1) : raw;
-                      // Strip leading UUID pattern: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx_
-                      final uuidRe = RegExp(
-                          r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_',
-                          caseSensitive: false);
-                      name = name.replaceFirst(uuidRe, '');
-                      return name;
-                    }(),
-                  ),
+                  if (coin.sourceFile.isNotEmpty)
+                    _ProvenanceRow(
+                      icon: Icons.insert_drive_file_outlined,
+                      label: 'Source File',
+                      // Show only the human-readable filename:
+                      // 1. Strip GCS path prefix (everything up to last '/')
+                      // 2. Strip UUID prefix if present (e.g. "uuid_Scan_..." → "Scan_...")
+                      value: () {
+                        final raw = coin.sourceFile;
+                        final slash = raw.lastIndexOf('/');
+                        String name = slash >= 0 ? raw.substring(slash + 1) : raw;
+                        // Strip leading UUID pattern: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx_
+                        final uuidRe = RegExp(
+                            r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_',
+                            caseSensitive: false);
+                        name = name.replaceFirst(uuidRe, '');
+                        return name;
+                      }(),
+                    ),
 
                   if (coin.source.isNotEmpty)
                     _ProvenanceRow(
                       icon: Icons.input_outlined,
                       label: 'Import Type',
-                      value: coin.source,
+                      value: CoinDetailScreen.formatImportTypeLabel(coin.source),
                     ),
-                  if (coin.importBatch.isNotEmpty || coin.importSessionId.isNotEmpty)
+                  if (batchLabel.isNotEmpty)
                     _ProvenanceRow(
                       icon: Icons.tag_outlined,
                       label: 'Import Batch',
-                      value: coin.importBatch.isNotEmpty
-                          ? coin.importBatch
-                          : coin.importSessionId,
+                      value: batchLabel,
                     ),
                 ],
               ),
@@ -2844,9 +2986,7 @@ class _PaperTrailCardState extends State<_PaperTrailCard> {
 
   @override
   Widget build(BuildContext context) {
-    final shortId = widget.coin.receiptId.length > 16
-        ? '${widget.coin.receiptId.substring(0, 8)}…'
-        : widget.coin.receiptId;
+    final paperTrailSummary = CoinDetailScreen.formatPaperTrailSummary(widget.coin);
 
     return Container(
       width: double.infinity,
@@ -2867,9 +3007,8 @@ class _PaperTrailCardState extends State<_PaperTrailCard> {
           ),
         ]),
         const SizedBox(height: 6),
-        Text('Receipt ID: $shortId',
-          style: const TextStyle(fontSize: 11, color: Color(0xFF78350F),
-              fontFamily: 'monospace')),
+        Text(paperTrailSummary,
+          style: const TextStyle(fontSize: 12, color: Color(0xFF78350F))),
         const SizedBox(height: 10),
         if (_error != null)
           Padding(
