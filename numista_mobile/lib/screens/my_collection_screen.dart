@@ -48,6 +48,7 @@ import '../constants.dart';
 import '../constants/denomination_canon.dart';
 import '../widgets/collection_card_valuation_row.dart';
 import '../widgets/collection_card_image.dart';
+import '../widgets/batch_valuation_confirm_dialog.dart';
 
 // --- Field name constants -----------------------------------------------------
 class _F {
@@ -151,6 +152,8 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
   // ── Batch valuation progress ────────────────────────────────────────────────
   BatchValuationProgress _valuation = BatchValuationProgress();
   StreamSubscription<BatchValuationProgress>? _valuationSub;
+  bool _valuationBannerDismissed = false;
+  bool _isPreviewingValuation = false;
 
   // Scroll controllers for the TableView (horizontal + vertical)
   final _tvHorizCtrl     = ScrollController();
@@ -567,6 +570,164 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
     }
   }
 
+  /// DEC-013 Item 3: Both Est. and Value All open the plain-English
+  /// confirmation dialog with live unvalued item count and today's allowance
+  /// before starting any batch valuation.
+  Future<void> _handleRequestBatchValuation() async {
+    if (_isPreviewingValuation || _valuation.isRunning) return;
+    setState(() {
+      _isPreviewingValuation = true;
+      _valuationBannerDismissed = false;
+    });
+    try {
+      final preview = await BatchValuationService.instance.previewBatch();
+      if (!mounted) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        barrierDismissible: true,
+        builder: (ctx) => BatchValuationConfirmDialog(preview: preview),
+      );
+      if (confirmed == true && mounted) {
+        BatchValuationService.instance.start();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            NumistaErrorHelper.toUserFriendly(
+              e,
+              fallback: 'Could not check your daily estimate allowance right now. Please try again.',
+            ),
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isPreviewingValuation = false);
+      }
+    }
+  }
+
+  Widget _buildBatchValuationBanner() {
+    final v = _valuation;
+    if (!v.isRunning && (!v.isPaused || _valuationBannerDismissed)) {
+      return const SizedBox.shrink();
+    }
+
+    const Color bannerBg = Color(0xFFFFFFFF);
+    const Color bannerBorder = Color(0xFF1D4F91);
+    const Color textColor = Color(0xFF0B1A2E);
+    const Color primaryBtn = Color(0xFF1D4F91);
+
+    final int remaining = v.remaining;
+    final String itemWord = remaining == 1 ? 'item' : 'items';
+
+    late final String message;
+    late final Widget actionButton;
+
+    if (v.isRunning) {
+      message =
+          'Estimating your collection: ${v.completed} of ${v.total} done'
+          '${v.etaLabel.isNotEmpty ? ' (${v.etaLabel})' : ''}.';
+      actionButton = OutlinedButton(
+        key: const Key('valuation_banner_pause_btn'),
+        onPressed: () => BatchValuationService.instance.pause(),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: textColor,
+          side: const BorderSide(color: textColor, width: 1.5),
+          minimumSize: const Size(110, 48),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        ),
+        child: const Text(
+          'Pause',
+          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+        ),
+      );
+    } else if (v.stoppedByCap) {
+      message =
+          "Paused for today after reaching today's estimate allowance "
+          '(${v.completed} of ${v.total} done). '
+          'Your remaining $remaining $itemWord stay untouched and ready to continue tomorrow.';
+      actionButton = OutlinedButton(
+        key: const Key('valuation_banner_ok_btn'),
+        onPressed: () => setState(() => _valuationBannerDismissed = true),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: textColor,
+          side: const BorderSide(color: textColor, width: 1.5),
+          minimumSize: const Size(96, 48),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        ),
+        child: const Text(
+          'OK',
+          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+        ),
+      );
+    } else {
+      message =
+          'Ready to continue estimating your collection: '
+          '$remaining $itemWord left (${v.completed} of ${v.total} done).';
+      actionButton = ElevatedButton(
+        key: const Key('valuation_banner_continue_btn'),
+        onPressed: _handleRequestBatchValuation,
+        style: ElevatedButton.styleFrom(
+          backgroundColor: primaryBtn,
+          foregroundColor: Colors.white,
+          minimumSize: const Size(168, 48),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          elevation: 0,
+        ),
+        child: const Text(
+          'Continue Estimating',
+          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+        ),
+      );
+    }
+
+    return Container(
+      key: const Key('batch_valuation_status_banner'),
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: BoxDecoration(
+        color: bannerBg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: bannerBorder, width: 1.5),
+      ),
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 10,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                v.isRunning ? Icons.autorenew : Icons.schedule,
+                color: bannerBorder,
+                size: 22,
+              ),
+              const SizedBox(width: 10),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 680),
+                child: Text(
+                  message,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    color: textColor,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actionButton,
+        ],
+      ),
+    );
+  }
+
   void _onRemainingUnvaluedChanged() {
     final rem = CoinNormalizerService.remainingUnvaluedCount.value;
     if (!mounted || rem <= 0 || _shownRemainingValuationPrompt) return;
@@ -581,7 +742,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
           duration: const Duration(seconds: 8),
           action: SnackBarAction(
             label: 'Value All',
-            onPressed: () => BatchValuationService.instance.start(),
+            onPressed: _handleRequestBatchValuation,
           ),
         ),
       );
@@ -1263,7 +1424,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                             ).ownedCoinLots,
                             spotPrices: _spotPrices,
                             valuation: _valuation,
-                            onRunValuation: () => BatchValuationService.instance.start(),
+                            onRunValuation: _handleRequestBatchValuation,
                             isFiltered: _searchQuery.isNotEmpty || _coinOriginFilter != 'All',
                           ),
                         ),
@@ -1301,7 +1462,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                           ).ownedCoinLots,
                           spotPrices: _spotPrices,
                           valuation: _valuation,
-                          onRunValuation: () => BatchValuationService.instance.start(),
+                          onRunValuation: _handleRequestBatchValuation,
                           isFiltered: _searchQuery.isNotEmpty || _coinOriginFilter != 'All',
                         ),
                       ],
@@ -1311,6 +1472,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
               },
             ),
             const SizedBox(height: 6),
+            _buildBatchValuationBanner(),
 
             // Tab View Dispatcher
             _buildTabContent(email),

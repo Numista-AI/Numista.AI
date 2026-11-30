@@ -69,6 +69,21 @@ TIER_DAILY_ALLOWANCES = {
     "power_user": {"deepdive": None, "invoice_scan": None}
 }
 
+# DEC-013 (Eric ruling t3618u, amended t3622s14000): per-tier daily AI text valuation caps.
+# None = unlimited (Gold/estate, Friends & Family / Lifetime / Founding Beta, power_user).
+# All other non-admin tiers receive 250 / day.
+TIER_VALUATION_DAILY_CAPS = {
+    "free": 250,
+    "pro": 250,
+    "numismatist": 250,
+    "dealer": 250,
+    "estate": None,          # Gold: unlimited (Eric t3622s14000)
+    "family_estate": None,   # Lifetime Family Estate: unlimited (Eric t3618u)
+    "founding_beta": None,   # Founding Beta: unlimited (Eric t3618u)
+    "sovereign": 250,
+    "power_user": None,
+}
+
 
 def within_limit(tier: str, count: int) -> bool:
     limit = TIER_COIN_LIMITS.get(tier, TIER_COIN_LIMITS["free"])
@@ -323,6 +338,18 @@ def get_user_allowance(user_profile: dict) -> dict:
             value = _bigger(value, _item_limit(candidate, item))
         out[item] = value
     return out
+
+
+def get_valuation_daily_cap(user_profile: dict) -> Optional[int]:
+    """DEC-013: Resolve daily AI text valuation cap across all server-derived tier
+    candidates (paid, comp/lifetime, Founding Beta). None = unlimited (beats any int).
+    Unknown tiers fall back to 'free' (250/day)."""
+    candidates = _tier_candidates(user_profile) or ["free"]
+    value = TIER_VALUATION_DAILY_CAPS.get(candidates[0], TIER_VALUATION_DAILY_CAPS["free"])
+    for candidate in candidates[1:]:
+        cand_cap = TIER_VALUATION_DAILY_CAPS.get(candidate, TIER_VALUATION_DAILY_CAPS["free"])
+        value = _bigger(value, cand_cap)
+    return value
 
 
 def get_coin_count(user_identifier: str) -> int:
