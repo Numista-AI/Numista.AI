@@ -252,7 +252,7 @@ class _AboutView extends StatelessWidget {
               ),
               SizedBox(height: 16),
               Text(
-                'As a newer coin collector (entering the hobby within the past year), our founder recognized that traditional collection tracking often relies on fragmented spreadsheets, handwritten notebooks, or disconnected reference binders. Numista.AI applies proven inventory management discipline to numismatics—combining AI photo identification, automated Greysheet-based market value estimates, and organized vault documentation so collectors know exactly what they have, what it\'s worth, and where it is stored.',
+                'As a newer coin collector (entering the hobby within the past year), our founder recognized that traditional collection tracking often relies on fragmented spreadsheets, handwritten notebooks, or disconnected reference binders. Numista.AI applies proven inventory management discipline to numismatics—combining Coin Photo Scan, automated Greysheet-based market value estimates, and organized vault documentation so collectors know exactly what they have, what it\'s worth, and where it is stored.',
                 style: TextStyle(color: Color(0xFF0F172A), fontSize: 15, height: 1.6),
               ),
             ],
@@ -288,7 +288,7 @@ class _FeaturesView extends StatelessWidget {
         const SizedBox(height: 28),
         _featureItem(
           icon: Icons.camera_alt_outlined,
-          title: 'AI Photo Identification',
+          title: 'Identify Coin by Photo',
           status: 'AVAILABLE NOW',
           statusColor: const Color(0xFF059669),
           desc: 'Upload or snap photos of your coins for automated denomination, series, year, and mint mark recognition.',
@@ -1211,8 +1211,8 @@ class _FaqView extends StatelessWidget {
           answer: 'Your vault is private to your account. We do not make your collection records public. For full details on our data protection practices, see our Privacy Policy.',
         ),
         _faqTile(
-          question: '2. How accurate is AI photo identification?',
-          answer: 'Numista provides AI photo identification based on verified reference coin specifications and historical data. It is designed as a cataloging and research assistant, and is not a professional third-party grading service (such as PCGS or NGC).',
+          question: '2. How accurate is Coin Photo Scan?',
+          answer: 'Numista provides Coin Photo Scan based on verified reference coin specifications and historical data. It is designed as a cataloging and research assistant, and is not a professional third-party grading service (such as PCGS or NGC).',
         ),
         _faqTile(
           question: '3. Can I export / print an estate report?',

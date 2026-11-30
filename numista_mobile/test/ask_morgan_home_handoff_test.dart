@@ -450,7 +450,7 @@ void main() {
   });
 
   testWidgets(
-      '7. Photo tap on Home routes in 1 step to AI Photo Identification camera scanner',
+      '7. Photo tap on Home routes in 1 step to Identify Coin by Photo camera scanner',
       (tester) async {
     _ignorePreExistingLayoutOverflows();
     await tester.binding.setSurfaceSize(const Size(412, 915));
@@ -472,7 +472,7 @@ void main() {
     await tester.tap(find.text('Photo'));
     await _settle(tester);
 
-    expect(find.text('AI Photo Identification'), findsOneWidget);
+    expect(find.text('Identify Coin by Photo'), findsOneWidget);
     MorganProactiveRescueObserver.instance.resetForTesting();
   });
 

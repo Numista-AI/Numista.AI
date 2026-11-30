@@ -942,7 +942,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
     if (widget.showCameraFullScreen) {
       return Scaffold(
         appBar: AppBar(
-          title: const Text('AI Photo Identification'),
+          title: const Text('Identify Coin by Photo'),
           leading: IconButton(
             icon: const Icon(Icons.arrow_back),
             tooltip: 'Back to Add hub',
@@ -1226,7 +1226,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
         indicatorWeight: 3,
         tabs: const [
           Tab(text: 'Upload Files',           icon: Icon(Icons.upload_file_outlined,  size: 20)),
-          Tab(text: 'AI Photo ID',            icon: Icon(Icons.photo_camera_outlined, size: 20)),
+          Tab(text: 'Coin Photo Scan',        icon: Icon(Icons.photo_camera_outlined, size: 20)),
           Tab(text: 'Manual Entry',           icon: Icon(Icons.edit_note,             size: 20)),
           // NET-585: 'Cert Lookup' deduplicated from tab bar to show Add by Cert only once (SS4 dedupe)
           Tab(text: 'Add by SKU',             icon: Icon(Icons.qr_code,               size: 20)),

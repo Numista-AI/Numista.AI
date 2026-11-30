@@ -1797,7 +1797,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Verify full screen camera scaffold
-      expect(find.widgetWithText(AppBar, 'AI Photo Identification'), findsOneWidget);
+      expect(find.widgetWithText(AppBar, 'Identify Coin by Photo'), findsOneWidget);
       // Back button is an IconButton (tooltip 'Back to Add hub') — Fix 8D replaced BackButton with IconButton
       expect(find.byTooltip('Back to Add hub'), findsOneWidget);
       expect(find.text('Quick Camera Scanner'), findsOneWidget);
@@ -1830,7 +1830,7 @@ void main() {
       await tester.tap(find.text('Take a photo'));
       await tester.pumpAndSettle();
 
-      expect(find.widgetWithText(AppBar, 'AI Photo Identification'), findsOneWidget);
+      expect(find.widgetWithText(AppBar, 'Identify Coin by Photo'), findsOneWidget);
     });
 
     testWidgets('p7_v814_cacg_cert_chips_and_auto_detection', (WidgetTester tester) async {
