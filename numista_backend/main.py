@@ -43,6 +43,9 @@ from services.mint_helpers import (
 from services.document_classifier_service import classify_document_bytes
 from services.us_mint_catalog_service import enrich_us_mint_item, expand_us_mint_truncation
 from set_pricing import get_set_valuation
+from tier_gatekeeper import check_and_enforce_coin_limit
+from services.denomination_normalizer import normalize_denomination, normalize_coin_fields
+from services.email_service import send_welcome_email
 from wishlist_email_service import (
     EMAIL_REGEX,
     EmailProviderNotConfiguredError,
@@ -4414,6 +4417,54 @@ def _convert_heic_to_jpeg(raw_bytes: bytes) -> tuple:
         pass
     return raw_bytes, None  # Not HEIC or conversion failed; use original
 
+
+_ALLOWED_IMAGE_MIMES = {
+    "image/jpeg",
+    "image/jpg",
+    "image/png",
+    "image/webp",
+    "image/heic",
+    "image/heif",
+    "image/gif",
+}
+
+
+def _normalize_image_mime(raw_bytes: bytes, content_type: Optional[str]) -> str:
+    """Sniff image magic bytes when Content-Type is missing or generic (e.g. application/octet-stream)."""
+    reported = (content_type or "").split(";")[0].strip().lower()
+    if raw_bytes.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    if len(raw_bytes) >= 12 and raw_bytes[4:8] == b"ftyp":
+        brand = raw_bytes[8:12]
+        if brand in (b"heic", b"heix", b"heif", b"hevc", b"mif1", b"msf1"):
+            return "image/heic"
+    if reported in _ALLOWED_IMAGE_MIMES:
+        return "image/jpeg" if reported == "image/jpg" else reported
+    return "image/jpeg"
+
+
+def _validate_decoded_image_bytes(raw_bytes: bytes, label: str = "image") -> None:
+    """Reject corrupt or non-image uploads with HTTP 400 so MIME fallback never suppresses invalid payloads."""
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail=f"Empty {label} payload.")
+    try:
+        from pillow_heif import register_heif_opener
+        register_heif_opener()
+    except ImportError:
+        pass
+    from PIL import Image as PILImage
+    from io import BytesIO
+    try:
+        img = PILImage.open(BytesIO(raw_bytes))
+        img.verify()
+    except Exception:
+        raise HTTPException(status_code=400, detail=f"Invalid or corrupted {label} file.")
+
+
 # --- GCS helpers -------------------------------------------------------------
 def _upload_to_gcs(file_bytes: bytes, dest_path: str, content_type: str = "image/jpeg") -> str:
     """
@@ -6533,7 +6584,8 @@ async def identify_coin_photo(
 
     # -- 1. Read image bytes ---------------------------------------------------
     bytes_a      = await image_a.read()
-    mime_a       = image_a.content_type or "image/jpeg"
+    _validate_decoded_image_bytes(bytes_a, label="image_a")
+    mime_a       = _normalize_image_mime(bytes_a, image_a.content_type)
     converted_a, cmime_a = _convert_heic_to_jpeg(bytes_a)
     if cmime_a:
         bytes_a, mime_a = converted_a, cmime_a
@@ -6544,7 +6596,8 @@ async def identify_coin_photo(
     single_image_mode = (image_b is None)
     if not single_image_mode:
         bytes_b      = await image_b.read()
-        mime_b       = image_b.content_type or "image/jpeg"
+        _validate_decoded_image_bytes(bytes_b, label="image_b")
+        mime_b       = _normalize_image_mime(bytes_b, image_b.content_type)
         converted_b, cmime_b = _convert_heic_to_jpeg(bytes_b)
         if cmime_b:
             bytes_b, mime_b = converted_b, cmime_b
@@ -6787,7 +6840,8 @@ async def identify_coin_photo(
     rev_b64      = ""
 
     if save_to_collection:
-        check_and_enforce_coin_limit(user_email)
+        uid = (_user or {}).get("uid") or user_email
+        check_and_enforce_coin_limit(uid, email=user_email)
         ts = int(__import__("time").time())
         try:
             gcs_obv_uri = _upload_to_gcs(
@@ -6924,18 +6978,23 @@ async def save_photo_id_coin(
     user_email = owner_key
 
     # Preserve tier_gatekeeper.py coin limit enforcement
-    check_and_enforce_coin_limit(user_email)
+    uid = (_user or {}).get("uid") or user_email
+    check_and_enforce_coin_limit(uid, email=user_email)
 
     obv_bytes = await image_a.read() if image_a is not None else b""
-    obv_mime = (image_a.content_type or "image/jpeg") if image_a is not None else "image/jpeg"
+    obv_mime = "image/jpeg"
     if obv_bytes:
+        _validate_decoded_image_bytes(obv_bytes, label="image_a")
+        obv_mime = _normalize_image_mime(obv_bytes, image_a.content_type if image_a is not None else None)
         converted_a, cmime_a = _convert_heic_to_jpeg(obv_bytes)
         if cmime_a:
             obv_bytes, obv_mime = converted_a, cmime_a
 
     rev_bytes = await image_b.read() if image_b is not None else b""
-    rev_mime = (image_b.content_type or "image/jpeg") if image_b is not None else "image/jpeg"
+    rev_mime = "image/jpeg"
     if rev_bytes:
+        _validate_decoded_image_bytes(rev_bytes, label="image_b")
+        rev_mime = _normalize_image_mime(rev_bytes, image_b.content_type if image_b is not None else None)
         converted_b, cmime_b = _convert_heic_to_jpeg(rev_bytes)
         if cmime_b:
             rev_bytes, rev_mime = converted_b, cmime_b
@@ -14241,6 +14300,27 @@ if stripe_keys.get("secret_key"):
     stripe.api_key = stripe_keys["secret_key"]
 
 # Payment and News routes extracted to routes/payment_routes.py and routes/news_routes.py
+
+
+@app.post("/api/auth/welcome-email")
+async def send_auth_welcome_email(
+    _user: dict = Depends(get_current_user),
+):
+    """Idempotently send a welcome email strictly to the authenticated user's own address."""
+    authed_email = str((_user or {}).get("email") or "").strip().lower()
+    if not authed_email or "@" not in authed_email:
+        raise HTTPException(status_code=400, detail="Authenticated email required.")
+
+    user_ref = db.collection("users").document(authed_email)
+    snap = user_ref.get()
+    existing = snap.to_dict() if getattr(snap, "exists", False) else {}
+    if isinstance(existing, dict) and existing.get("welcome_email_sent_at"):
+        return {"status": "already_sent", "sent": False}
+
+    display_name = str((_user or {}).get("name") or (existing or {}).get("display_name") or "Collector").strip()
+    dispatch_res = send_welcome_email(recipient_email=authed_email, display_name=display_name)
+    user_ref.set({"welcome_email_sent_at": firestore.SERVER_TIMESTAMP}, merge=True)
+    return {"status": dispatch_res.get("status", "sent"), "sent": True, "provider": dispatch_res.get("provider")}
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@ class AuthGate extends StatefulWidget {
     super.key,
     this.isDemo = false,
     this.publicRoute,
-    this.initialAuthTab = 0,
+    this.initialAuthTab = 1,
     this.showResetForm = false,
     this.authStream,
   });

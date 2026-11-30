@@ -17,7 +17,7 @@ def test_ai1_photo_id_fast_save_and_size_guard_exist():
     assert '@app.post("/api/photo_id/save")' in src
     assert "def _guard_firestore_doc_size(" in src
     assert "def _make_jpeg_thumbnail_b64(" in src
-    assert "check_and_enforce_coin_limit(user_email)" in src
+    assert "check_and_enforce_coin_limit(" in src
 
     # Extract and execute _guard_firestore_doc_size in isolation
     tree = ast.parse(src)

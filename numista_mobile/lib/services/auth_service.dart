@@ -1,5 +1,7 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import '../constants.dart';
+import 'http_auth_client.dart';
 import 'ui_variant_service.dart';
 import '../widgets/auth_gate.dart';
 
@@ -122,6 +124,9 @@ class AuthService {
     return 'users/$identifier';
   }
 
+  /// Firestore path for this user's world/exonumia items collection.
+  static String get worldItemsPath => '$userDocPath/world_items';
+
   static Stream<User?> get authStateChanges => _auth.authStateChanges();
 
   // ─── Sign In with Email + PIN ─────────────────────────────────────────────
@@ -152,6 +157,14 @@ class AuthService {
         if (cred.user != null && !cred.user!.emailVerified) {
           await cred.user!.sendEmailVerification();
         }
+      } catch (_) {}
+      // DEC-018 R1: Send idempotent welcome email strictly for the authenticated user non-blockingly
+      try {
+        await HttpAuthClient.post(
+          Uri.parse('$kApiBaseUrl/api/auth/welcome-email'),
+          headers: {'Content-Type': 'application/json'},
+          body: '{}',
+        );
       } catch (_) {}
       await UiVariantService.refresh();
       return AuthResult.success();
