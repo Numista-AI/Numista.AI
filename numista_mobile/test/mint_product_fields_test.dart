@@ -376,10 +376,10 @@ void main() {
       );
       final serializedOverlay = metadata.toJson();
 
-      // 2. Load the REAL public catalog record from assets/catalog/catalog_public_v1.json
+      // 2. Load the REAL public catalog record from sharded assets/catalog/chunks/era_21st_century_2000_2026_p1.json (CoS Ruling 1B)
       // R4: asset bundle only (no CWD-relative File). Requires §4.4 pubspec registration of assets/catalog/.
       final rawString = await tester.runAsync(
-        () => rootBundle.loadString('assets/catalog/catalog_public_v1.json'),
+        () => rootBundle.loadString('assets/catalog/chunks/era_21st_century_2000_2026_p1.json'),
       );
       final catalogList = jsonDecode(rawString!) as List<dynamic>;
 
