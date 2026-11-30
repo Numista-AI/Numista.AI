@@ -356,7 +356,7 @@ void main() {
       expect(svc.current.isPaused, isFalse);
     });
 
-    test('stale >30-day legacy v1 doc (eric.seaman@yahoo.com 2026-08-24 shape) is auto-deleted', () async {
+    test('stale >30-day legacy v1 doc (2026-08-24 shape) is auto-deleted', () async {
       final svc = BatchValuationService.instance;
       svc.testNow = () => DateTime.utc(2026, 11, 29, 15, 0);
       svc.testStateReader = () async => {
