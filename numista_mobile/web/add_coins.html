@@ -322,6 +322,12 @@
       padding: 3px 10px; border-radius: 6px; font-size: 0.75rem; cursor: pointer; transition: all 0.15s;
     }
     .assign-btn:hover { background: rgba(251,191,36,0.1); }
+    .delete-receipt-btn {
+      background: transparent; border: 1px solid var(--red); color: var(--red);
+      padding: 3px 10px; border-radius: 6px; font-size: 0.75rem; cursor: pointer; transition: all 0.15s;
+    }
+    .delete-receipt-btn:hover { background: rgba(248,113,113,0.12); }
+    .delete-receipt-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
     /* Spinner / pulse */
     @keyframes spin  { to { transform: rotate(360deg); } }
@@ -535,6 +541,7 @@
           <th>Amount</th>
           <th>Coins Linked</th>
           <th>Original File</th>
+          <th>Action</th>
         </tr>
       </thead>
       <tbody id="receipts-tbody"></tbody>
@@ -1343,6 +1350,16 @@ function renderReceiptsTable(receipts) {
         linked + ' linked' + (unlinkN ? ' &middot; ' + unlinkN + ' unlinked' : '') +
       '</span></td>' +
       '<td><a class="receipt-link" href="#" data-id="' + rec.receipt_id + '" onclick="viewReceipt(\''+rec.receipt_id+'\',event)">&#128196; ' + escHtml(maskPII(rec.original_filename||'View')) + '</a></td>';
+
+    const actionTd = document.createElement('td');
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'delete-receipt-btn';
+    delBtn.dataset.receiptId = rec.receipt_id;
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', () => deleteReceipt(rec.receipt_id, rec.original_filename || rec.receipt_id, tr, delBtn));
+    actionTd.appendChild(delBtn);
+    tr.appendChild(actionTd);
     tbody.appendChild(tr);
   });
 
@@ -1386,6 +1403,36 @@ async function viewReceipt(receiptId, e) {
     alert('Error loading receipt: ' + err.message);
   } finally {
     link.innerHTML = origText;
+  }
+}
+
+async function deleteReceipt(receiptId, filename, rowEl, btnEl) {
+  const displayName = maskPII(filename || receiptId);
+  if (!window.confirm('Delete "' + displayName + '" from Paper Trail? Its stored scan will also be deleted unless another invoice shares it. Saved coins remain intact.')) {
+    return;
+  }
+  if (btnEl) btnEl.disabled = true;
+  try {
+    const activeEmail = await resolveUserEmail();
+    const authHeader = await getAuthHeader();
+    const r = await fetch(
+      API_BASE + '/api/receipts/' + encodeURIComponent(activeEmail) + '/' + encodeURIComponent(receiptId) + '?purge_blob=true',
+      { method: 'DELETE', headers: authHeader }
+    );
+    if (r.status === 401 || r.status === 403) { showError(SIGN_IN_AGAIN_MSG); return; }
+    if (!r.ok) {
+      alert('Could not delete document (HTTP ' + r.status + ').');
+      return;
+    }
+    if (rowEl && rowEl.parentNode) rowEl.parentNode.removeChild(rowEl);
+    const tbody = document.getElementById('receipts-tbody');
+    if (tbody && tbody.children.length === 0) {
+      document.getElementById('paper-trail-panel').classList.remove('show');
+    }
+  } catch (err) {
+    alert('Error deleting document: ' + err.message);
+  } finally {
+    if (btnEl) btnEl.disabled = false;
   }
 }
 

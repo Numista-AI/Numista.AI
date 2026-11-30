@@ -9277,6 +9277,16 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
 
 # -- GET /api/receipts/{user_email} --------------------------------------------
 
+_INACTIVE_REVIEW_STATUSES = {"committed", "aborted", "superseded", "deleted"}
+
+
+def _is_inactive_review_doc(doc_dict: Optional[dict]) -> bool:
+    if not isinstance(doc_dict, dict):
+        return False
+    status = str(doc_dict.get("status") or "").strip().lower()
+    return status in _INACTIVE_REVIEW_STATUSES
+
+
 @app.get("/api/receipts/{user_email}")
 def list_receipts(
     user_email: str,
@@ -9323,7 +9333,7 @@ def list_receipts(
         rq_col = user_ref.collection("review_queue")
         try:
             coins_stream = coins_col.select(["Quantity", "quantity"]).stream()
-            rq_stream = rq_col.select(["Quantity", "quantity"]).stream()
+            rq_stream = rq_col.select(["Quantity", "quantity", "status"]).stream()
         except AttributeError:
             coins_stream = coins_col.stream()
             rq_stream = rq_col.stream()
@@ -9336,8 +9346,10 @@ def list_receipts(
                 except (TypeError, ValueError):
                     active_qty_map[cd.id] = 1
         for rd in rq_stream:
-            active_ids.add(rd.id)
             rd_dict = rd.to_dict() if hasattr(rd, "to_dict") else None
+            if _is_inactive_review_doc(rd_dict):
+                continue
+            active_ids.add(rd.id)
             if isinstance(rd_dict, dict):
                 try:
                     active_qty_map[rd.id] = max(1, int(rd_dict.get("Quantity") or rd_dict.get("quantity") or 1))
@@ -9391,13 +9403,15 @@ def list_receipts(
 async def delete_receipt(
     user_email: str,
     receipt_id: str,
+    purge_blob: bool = Query(False),
     authorization: Optional[str] = Header(None),
     _user: dict = Depends(get_current_user),
 ):
     """
     Delete a receipt record from users/{user_email}/receipts/{receipt_id}.
-    Cleans up any GCS storage blob if present, but ONLY when zero coins link to it (MF-1).
-    Enforces owner-folder isolation on the storage blob path.
+    Cleans up any GCS storage blob if present when zero active items link to it
+    (or when purge_blob=True is explicitly confirmed), provided no other sibling
+    receipt shares the same gcs_path. Enforces owner-folder isolation.
     """
     owner_key = _authenticate_request(authorization, user_email, current_user=_user)
     user_email = owner_key
@@ -9410,34 +9424,51 @@ async def delete_receipt(
     receipt_data = snap.to_dict() or {}
     gcs_path = receipt_data.get("gcs_path") or ""
 
-    # Prune linked coins against active user coins and review_queue (MF-1 Data Loss Prevention)
+    # Prune linked coins against active user coins and non-committed review_queue (MF-1 Data Loss Prevention)
     raw_linked = receipt_data.get("linked_coin_ids") or []
     active_linked = []
     user_ref = db.collection("users").document(user_email)
     if raw_linked:
         active_ids = set()
         try:
-            for cd in user_ref.collection("coins").select([]).stream():
+            coins_col = user_ref.collection("coins")
+            rq_col = user_ref.collection("review_queue")
+            try:
+                coins_stream = coins_col.select([]).stream()
+                rq_stream = rq_col.select(["status"]).stream()
+            except AttributeError:
+                coins_stream = coins_col.stream()
+                rq_stream = rq_col.stream()
+            for cd in coins_stream:
                 active_ids.add(cd.id)
-            for rd in user_ref.collection("review_queue").select([]).stream():
+            for rd in rq_stream:
+                rd_dict = rd.to_dict() if hasattr(rd, "to_dict") else None
+                if _is_inactive_review_doc(rd_dict):
+                    continue
                 active_ids.add(rd.id)
             active_linked = [cid for cid in raw_linked if cid in active_ids]
         except Exception as exc:
             logger.warning(f"Could not verify active linked coins on receipt delete: {exc}")
             active_linked = raw_linked
 
-    # Check reverse coin links if linked_coin_ids is empty
+    # Check reverse coin links if active_linked is empty
     if not active_linked:
         try:
             for _ in user_ref.collection("coins").where("receipt_id", "==", receipt_id).limit(1).stream():
                 active_linked.append("coin_ref")
                 break
             if not active_linked:
-                for _ in user_ref.collection("review_queue").where("receipt_id", "==", receipt_id).limit(1).stream():
+                for rd in user_ref.collection("review_queue").where("receipt_id", "==", receipt_id).stream():
+                    rd_dict = rd.to_dict() if hasattr(rd, "to_dict") else None
+                    if _is_inactive_review_doc(rd_dict):
+                        continue
                     active_linked.append("rq_ref")
                     break
         except Exception as exc:
             logger.warning(f"Could not check reverse coin receipt_id references: {exc}")
+
+    gcs_blob_deleted = False
+    retained_reason = None
 
     if gcs_path:
         # Extract blob_name
@@ -9459,23 +9490,52 @@ async def delete_receipt(
             logger.warning(f"Blob path '{blob_name}' does not match user folder for '{owner_key}'")
             raise HTTPException(status_code=403, detail="Access denied: storage path outside user folder")
 
-        # Delete blob ONLY when zero coins link to it (MF-1)
-        if len(active_linked) == 0:
+        # Check whether any sibling receipt still shares the exact same gcs_path
+        shared_receipt_count = 0
+        try:
+            receipts_col = user_ref.collection("receipts")
+            try:
+                sibling_stream = receipts_col.where("gcs_path", "==", gcs_path).stream()
+            except Exception:
+                sibling_stream = receipts_col.stream()
+            for other in sibling_stream:
+                if other.id == receipt_id:
+                    continue
+                other_data = other.to_dict() if hasattr(other, "to_dict") else {}
+                if isinstance(other_data, dict) and other_data.get("gcs_path") == gcs_path:
+                    shared_receipt_count += 1
+        except Exception as exc:
+            logger.warning(f"Could not verify sibling receipts for shared gcs_path: {exc}")
+
+        if shared_receipt_count > 0:
+            retained_reason = "shared_with_other_receipt"
+            logger.info(
+                f"Retained shared receipt blob {blob_name} because {shared_receipt_count} other receipt(s) reference it"
+            )
+        elif len(active_linked) == 0 or purge_blob:
             if gcs_client and IMPORT_BUCKET:
                 try:
                     bucket = gcs_client.bucket(IMPORT_BUCKET)
                     blob = bucket.blob(blob_name)
                     if blob.exists():
                         blob.delete()
+                        gcs_blob_deleted = True
                         logger.info(f"Deleted receipt blob from GCS: {blob_name}")
                 except Exception as e:
                     logger.warning(f"Could not delete receipt GCS blob {gcs_path}: {e}")
         else:
+            retained_reason = "linked_coins_exist"
             logger.info(f"Retained receipt blob {blob_name} because {len(active_linked)} coin(s) still link to receipt {receipt_id}")
 
     receipt_ref.delete()
     logger.info(f"Deleted receipt {receipt_id} for user {user_email}")
-    return {"status": "success", "message": f"Receipt {receipt_id} deleted successfully"}
+    return {
+        "status": "success",
+        "receipt_id": receipt_id,
+        "gcs_blob_deleted": gcs_blob_deleted,
+        "retained_reason": retained_reason,
+        "message": f"Receipt {receipt_id} deleted successfully",
+    }
 
 
 # -- GET /api/receipts/{user_email}/{receipt_id}/view_url ----------------------

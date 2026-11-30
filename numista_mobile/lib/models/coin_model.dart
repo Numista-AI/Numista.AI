@@ -75,6 +75,10 @@ class CoinModel {
   final String receiptGcsPath;  // GCS path of original invoice PDF
   final String importSessionId; // import session that created this coin record
   final String importBatch;     // import_batch tag (e.g. 'lincoln_missing_2026-06-20')
+  final double allocatedFees;   // order/shipping fee allocated to this coin/order line
+  final int allocatedFeeCents;
+  final List<int> allocatedFeePerUnitCents;
+  final String allocatedFeeScope;
 
   // Lateral Transfer & Passport Ledger fields
   final List<dynamic> provenanceLedger;
@@ -130,6 +134,10 @@ class CoinModel {
     this.receiptGcsPath = '',
     this.importSessionId = '',
     this.importBatch = '',
+    this.allocatedFees = 0.0,
+    this.allocatedFeeCents = 0,
+    this.allocatedFeePerUnitCents = const [],
+    this.allocatedFeeScope = '',
     this.imageVerificationStatus = 'unverified',
     this.imageVerificationReason = '',
     this.greysheetGsid = '',
@@ -176,6 +184,81 @@ class CoinModel {
     return 0.0;
   }
 
+  static int _parseInt(dynamic val) {
+    if (val == null) return 0;
+    if (val is int) return val;
+    if (val is num) return val.round();
+    if (val is String) {
+      return int.tryParse(val.trim()) ?? double.tryParse(val.trim())?.round() ?? 0;
+    }
+    return 0;
+  }
+
+  static List<int> _parseIntList(dynamic val) {
+    if (val is! List) return const [];
+    final out = <int>[];
+    for (final item in val) {
+      if (item is int) {
+        out.add(item);
+      } else if (item is num) {
+        out.add(item.round());
+      } else if (item != null) {
+        final parsed = int.tryParse(item.toString().trim());
+        if (parsed != null) out.add(parsed);
+      }
+    }
+    return List.unmodifiable(out);
+  }
+
+  /// Formats numeric or raw cost strings consistently as "$X.XX", preserving "UKN".
+  static String formatDollarString(String raw) {
+    final trimmed = raw.trim();
+    final lower = trimmed.toLowerCase();
+    if (lower == 'ukn' || lower == 'unknown') return 'UKN';
+    if (trimmed.isEmpty) return r'$0.00';
+    final cleaned = trimmed.replaceAll(RegExp(r'[\$,\s]'), '');
+    final parsed = double.tryParse(cleaned);
+    if (parsed != null) {
+      if (parsed <= 0) return r'$0.00';
+      return '\$${parsed.toStringAsFixed(2)}';
+    }
+    return trimmed;
+  }
+
+  int get effectiveQuantity {
+    final q = int.tryParse(quantity.trim()) ?? 1;
+    return q < 1 ? 1 : q;
+  }
+
+  double get unitCostNumeric {
+    final trimmed = purchaseCost.trim();
+    final lower = trimmed.toLowerCase();
+    if (trimmed.isEmpty || lower == 'ukn' || lower == 'unknown') return 0.0;
+    return _parseDouble(trimmed);
+  }
+
+  double get effectivePerUnitFee {
+    if (allocatedFeePerUnitCents.isNotEmpty) {
+      return allocatedFeePerUnitCents.first / 100.0;
+    }
+    if (allocatedFees > 0) {
+      return ((allocatedFees * 100.0 / effectiveQuantity).round()) / 100.0;
+    }
+    return 0.0;
+  }
+
+  double get feeInclusiveUnitCost => unitCostNumeric + effectivePerUnitFee;
+
+  double get totalLandedOrderCost => (unitCostNumeric * effectiveQuantity) + allocatedFees;
+
+  String get formattedOrderFeeDetail {
+    if (allocatedFees <= 0) return '';
+    if (effectiveQuantity > 1) {
+      return '\$${allocatedFees.toStringAsFixed(2)} order fee (\$${effectivePerUnitFee.toStringAsFixed(2)}/ea)';
+    }
+    return '\$${allocatedFees.toStringAsFixed(2)} order fee';
+  }
+
   factory CoinModel.fromMap(Map<String, dynamic> data, String id) {
     // Split combined Year+Mint before assigning (e.g. "2006D" → year='2006' mintMark='D')
     final (year, mintMark) = _splitYearMint(
@@ -183,6 +266,14 @@ class CoinModel {
       MintHelpers.readMintMark(data),
     );
     final mint = MintHelpers.readMintFacility(data);
+    final parsedAllocatedFees = _parseDouble(
+      data['allocated_fees'] ?? data['shipping_fee'] ?? data['Allocated Fees'],
+    );
+    final parsedAllocatedFeeCents = data['allocated_fee_cents'] != null
+        ? _parseInt(data['allocated_fee_cents'])
+        : (parsedAllocatedFees * 100.0).round();
+    final parsedAllocatedFeePerUnitCents =
+        _parseIntList(data['allocated_fee_per_unit_cents']);
     return CoinModel(
       id: id,
       year: year,
@@ -231,6 +322,10 @@ class CoinModel {
       receiptGcsPath: (data['paper_trail'] as Map<String, dynamic>?)?['gcs_path']?.toString() ?? '',
       importSessionId: data['import_session_id']?.toString() ?? '',
       importBatch: data['import_batch']?.toString() ?? '',
+      allocatedFees: parsedAllocatedFees,
+      allocatedFeeCents: parsedAllocatedFeeCents,
+      allocatedFeePerUnitCents: parsedAllocatedFeePerUnitCents,
+      allocatedFeeScope: data['allocated_fee_scope']?.toString() ?? '',
       imageVerificationStatus: data['image_verification_status']?.toString() ?? 'unverified',
       imageVerificationReason: data['image_verification_reason']?.toString() ?? '',
       greysheetGsid: data['greysheetGsid']?.toString() ?? data['greysheet_gsid']?.toString() ?? '',
@@ -279,6 +374,10 @@ class CoinModel {
       'Metal Content': metalContent,
       'Quantity': quantity,
       'Purchase Cost': purchaseCost,
+      'allocated_fees': allocatedFees,
+      'allocated_fee_cents': allocatedFeeCents,
+      'allocated_fee_per_unit_cents': allocatedFeePerUnitCents,
+      'allocated_fee_scope': allocatedFeeScope,
       'Purchase Date': purchaseDate,
       'Retailer/Website': retailer,
       'Retailer Item No.': retailerItemNo,
