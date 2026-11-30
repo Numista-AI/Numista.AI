@@ -19,7 +19,7 @@ import '../theme/numista_theme.dart';
 class LoginScreen extends StatefulWidget {
   final int initialTab;
   final bool showResetForm;
-  const LoginScreen({super.key, this.initialTab = 0, this.showResetForm = false});
+  const LoginScreen({super.key, this.initialTab = 1, this.showResetForm = false});
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -322,6 +322,11 @@ class _LoginScreenState extends State<LoginScreen>
                                     Text(
                                       'AI-Powered Coin Collection Manager',
                                       style: TextStyle(color: _sub, fontSize: NumistaTheme.textBodySm),
+                                    ),
+                                    SizedBox(height: 2),
+                                    Text(
+                                      'Independent platform — not affiliated with Numista.com',
+                                      style: TextStyle(color: _grey, fontSize: 12),
                                     ),
                                   ],
                                 ),
@@ -731,8 +736,9 @@ class _LoginScreenState extends State<LoginScreen>
                   minimumSize: const Size(double.infinity, NumistaTheme.tapTarget),
                 ),
                 onPressed: () => setState(() { _showResetForm = true; _error = null; }),
-                child: const Text('Forgot your PIN?',
-                    style: TextStyle(color: _grey, fontSize: NumistaTheme.textLg)),
+                child: Text(
+                    _usePasswordSignIn ? 'Forgot your password?' : 'Forgot your PIN?',
+                    style: const TextStyle(color: _grey, fontSize: NumistaTheme.textLg)),
               ),
             ),
           ),

@@ -1600,14 +1600,16 @@ void main() {
 
       final ctx = await MorganChatContextService.load(forceRefresh: true);
 
-      // Verify totalCoins expanded: 2 + 1 + 3 = 6 coins
-      expect(ctx.totalCoins, equals(6));
+      // Verify unified lot count (DEC-018 R8: 3 owned lots across regular coins & set) and expandedCoins (2 + 1 + 3 = 6)
+      expect(ctx.totalOwnedItems, equals(3));
+      expect(ctx.ownedCoinLots, equals(3));
+      expect(ctx.expandedCoins, equals(6));
 
       // Verify portfolio valuation: 50.0 + 35.0 + 25.0 = 110.0 (NET-372: retail market basis)
       expect(ctx.portfolioValue, equals(110.0));
 
-      // Verify opening message aligns with count and formatted value
-      expect(ctx.openingMessage, contains('6 coins in your collection'));
+      // Verify opening message aligns with unified count and formatted value
+      expect(ctx.openingMessage, contains('3 coins in your collection'));
       expect(ctx.openingMessage, contains('\$110'));
     });
 

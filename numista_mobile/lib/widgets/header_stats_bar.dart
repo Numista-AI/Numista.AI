@@ -66,6 +66,7 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
     // -- 1. Calculate Aggregations
     double retailGuideSum = 0.0;
     int retailGuideCount = 0;
+    double aiEstimatedSum = 0.0;
 
     // Completeness: coins with ANY price estimate (AI Estimated Value or CPG)
     int estimatedCount = 0;
@@ -82,9 +83,9 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
       final qty = qtyRaw > 0 ? qtyRaw : 1;
 
       // Retail (CPG)
-      final rawCpg = m['cpgRetail'] ?? m['cpg_retail'];
+      final rawCpg = m['cpgRetail'] ?? m['cpg_retail'] ?? m['greysheet_retail'];
       final cpgVal = _parseNumber(rawCpg);
-      if (rawCpg != null) {
+      if (rawCpg != null && cpgVal > 0) {
         retailGuideSum += cpgVal * qty;
         retailGuideCount++;
       }
@@ -97,6 +98,8 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
           rawAi?.toString() == 'Pending';
       if (!isPending && (aiVal > 0 || cpgVal > 0)) {
         estimatedCount++;
+        final fallbackEst = aiVal > 0 ? aiVal : cpgVal;
+        aiEstimatedSum += fallbackEst * qty;
       } else if (isPending) {
         pendingCount++;
       }
@@ -180,6 +183,7 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
         final valChip = _buildValuationBlock(
           retailSum: retailGuideSum,
           retailCount: retailGuideCount,
+          aiEstimatedSum: aiEstimatedSum,
           estimatedCount: estimatedCount,
           pendingCount: pendingCount,
           totalDocs: widget.docs.length,
@@ -305,6 +309,7 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
   Widget _buildValuationBlock({
     required double retailSum,
     required int retailCount,
+    required double aiEstimatedSum,
     required int estimatedCount,
     required int pendingCount,
     required int totalDocs,
@@ -366,13 +371,13 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
                   ],
                 ),
                 const SizedBox(height: 2),
-                // Row B — CPG Retail coverage
+                // Row B — CPG Retail coverage, or EST. VALUE / Pending fallback (DEC-018 R6)
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Text(
-                      'CPG RETAIL',
-                      style: TextStyle(
+                    Text(
+                      retailCount > 0 ? 'CPG RETAIL' : 'EST. VALUE',
+                      style: const TextStyle(
                         fontSize: 8,
                         fontWeight: FontWeight.w700,
                         color: _kSubtext,
@@ -381,31 +386,35 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
                     ),
                     const SizedBox(width: 5),
                     Text(
-                      '$retailCount/$totalDocs',
+                      retailCount > 0
+                          ? '$retailCount/$totalDocs'
+                          : (estimatedCount > 0 ? '$estimatedCount/$totalDocs' : 'Pending'),
                       style: const TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
                         color: Color(0xFF60A5FA),
                       ),
                     ),
-                    const SizedBox(width: 4),
-                    Text(
-                      '(${intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2).format(retailSum)})',
-                      style: const TextStyle(fontSize: 8, color: _kSubtext),
-                    ),
+                    if (retailCount > 0 || estimatedCount > 0) ...[
+                      const SizedBox(width: 4),
+                      Text(
+                        '(${intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2).format(retailCount > 0 ? retailSum : aiEstimatedSum)})',
+                        style: const TextStyle(fontSize: 8, color: _kSubtext),
+                      ),
+                    ],
                   ],
                 ),
               ],
             ),
           ] else ...[
-            // ── Narrow / Mobile: CPG Retail display (NET-372: Wholesale removed) ──
+            // ── Narrow / Mobile: CPG Retail or EST. VALUE display (DEC-018 R6) ──
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                const Text(
-                  'Retail (CPG)',
-                  style: TextStyle(
+                Text(
+                  retailCount > 0 ? 'Retail (CPG)' : 'Est. Value',
+                  style: const TextStyle(
                     fontSize: 9,
                     fontWeight: FontWeight.bold,
                     color: Color(0xFF60A5FA),
@@ -413,7 +422,11 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '${intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2).format(retailSum)} ($retailCount/$totalDocs)',
+                  retailCount > 0
+                      ? '${intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2).format(retailSum)} ($retailCount/$totalDocs)'
+                      : (estimatedCount > 0
+                          ? '${intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2).format(aiEstimatedSum)} ($estimatedCount/$totalDocs)'
+                          : 'Pending ($totalDocs)'),
                   style: const TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w700,

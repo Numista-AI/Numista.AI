@@ -98,27 +98,47 @@ def send_passport_transfer_email(
     </body>
     </html>
     """
+    return _dispatch_html_email(
+        recipient_email,
+        subject,
+        html_content,
+        sender_name="Numista.AI Transfers",
+        msg_prefix=f"transfer_{transfer_id[:8]}",
+        pdf_bytes=pdf_bytes,
+        pdf_filename=f"Passport_Certificate_{transfer_id[:8]}.pdf" if pdf_bytes else None,
+    )
 
-    # 1. Try SendGrid API if SENDGRID_API_KEY available
+
+def _dispatch_html_email(
+    recipient_email: str,
+    subject: str,
+    html_content: str,
+    *,
+    sender_name: str = "Numista.AI",
+    msg_prefix: str = "email",
+    pdf_bytes: Optional[bytes] = None,
+    pdf_filename: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Send an HTML email (with optional PDF attachment) via SendGrid API or SMTP."""
     if SENDGRID_API_KEY:
         try:
             import urllib.request
             import json
 
-            payload = {
+            payload: Dict[str, Any] = {
                 "personalizations": [{"to": [{"email": recipient_email}]}],
-                "from": {"email": SENDER_EMAIL, "name": "Numista.AI Transfers"},
+                "from": {"email": SENDER_EMAIL, "name": sender_name},
                 "subject": subject,
-                "content": [{"type": "text/html", "value": html_content}]
+                "content": [{"type": "text/html", "value": html_content}],
             }
 
-            if pdf_bytes:
+            if pdf_bytes and pdf_filename:
                 b64_pdf = base64.b64encode(pdf_bytes).decode('utf-8')
                 payload["attachments"] = [{
                     "content": b64_pdf,
-                    "filename": f"Passport_Certificate_{transfer_id[:8]}.pdf",
+                    "filename": pdf_filename,
                     "type": "application/pdf",
-                    "disposition": "attachment"
+                    "disposition": "attachment",
                 }]
 
             req_data = json.dumps(payload).encode('utf-8')
@@ -127,19 +147,18 @@ def send_passport_transfer_email(
                 data=req_data,
                 headers={
                     "Authorization": f"Bearer {SENDGRID_API_KEY}",
-                    "Content-Type": "application/json"
+                    "Content-Type": "application/json",
                 },
-                method="POST"
+                method="POST",
             )
             with urllib.request.urlopen(req) as resp:
                 if resp.status in (200, 202):
-                    msg_id = resp.headers.get("X-Message-Id", f"sg_{transfer_id[:8]}")
-                    logger.info(f"Successfully sent SendGrid transfer email to {recipient_email}")
+                    msg_id = resp.headers.get("X-Message-Id", f"sg_{msg_prefix}")
+                    logger.info(f"Successfully sent SendGrid {msg_prefix} email to {recipient_email}")
                     return {"status": "sent", "provider": "sendgrid", "message_id": msg_id}
         except Exception as sge:
             logger.warning(f"SendGrid API dispatch failed: {sge}")
 
-    # 2. Try SMTP if SMTP_HOST available
     if SMTP_HOST:
         try:
             msg = MIMEMultipart()
@@ -149,9 +168,9 @@ def send_passport_transfer_email(
 
             msg.attach(MIMEText(html_content, "html"))
 
-            if pdf_bytes:
+            if pdf_bytes and pdf_filename:
                 att = MIMEApplication(pdf_bytes, _subtype="pdf")
-                att.add_header("Content-Disposition", "attachment", filename=f"Passport_Certificate_{transfer_id[:8]}.pdf")
+                att.add_header("Content-Disposition", "attachment", filename=pdf_filename)
                 msg.attach(att)
 
             with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as server:
@@ -160,15 +179,55 @@ def send_passport_transfer_email(
                     server.login(SMTP_USER, SMTP_PASSWORD)
                 server.send_message(msg)
 
-            msg_id = f"smtp_{transfer_id[:8]}"
-            logger.info(f"Successfully sent SMTP transfer email to {recipient_email}")
+            msg_id = f"smtp_{msg_prefix}"
+            logger.info(f"Successfully sent SMTP {msg_prefix} email to {recipient_email}")
             return {"status": "sent", "provider": "smtp", "message_id": msg_id}
         except Exception as smtpe:
             logger.warning(f"SMTP dispatch failed: {smtpe}")
 
-    # Fallback when credentials are unconfigured or fail
     logger.info(f"Email credentials offline/unconfigured. Skipping automated email to {recipient_email}")
     return {
         "status": "unconfigured",
-        "message": "Email delivery credentials not configured. Manual PDF download required."
+        "message": "Email delivery credentials not configured. Manual PDF download required.",
     }
+
+
+def send_welcome_email(
+    recipient_email: str,
+    display_name: str = "Collector",
+) -> Dict[str, Any]:
+    """Send a calm plain-HTML onboarding welcome email to a newly registered collector."""
+    import html as _html
+    safe_name = _html.escape((display_name or "Collector").strip() or "Collector")
+    vault_url = f"{APP_BASE_URL}/"
+    subject = "Welcome to your private Numista.AI Vault"
+    html_content = f"""
+    <html>
+    <body style="font-family: Arial, sans-serif; background-color: #0B1220; color: #E2E8F0; padding: 24px;">
+      <div style="max-width: 600px; margin: 0 auto; background-color: #111827; padding: 24px; border-radius: 12px; border: 1px solid #334155;">
+        <h2 style="color: #F8FAFC; margin-top: 0;">Welcome to Numista.AI, {safe_name}</h2>
+        <p style="font-size: 15px; line-height: 1.5; color: #CBD5E1;">
+          Your Vault is ready — a private workspace for your coin collection, valuations, and estate records.
+        </p>
+        <p style="font-size: 14px; line-height: 1.5; color: #94A3B8;">
+          Please confirm your email address using the verification message sent by Numista.AI so account recovery works if you ever need it.
+        </p>
+        <div style="margin-top: 22px;">
+          <a href="{vault_url}" style="background-color: #1D4F91; color: #FFFFFF; text-decoration: none; padding: 12px 22px; border-radius: 8px; font-weight: bold; display: inline-block;">
+            Open My Vault
+          </a>
+        </div>
+        <p style="color: #64748B; font-size: 12px; margin-top: 24px;">
+          Independent platform &mdash; not affiliated with Numista.com.
+        </p>
+      </div>
+    </body>
+    </html>
+    """
+    return _dispatch_html_email(
+        recipient_email,
+        subject,
+        html_content,
+        sender_name="Numista.AI",
+        msg_prefix="welcome",
+    )
