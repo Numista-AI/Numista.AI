@@ -92,7 +92,7 @@ void main() {
 
     test('buildValuationPayload defaults to Pending when estimated_value is absent', () {
       final payload = BatchValuationService.buildValuationPayload({});
-      expect(payload['ai_value_status'], equals('valued'));
+      expect(payload['ai_value_status'], equals('pending'));
       expect(payload['ai_estimated_value'], equals('Pending'));
       expect(payload['AI Estimated Value'], equals('Pending'));
       expect(payload.containsKey('estimated_value'), isFalse);
