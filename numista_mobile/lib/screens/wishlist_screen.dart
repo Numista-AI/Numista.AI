@@ -296,7 +296,7 @@ class _WishlistScreenState extends State<WishlistScreen> {
           _hasFirebaseApp ? AuthService.displayName : 'Test Collector';
       final alias = displayName.isNotEmpty
           ? displayName
-          : userEmail.split('@').first;
+          : 'Numista Collector';
 
       final response = await HttpAuthClient.post(
         Uri.parse('$kApiBaseUrl/api/wishlist/send-email'),
@@ -354,7 +354,7 @@ class _WishlistScreenState extends State<WishlistScreen> {
       final userEmail = AuthService.userEmail;
       final alias = AuthService.displayName.isNotEmpty
           ? AuthService.displayName
-          : userEmail.split('@').first;
+          : 'Numista Collector';
 
       final response = await HttpAuthClient.post(
         Uri.parse('$kApiBaseUrl/api/wishlist/create-share'),
@@ -1645,13 +1645,13 @@ class _WishlistScreenState extends State<WishlistScreen> {
   }
 
   Widget _buildGiftActivityBanner() {
-    final userEmail = AuthService.userEmail;
-    if (userEmail.isEmpty) return const SizedBox.shrink();
+    final ownerUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    if (ownerUid.isEmpty) return const SizedBox.shrink();
 
     return StreamBuilder<QuerySnapshot>(
       stream: FirebaseFirestore.instance
           .collection('public_wishlists')
-          .where('owner_email', isEqualTo: userEmail)
+          .where('owner_uid', isEqualTo: ownerUid)
           .snapshots(),
       builder: (context, snapshot) {
         if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {

@@ -1,14 +1,14 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart'; // required for debugPrint
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_storage/firebase_storage.dart';
+import 'package:http/http.dart' as http;
+import 'constants.dart';
+import 'services/auth_service.dart';
+import 'services/http_auth_client.dart';
 
 class StorageService {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
-
-  // Firebase Storage bucket — must match firebase_options.dart storageBucket exactly
-  final FirebaseStorage _storage = FirebaseStorage.instanceFor(
-      bucket: 'studio-9101802118-8c9a8.firebasestorage.app');
 
   // ─── LOCAL PATH ────────────────────────────────────────────────────────────
   // Using a raw string so backslashes and the apostrophe are taken literally.
@@ -22,9 +22,12 @@ class StorageService {
     debugPrint('[SYNC] Scanning path: $capturesPath');
 
     // ── 1. Privacy guard ──────────────────────────────────────────────────
-    const String userEmail = 'eric@numista.ai';
-    final String storageBucketPath = 'users/$userEmail/';
-    debugPrint('[SYNC] Privacy guard OK → user: $userEmail');
+    final String userEmail = AuthService.userEmail;
+    if (userEmail.isEmpty) {
+      debugPrint('[SYNC] ❌ ABORT — no authenticated user.');
+      return;
+    }
+    debugPrint('[SYNC] Privacy guard OK → authenticated user present');
 
     // ── 2. Locate local captures directory ───────────────────────────────
     final directory = Directory(capturesPath);
@@ -178,11 +181,28 @@ class StorageService {
         debugPrint('[SYNC] ✅ MATCH — uploading as: $optimizedName');
 
         try {
-          final Reference ref =
-              _storage.ref().child('$storageBucketPath$optimizedName');
-
-          await ref.putFile(file);
-          final String gsUri = 'gs://${ref.bucket}/${ref.fullPath}';
+          final fileBytes = await file.readAsBytes();
+          final resp = await HttpAuthClient.multipartPost(
+            Uri.parse('$kApiBaseUrl/api/photos/upload'),
+            fields: {'filename_hint': optimizedName},
+            files: [
+              http.MultipartFile.fromBytes(
+                'image',
+                fileBytes,
+                filename: optimizedName,
+              ),
+            ],
+            timeout: const Duration(seconds: 60),
+          );
+          final body = await resp.stream.bytesToString();
+          if (resp.statusCode != 200) {
+            throw Exception('Server upload failed (${resp.statusCode}): $body');
+          }
+          final uploaded = jsonDecode(body) as Map<String, dynamic>;
+          final String gsUri = uploaded['url']?.toString() ?? '';
+          if (gsUri.isEmpty) {
+            throw Exception('Missing uploaded photo URL from server.');
+          }
 
           await doc.reference.update({fieldName: gsUri});
 

@@ -11,10 +11,13 @@
 // Security: Firestore rules allow read of this document if the document ID
 // matches the token in the request. Tokens expire after 30 days (checked here).
 
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
+import '../constants.dart';
 import '../utils/mint_helpers.dart';
 import '../utils/numista_error_helper.dart';
 import '../utils/sold_item.dart';
@@ -86,21 +89,14 @@ class _AttorneyPortalScreenState extends State<AttorneyPortalScreen> {
     try {
       final db = FirebaseFirestore.instance;
 
-      // 1. Load report metadata from root collection estate_reports/{token}
-      DocumentSnapshot<Map<String, dynamic>> reportDoc;
-      if (widget.token.isNotEmpty) {
-        reportDoc = await db.collection('estate_reports').doc(widget.token).get();
-      } else {
-        // Fallback for legacy nested path if token missing
-        reportDoc = await db
-            .collection('users')
-            .doc(widget.uid)
-            .collection('estate_reports')
-            .doc(widget.token)
-            .get();
-      }
+      // 1. Load report via token-gated Admin SDK backend endpoint (DEC-022 Item 3).
+      // Direct client Firestore reads of root estate_reports/{token} are blocked.
+      final uri = Uri.parse(
+        '$kApiBaseUrl/api/v1/estate/attorney-report/${Uri.encodeComponent(widget.token)}',
+      );
+      final resp = await http.get(uri).timeout(const Duration(seconds: 30));
 
-      if (!reportDoc.exists) {
+      if (resp.statusCode == 404) {
         setState(() {
           _error = 'This attorney report link is invalid or has expired.';
           _loading = false;
@@ -108,7 +104,25 @@ class _AttorneyPortalScreenState extends State<AttorneyPortalScreen> {
         return;
       }
 
-      final report = reportDoc.data()!;
+      if (resp.statusCode == 403) {
+        String detail = 'This attorney report link is revoked or expired.';
+        try {
+          final errMap = jsonDecode(resp.body) as Map<String, dynamic>;
+          final msg = errMap['detail']?.toString();
+          if (msg != null && msg.isNotEmpty) detail = msg;
+        } catch (_) {}
+        setState(() {
+          _error = detail;
+          _loading = false;
+        });
+        return;
+      }
+
+      if (resp.statusCode != 200) {
+        throw Exception('Failed to load estate report (${resp.statusCode})');
+      }
+
+      final report = jsonDecode(resp.body) as Map<String, dynamic>;
 
       // 2. Check token status (active vs revoked)
       if (report['status'] == 'revoked') {

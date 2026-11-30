@@ -165,9 +165,7 @@ class _PublicWishlistViewScreenState extends State<PublicWishlistViewScreen> {
         prebuiltUrl.contains('campid=5339148752')) {
       urlString = prebuiltUrl;
     } else {
-      final ownerEmail = _wishlistData?['owner_email'] ?? 'guest';
-      final userHash = ownerEmail.split('@').first;
-      final customId = '${userHash}_${programId ?? "gift_list"}';
+      final customId = 'wl_${widget.token}_${programId ?? "gift_list"}';
 
       urlString = EpnService.buildSearchUrlFromQuery(
         query,

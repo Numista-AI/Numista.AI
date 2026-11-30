@@ -192,7 +192,7 @@ class _LoginScreenState extends State<LoginScreen>
     }
     setState(() { _loading = true; _error = null; });
     final result = await AuthService.createAccount(
-        email, name.isEmpty ? email.split('@').first : name, credential);
+        email, name.isEmpty ? 'Collector' : name, credential);
     if (mounted) {
       setState(() { _loading = false; _error = result.error; });
       if (result.error == null) TextInput.finishAutofillContext(shouldSave: true);

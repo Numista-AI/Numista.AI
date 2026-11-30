@@ -3,19 +3,17 @@ rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
 
-    // ── User coin photos ───────────────────────────────────────────────────────
-    // Path: users/{email}/coins/{coinId}/{filename}
-    // Only the owning user may read or write their own coin images.
+    // User coin photos: strictly owner-only read (case-insensitive email match).
+    // Direct client writes blocked so all user uploads pass through server-side
+    // EXIF-stripping POST /api/photos/upload (Admin SDK bypasses Storage rules).
     match /users/{email}/{allPaths=**} {
-      allow read, write: if request.auth != null
-                         && request.auth.token.email == email;
+      allow read: if request.auth != null
+                  && request.auth.token.email != null
+                  && request.auth.token.email.lower() == email.lower();
+      allow write: if false;
     }
 
-    // ── Support ticket screenshots ─────────────────────────────────────────────
-    // Path: support_screenshots/{ticketId}/{filename}
-    // Any authenticated user may upload images (max 5 MB, images only).
-    // No client read — admin views via signed URL from Admin SDK.
-    // 90-day retention enforced by scheduled cleanup job.
+    // Support ticket screenshots (ticket_service.dart:219): write-only (< 5 MB images).
     match /support_screenshots/{ticketId}/{filename} {
       allow write: if request.auth != null
                    && request.resource.size < 5 * 1024 * 1024
@@ -23,10 +21,9 @@ service firebase.storage {
       allow read: if false;
     }
 
-    // ── Deny everything else ──────────────────────────────────────────────────
+    // Deny everything else (including any client reads/writes on /reference/**).
     match /{allPaths=**} {
       allow read, write: if false;
     }
   }
 }
-

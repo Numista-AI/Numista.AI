@@ -31,6 +31,13 @@ import argparse
 import google.auth
 from google.cloud import firestore, storage
 
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+_BACKEND_DIR = os.path.dirname(_SCRIPT_DIR)
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+from services.image_sanitizer import inspect_image_metadata, strip_image_metadata
+
 PROJECT       = "studio-9101802118-8c9a8"
 BUCKET_NAME   = "numista-uploads-studio-9101802118-8c9a8"
 REF_PREFIX    = "reference"    # destination path prefix inside the bucket
@@ -116,26 +123,40 @@ def copy_to_reference(gcs, src_url: str, dest_path: str) -> str:
     
     if not src_bucket or not src_blob_path:
         raise ValueError(f"Cannot parse storage URL: {src_url[:80]}")
-    
+
+    # Hard-reject unstripped _original.* blobs before download/promotion (DEC-022)
+    if "_original." in src_blob_path.lower():
+        raise ValueError(f"Refusing to promote _original image path: {src_blob_path[:80]}")
+
     # Download bytes from source
     src_blob = gcs.bucket(src_bucket).blob(src_blob_path)
     img_bytes = src_blob.download_as_bytes()
-    
-    # Upload to destination
+
+    # Mandatory EXIF/GPS/XMP strip + clean verification before public promotion (DEC-022)
+    clean_bytes, content_type = strip_image_metadata(
+        img_bytes, content_type=src_blob.content_type or "image/jpeg", force_jpeg=True
+    )
+    meta_check = inspect_image_metadata(clean_bytes)
+    if meta_check["has_sensitive_metadata"]:
+        raise ValueError(f"Sanitization failed before public promotion: {meta_check}")
+
+    # Upload sanitized bytes to destination
     dest_blob = gcs.bucket(BUCKET_NAME).blob(dest_path)
-    content_type = src_blob.content_type or "image/jpeg"
-    dest_blob.upload_from_string(img_bytes, content_type=content_type)
+    dest_blob.upload_from_string(clean_bytes, content_type=content_type)
     dest_blob.make_public()
-    
+
     return f"{PUBLIC_BASE}/{BUCKET_NAME}/{dest_path}"
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--verify-only", action="store_true",
+                    help="Inspect candidate URLs/paths for _original rejections without writing")
     ap.add_argument("--min-tier", type=int, default=3,
                     help="Only promote if existing ref image tier >= this value (default: 3)")
     args = ap.parse_args()
+    is_read_only = bool(args.dry_run or args.verify_only)
 
     credentials, _ = google.auth.default()
     db  = firestore.Client(credentials=credentials, project=PROJECT)
@@ -193,10 +214,15 @@ def main():
                 skipped += 1
                 continue
 
+            if "_original." in src_url.lower():
+                print(f"  REJECT _original URL for {doc_id}")
+                skipped += 1
+                continue
+
             dest_path   = f"{REF_PREFIX}/{program_slug}/{doc_id}.jpg"
             print(f"  PROMOTE {doc_id:45s}  (replaces Tier {existing})")
 
-            if not args.dry_run:
+            if not is_read_only:
                 try:
                     pub_url = copy_to_reference(gcs, src_url, dest_path)
                     # Update coin_image_index
@@ -218,7 +244,7 @@ def main():
                     print(f"    ERROR: {e}")
                     skipped += 1
 
-        if not args.dry_run:
+        if not is_read_only:
             # Mark coin as PROMOTED so we don't re-process
             try:
                 coin_ref.update({
@@ -228,7 +254,7 @@ def main():
             except Exception:
                 pass
 
-    print(f"\n{'DRY RUN — ' if args.dry_run else ''}Results:")
+    print(f"\n{'DRY/VERIFY RUN — ' if is_read_only else ''}Results:")
     print(f"  Promoted : {promoted}")
     print(f"  Skipped  : {skipped}")
 

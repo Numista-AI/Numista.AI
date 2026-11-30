@@ -4,12 +4,12 @@
 // to the Numista.AI reference library.
 //
 // Design:
-//   • First-upload-ever popup defaults to OPT-IN (user must actively opt out).
+//   • First-upload-ever popup defaults to OPT-IN ONLY ON EXPLICIT CONSENT (OFF by default).
 //   • Popup only fires once; preference is stored in SharedPreferences locally
 //     and mirrored to Firestore so it follows the user across devices.
 //   • The 'contribute_to_library' flag is written onto the Firestore coin doc
 //     every time an upload happens (based on the stored preference), so the
-//     backend kaggle_vision_ingest companion script can later promote opted-in
+//     backend promotion script can later promote explicitly opted-in
 //     Tier-1 images to the shared reference index.
 //
 // Usage:
@@ -37,10 +37,10 @@ class PhotoSharingService {
   }
 
   /// Returns the user's current preference (true = contribute, false = keep private).
-  /// Defaults to true (opted in) if the user has never been asked.
+  /// Defaults to false (private / off by default) if the user has never opted in.
   static Future<bool> isOptedIn() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool(_kOptedIn) ?? true;
+    return prefs.getBool(_kOptedIn) ?? false;
   }
 
   /// Saves the consent decision locally and to Firestore.
@@ -87,7 +87,7 @@ class PhotoSharingService {
       if (!doc.exists) return;
       final data = doc.data() ?? {};
       final shown   = data['consent_shown'] as bool? ?? false;
-      final optedIn = data['opted_in']      as bool? ?? true;
+      final optedIn = data['opted_in']      as bool? ?? false;
 
       final prefs = await SharedPreferences.getInstance();
       if (shown) {

@@ -82,7 +82,7 @@ class AuthService {
     if (user?.isAnonymous == true) return 'Guest';
     return user?.displayName?.isNotEmpty == true
         ? user!.displayName!
-        : userEmail.split('@').first;
+        : 'Collector';
   }
 
   /// Firestore path for this user's coin collection.

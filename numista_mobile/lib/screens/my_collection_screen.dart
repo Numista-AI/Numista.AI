@@ -8,7 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_storage/firebase_storage.dart';
+import 'package:http/http.dart' as http;
 import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -4581,25 +4581,37 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
       ext = f.extension?.toLowerCase() ?? 'jpg';
     }
 
-    setProgress(0.0);
+    setProgress(0.2);
     try {
-      // Use per-user storage path so data is isolated
+      // Upload via authenticated EXIF/GPS-stripping backend endpoint (DEC-022 Item 1 & Item 6).
       final userEmail = AuthService.userEmail;
-      final storagePath = 'users/$userEmail/coins/${_selectedCoinId!}/$side.$ext';
-      final ref = FirebaseStorage.instance.ref(storagePath);
-
-      final task = ref.putData(
-        bytes,
-        SettableMetadata(contentType: 'image/$ext'),
+      final uploadUri = Uri.parse('$kApiBaseUrl/api/photos/upload');
+      final resp = await HttpAuthClient.multipartPost(
+        uploadUri,
+        fields: {
+          'coin_id': _selectedCoinId!,
+          'side': side,
+        },
+        files: [
+          http.MultipartFile.fromBytes(
+            'image',
+            bytes,
+            filename: '$side.$ext',
+          ),
+        ],
+        timeout: const Duration(seconds: 60),
       );
-
-      task.snapshotEvents.listen((snap) {
-        final pct = snap.bytesTransferred / (snap.totalBytes == 0 ? 1 : snap.totalBytes);
-        setProgress(pct);
-      });
-
-      final snap = await task;
-      final url  = 'gs://${snap.ref.bucket}/${snap.ref.fullPath}';
+      setProgress(0.8);
+      final respBody = await resp.stream.bytesToString();
+      if (resp.statusCode != 200) {
+        throw Exception('Upload failed (${resp.statusCode}): $respBody');
+      }
+      final uploaded = jsonDecode(respBody) as Map<String, dynamic>;
+      final url = uploaded['url']?.toString() ?? '';
+      if (url.isEmpty) {
+        throw Exception('Missing uploaded photo URL from server.');
+      }
+      setProgress(1.0);
 
       // Use the currently authenticated user's Firestore path
       await FirebaseFirestore.instance

@@ -1,0 +1,29 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // User coin photos: strictly owner-only read (case-insensitive email match).
+    // Direct client writes blocked so all user uploads pass through server-side
+    // EXIF-stripping POST /api/photos/upload (Admin SDK bypasses Storage rules).
+    match /users/{email}/{allPaths=**} {
+      allow read: if request.auth != null
+                  && request.auth.token.email != null
+                  && request.auth.token.email.lower() == email.lower();
+      allow write: if false;
+    }
+
+    // Support ticket screenshots (ticket_service.dart:219): write-only (< 5 MB images).
+    match /support_screenshots/{ticketId}/{filename} {
+      allow write: if request.auth != null
+                   && request.resource.size < 5 * 1024 * 1024
+                   && request.resource.contentType.matches('image/.*');
+      allow read: if false;
+    }
+
+    // Deny everything else (including any client reads/writes on /reference/**).
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

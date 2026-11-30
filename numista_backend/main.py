@@ -41,6 +41,7 @@ from services.mint_helpers import (
     read_mint_mark,
 )
 from services.document_classifier_service import classify_document_bytes
+from services.image_sanitizer import MAX_IMAGE_UPLOAD_BYTES, strip_image_metadata
 from services.us_mint_catalog_service import enrich_us_mint_item, expand_us_mint_truncation
 from set_pricing import get_set_valuation
 from wishlist_email_service import (
@@ -240,6 +241,7 @@ def _is_public(path: str) -> bool:
         "/api/greysheet/known-errors/",
         "/api/mint-releases/",
         "/api/estate/attorney-report/",
+        "/api/v1/estate/attorney-report/",
         "/api/coin_search/",
         "/api/v1/catalog/",
     ):
@@ -4387,31 +4389,26 @@ async def dedup_auto_clean(user_email: str = Form(...), _admin: dict = Depends(r
 # --- HEIC Conversion --------------------------------------------------------
 
 def _convert_heic_to_jpeg(raw_bytes: bytes) -> tuple:
-    """Convert HEIC/HEIF to JPEG. Strips GPS EXIF for privacy, keeps orientation.
-    Returns (jpeg_bytes, 'image/jpeg'). If not HEIC, returns input unchanged."""
+    """Convert HEIC/HEIF to JPEG and strip ALL EXIF/GPS metadata for privacy.
+    Returns (jpeg_bytes, 'image/jpeg'). If not HEIC, returns (raw_bytes, None)."""
     try:
         from pillow_heif import register_heif_opener
         register_heif_opener()
     except ImportError:
-        pass  # pillow-heif not installed; fall through
+        pass
     from PIL import Image as PILImage
     from io import BytesIO
     try:
-        buf_in = BytesIO(raw_bytes)
-        img = PILImage.open(buf_in)
-        if img.format and img.format.upper() in ('HEIF', 'HEIC'):
-            img = img.convert('RGB')
-            # Strip GPS from EXIF for privacy
-            exif_data = img.getexif()
-            for gps_tag in [0x8825]:  # GPSInfo
-                exif_data.pop(gps_tag, None)
-            buf_out = BytesIO()
-            exif_bytes = exif_data.tobytes() if exif_data else b''
-            img.save(buf_out, format='JPEG', quality=90, exif=exif_bytes)
-            return buf_out.getvalue(), 'image/jpeg'
+        with PILImage.open(BytesIO(raw_bytes)) as img:
+            fmt = (img.format or "").upper()
+        if fmt in ("HEIF", "HEIC"):
+            clean_bytes, clean_mime = strip_image_metadata(
+                raw_bytes, content_type="image/heic", force_jpeg=True
+            )
+            return clean_bytes, clean_mime
     except Exception:
         pass
-    return raw_bytes, None  # Not HEIC or conversion failed; use original
+    return raw_bytes, None  # Not HEIC or conversion failed; caller sanitizes before storage
 
 # --- GCS helpers -------------------------------------------------------------
 def _upload_to_gcs(file_bytes: bytes, dest_path: str, content_type: str = "image/jpeg") -> str:
@@ -5881,13 +5878,20 @@ async def identify_coin_photo_preflight():
     from fastapi.responses import Response as FastAPIResponse
     return FastAPIResponse(status_code=200)
 
+_SAFE_STORAGE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_SAFE_STORAGE_FILENAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}\.(jpg|jpeg|png|webp)$", re.IGNORECASE)
+_MIME_TO_EXT = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+}
+
+
 @app.post("/api/convert_heic")
 async def convert_heic_endpoint(
     image: UploadFile = File(...),
 ):
-    """Convert HEIC/HEIF image to JPEG. Returns JPEG bytes.
-    If not HEIC, returns original bytes unchanged.
-    Used by Flutter owner-photo upload to convert before Firebase Storage upload."""
+    """Convert HEIC/HEIF image to JPEG and strip ALL EXIF/GPS metadata on any image."""
     from fastapi.responses import Response as FastAPIResponse
     raw_bytes = await image.read()
     converted_bytes, converted_mime = _convert_heic_to_jpeg(raw_bytes)
@@ -5897,12 +5901,89 @@ async def convert_heic_endpoint(
             media_type="image/jpeg",
             headers={"X-Converted": "true"},
         )
+    try:
+        clean_bytes, clean_mime = strip_image_metadata(raw_bytes, image.content_type)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return FastAPIResponse(
+        content=clean_bytes,
+        media_type=clean_mime,
+        headers={"X-Converted": "false"},
+    )
+
+
+@app.post("/api/photos/upload")
+async def upload_sanitized_user_photo(
+    image: UploadFile = File(...),
+    coin_id: Optional[str] = Form(None),
+    photo_id: Optional[str] = Form(None),
+    side: Optional[str] = Form(None),
+    filename_hint: Optional[str] = Form(None),
+    _user: dict = Depends(get_current_user),
+):
+    """Authenticated server-side user photo upload with mandatory EXIF/GPS/XMP stripping (DEC-022).
+
+    Direct client writes to /users/{email}/** are blocked in storage.rules; all user coin photos
+    route through this endpoint so zero raw EXIF or *_original.* copies ever reach GCS.
+    """
+    raw_email = str((_user or {}).get("email") or "").strip().lower()
+    raw_uid = str((_user or {}).get("uid") or "").strip()
+    is_anon = bool((_user or {}).get("firebase", {}).get("sign_in_provider") == "anonymous")
+    owner_key = raw_uid if (is_anon and raw_uid) else (raw_email or raw_uid)
+    if not owner_key or "/" in owner_key or "\\" in owner_key or ".." in owner_key:
+        raise HTTPException(status_code=401, detail="Authenticated user identity required.")
+
+    raw_bytes = await image.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Empty image payload.")
+    if len(raw_bytes) > MAX_IMAGE_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Image exceeds 15 MB upload limit.")
+
+    try:
+        clean_bytes, clean_mime = strip_image_metadata(raw_bytes, image.content_type)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid image payload: {exc}")
+
+    ext = _MIME_TO_EXT.get(clean_mime, "jpg")
+
+    if coin_id is not None and coin_id.strip():
+        clean_coin_id = coin_id.strip()
+        if not _SAFE_STORAGE_SEGMENT_RE.fullmatch(clean_coin_id):
+            raise HTTPException(status_code=400, detail="Invalid coin_id parameter.")
+        if photo_id is not None and photo_id.strip():
+            clean_photo_id = photo_id.strip()
+            if not _SAFE_STORAGE_SEGMENT_RE.fullmatch(clean_photo_id):
+                raise HTTPException(status_code=400, detail="Invalid photo_id parameter.")
+            rel_path = f"coins/{clean_coin_id}/owner_photo_{clean_photo_id}.{ext}"
+        elif side is not None and side.strip():
+            clean_side = side.strip().lower()
+            if not _SAFE_STORAGE_SEGMENT_RE.fullmatch(clean_side):
+                raise HTTPException(status_code=400, detail="Invalid side parameter.")
+            rel_path = f"coins/{clean_coin_id}/{clean_side}.{ext}"
+        else:
+            rel_path = f"coins/{clean_coin_id}/owner_photo_{uuid.uuid4().hex[:12]}.{ext}"
+    elif filename_hint is not None and filename_hint.strip():
+        hint = filename_hint.strip()
+        base_stem = hint.rsplit(".", 1)[0] if "." in hint else hint
+        base_stem = re.sub(r"[^A-Za-z0-9_-]", "_", base_stem)[:120]
+        if not base_stem or not _SAFE_STORAGE_SEGMENT_RE.fullmatch(base_stem):
+            raise HTTPException(status_code=400, detail="Invalid filename_hint parameter.")
+        rel_path = f"{base_stem}.{ext}"
     else:
-        return FastAPIResponse(
-            content=raw_bytes,
-            media_type=image.content_type or "image/jpeg",
-            headers={"X-Converted": "false"},
-        )
+        rel_path = f"coins/{uuid.uuid4().hex}/owner_photo_{uuid.uuid4().hex[:12]}.{ext}"
+
+    if "_original" in rel_path.lower():
+        raise HTTPException(status_code=400, detail="Refusing _original image paths.")
+
+    dest_path = f"users/{owner_key}/{rel_path}"
+    gcs_uri = _upload_to_gcs(clean_bytes, dest_path, clean_mime)
+    return {
+        "url": gcs_uri,
+        "gcs_uri": gcs_uri,
+        "storage_path": dest_path,
+        "content_type": clean_mime,
+        "size_bytes": len(clean_bytes),
+    }
 
 @app.post("/api/identify_group_photo")
 async def identify_group_photo(
@@ -5935,12 +6016,18 @@ async def identify_group_photo(
         content_type = "image/jpeg" if raw_mime in ["image/jpg", "image/pjpeg", "image/jpe"] else raw_mime
         ext = image.filename.rsplit(".", 1)[-1].lower() if image.filename and "." in image.filename else "jpg"
 
-        # HEIC conversion (L2)
+        # HEIC conversion + mandatory full EXIF/GPS strip before GCS upload (L2 + DEC-022)
         converted_bytes, converted_mime = _convert_heic_to_jpeg(raw_bytes)
         if converted_mime:
             raw_bytes = converted_bytes
             content_type = converted_mime
             ext = "jpg"
+        else:
+            try:
+                raw_bytes, content_type = strip_image_metadata(raw_bytes, content_type)
+                ext = _MIME_TO_EXT.get(content_type, "jpg")
+            except ValueError as img_err:
+                raise HTTPException(status_code=400, detail=str(img_err))
 
         # Upload original group photo to GCS (tolerating transient GCS error)
         gcs_path = ""
@@ -6789,16 +6876,26 @@ async def identify_coin_photo(
         check_and_enforce_coin_limit(user_email)
         ts = int(__import__("time").time())
         try:
+            clean_obv_bytes, clean_obv_mime = strip_image_metadata(obv_bytes, obv_mime)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid obverse image: {exc}")
+        clean_rev_bytes, clean_rev_mime = (clean_obv_bytes, clean_obv_mime)
+        if not single_image_mode and rev_bytes:
+            try:
+                clean_rev_bytes, clean_rev_mime = strip_image_metadata(rev_bytes, rev_mime)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid reverse image: {exc}")
+        try:
             gcs_obv_uri = _upload_to_gcs(
-                obv_bytes,
+                clean_obv_bytes,
                 f"users/{user_email}/photo_id/{coin_id}_obverse_{ts}.jpg",
-                obv_mime,
+                clean_obv_mime,
             )
             if not single_image_mode:
                 gcs_rev_uri = _upload_to_gcs(
-                    rev_bytes,
+                    clean_rev_bytes,
                     f"users/{user_email}/photo_id/{coin_id}_reverse_{ts}.jpg",
-                    rev_mime,
+                    clean_rev_mime,
                 )
             else:
                 gcs_rev_uri = gcs_obv_uri
@@ -6938,6 +7035,17 @@ async def save_photo_id_coin(
         converted_b, cmime_b = _convert_heic_to_jpeg(rev_bytes)
         if cmime_b:
             rev_bytes, rev_mime = converted_b, cmime_b
+
+    if obv_bytes:
+        try:
+            obv_bytes, obv_mime = strip_image_metadata(obv_bytes, obv_mime)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid obverse image: {exc}")
+    if rev_bytes:
+        try:
+            rev_bytes, rev_mime = strip_image_metadata(rev_bytes, rev_mime)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid reverse image: {exc}")
 
     coin_id = str(uuid.uuid4())
     ts = int(__import__("time").time())
@@ -13746,7 +13854,7 @@ class WishlistSendEmailRequest(BaseModel):
 
 def _create_public_wishlist_snapshot(
     *,
-    target_owner: str,
+    owner_uid: str,
     owner_alias: Optional[str],
     items: List[dict],
 ) -> Dict[str, Any]:
@@ -13754,17 +13862,19 @@ def _create_public_wishlist_snapshot(
     now = datetime.now(timezone.utc)
     snapshot = {
         "token": token,
-        "owner_email": target_owner,
+        "owner_uid": owner_uid,
         "owner_alias": owner_alias or "Numista Collector",
         "items": items,
+        "reserved_items": [],
+        "reservation_details": {},
         "created_at": now.isoformat(),
         "snapshot_date_display": now.strftime("%B %d, %Y"),
         "item_count": len(items),
     }
 
-    # Write to public_wishlists collection using Admin SDK
+    # Write to public_wishlists collection using Admin SDK (never stores owner_email)
     db.collection("public_wishlists").document(token).set(snapshot)
-    logger.info(f"[Wishlist Share] Generated token {token} for {target_owner}")
+    logger.info(f"[Wishlist Share] Generated token {token} for uid {owner_uid}")
 
     return {
         "token": token,
@@ -13788,9 +13898,10 @@ async def api_create_wishlist_share(
         authorization, body_email=req.user_email, current_user=user
     )
     target_owner = _resolve_target_owner(user, req.user_email, owner_key)
+    owner_uid = str((user or {}).get("uid") or target_owner).strip()
     try:
         return _create_public_wishlist_snapshot(
-            target_owner=target_owner,
+            owner_uid=owner_uid,
             owner_alias=req.owner_alias,
             items=req.items,
         )
@@ -13840,7 +13951,7 @@ async def api_send_wishlist_email(
         normalized_items.append(copy_item)
 
     share_meta = _create_public_wishlist_snapshot(
-        target_owner=target_owner,
+        owner_uid=uid,
         owner_alias=req.owner_alias,
         items=normalized_items,
     )

@@ -1251,6 +1251,17 @@
     ]
   },
   {
+    "path": "/api/photos/upload",
+    "methods": [
+      "POST"
+    ],
+    "name": "upload_sanitized_user_photo",
+    "tags": [],
+    "dependencies": [
+      "get_current_user"
+    ]
+  },
+  {
     "path": "/api/portfolio/snapshot",
     "methods": [
       "GET"
