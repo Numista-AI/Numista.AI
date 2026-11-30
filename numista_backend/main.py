@@ -147,6 +147,7 @@ from routes.deps import (
     require_admin_user,
     require_registered_user,
     _check_and_increment_rate_cap,
+    read_rate_cap_count,
     MORGAN_WEB_LOOKUP_GLOBAL_DAILY_LIMIT,
     MORGAN_WEB_LOOKUP_USER_DAILY_LIMIT,
     is_morgan_web_lookup_enabled,
@@ -7122,6 +7123,127 @@ Rules:
 - Do NOT add any text outside the JSON object.
 """
 
+def _next_utc_midnight_iso() -> str:
+    """Return ISO-8601 UTC timestamp for the next UTC midnight reset."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    nxt = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return nxt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _resolve_valuation_entitlement(_user: dict) -> dict:
+    """DEC-013: Resolve server-side AI valuation daily allowance.
+    - Anonymous users -> HTTP 403.
+    - Firebase admin: true -> unlimited.
+    - Other users -> tier_gatekeeper.get_user_profile(..., uid_for_auth=uid) +
+      get_valuation_daily_cap(profile). Fails closed with HTTP 503 on AuthFactsUnavailable.
+    """
+    firebase_claims = _user.get("firebase") or {}
+    sign_in_provider = firebase_claims.get("sign_in_provider")
+    if sign_in_provider == "anonymous":
+        raise HTTPException(status_code=403, detail="Anonymous users cannot use AI valuation")
+
+    uid = str(_user.get("uid") or _user.get("user_id") or "").strip()
+    email = str(_user.get("email") or "").strip().lower()
+    if _user.get("admin", False):
+        return {
+            "uid": uid,
+            "tier": "admin",
+            "daily_limit": None,
+            "is_unlimited": True,
+            "is_admin": True,
+        }
+
+    from tier_gatekeeper import (
+        AuthFactsUnavailable,
+        get_user_profile,
+        get_user_tier,
+        get_valuation_daily_cap,
+    )
+
+    try:
+        profile = get_user_profile(
+            email or uid,
+            uid_for_auth=uid or None,
+            sign_in_provider=sign_in_provider,
+        )
+        # If email doc lacked tier fields and uid differs, merge uid doc's non-auth fields as fallback
+        if email and uid and email != uid and not (
+            profile.get("stripe_tier")
+            or profile.get("tier")
+            or profile.get("is_lifetime_family_estate")
+            or profile.get("beta_tester")
+        ):
+            uid_profile = get_user_profile(uid, uid_for_auth=None)
+            for k, v in uid_profile.items():
+                if k not in profile and v is not None:
+                    profile[k] = v
+    except AuthFactsUnavailable as exc:
+        logger.warning("Valuation entitlement lookup failed closed (AuthFactsUnavailable): %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Account entitlement service temporarily unavailable. Please try again shortly.",
+        )
+
+    tier = get_user_tier(profile)
+    daily_limit = get_valuation_daily_cap(profile)
+    return {
+        "uid": uid,
+        "tier": tier,
+        "daily_limit": daily_limit,
+        "is_unlimited": daily_limit is None,
+        "is_admin": False,
+    }
+
+
+def _enforce_valuation_rate_cap(_user: dict) -> dict:
+    """DEC-013: Enforce per-tier daily valuation cap with structured HTTP 429 detail."""
+    ent = _resolve_valuation_entitlement(_user)
+    if ent["is_admin"] or ent["is_unlimited"]:
+        return ent
+
+    daily_limit = ent["daily_limit"]
+    resets_at = _next_utc_midnight_iso()
+    detail_payload = {
+        "error": "daily_valuation_cap_reached",
+        "message": (
+            f"You have reached today's allowance of {daily_limit} estimates. "
+            "Your remaining items are untouched and ready to continue tomorrow."
+        ),
+        "daily_limit": daily_limit,
+        "used_today": daily_limit,
+        "remaining_today": 0,
+        "resets_at_utc": resets_at,
+    }
+    _check_and_increment_rate_cap(
+        ent["uid"],
+        "estimate_value",
+        daily_limit,
+        is_admin=False,
+        detail_message=detail_payload,
+    )
+    return ent
+
+
+@app.get("/api/valuation/allowance")
+async def get_valuation_allowance(_user: dict = Depends(get_current_user)):
+    """DEC-013: Read-only daily AI valuation allowance lookup for the pre-batch confirmation dialog.
+    Never increments _rate_limits."""
+    ent = _resolve_valuation_entitlement(_user)
+    used_today = read_rate_cap_count(ent["uid"], "estimate_value")
+    daily_limit = ent["daily_limit"]
+    is_unlimited = ent["is_unlimited"]
+    remaining_today = None if is_unlimited else max(0, daily_limit - used_today)
+    return {
+        "tier": ent["tier"],
+        "daily_limit": daily_limit,
+        "used_today": used_today,
+        "remaining_today": remaining_today,
+        "is_unlimited": is_unlimited,
+        "resets_at_utc": _next_utc_midnight_iso(),
+    }
+
+
 @app.post("/api/estimate_value_text")
 async def estimate_value_text(request: TextValuationRequest, _user: dict = Depends(get_current_user)):
     """
@@ -7134,14 +7256,7 @@ async def estimate_value_text(request: TextValuationRequest, _user: dict = Depen
     be visually confirmed without photos.  Sets needs_photo=True so the UI
     can prompt the user to upload images for a more precise estimate.
     """
-    if _user.get("firebase", {}).get("sign_in_provider") == "anonymous":
-        raise HTTPException(status_code=403, detail="Anonymous users cannot use AI valuation")
-    _check_and_increment_rate_cap(
-        _user.get("uid") or _user.get("user_id"),
-        "estimate_value",
-        20,
-        is_admin=_user.get("admin", False)
-    )
+    _enforce_valuation_rate_cap(_user)
     # Check if this is a packaged set (e.g. Proof Set, Mint Set)
     doc_dict = {
         "Year": request.year,
@@ -7264,14 +7379,7 @@ async def estimate_value_general(request: GeneralValuationRequest, _user: dict =
     """
     Generic text-only valuation for any item type (banknote, medal, specialty, coin, etc.).
     """
-    if _user.get("firebase", {}).get("sign_in_provider") == "anonymous":
-        raise HTTPException(status_code=403, detail="Anonymous users cannot use AI valuation")
-    _check_and_increment_rate_cap(
-        _user.get("uid") or _user.get("user_id"),
-        "estimate_value",
-        20,
-        is_admin=_user.get("admin", False)
-    )
+    _enforce_valuation_rate_cap(_user)
     prompt = GENERAL_VALUATION_PROMPT.format(
         item_type    = request.item_type,
         name         = request.name or "Unknown",
@@ -12433,6 +12541,60 @@ async def refresh_arbitrage_deals(_current_user: dict = Depends(get_current_user
 
 # --- DAILY PORTFOLIO SNAPSHOTS ------------------------------------------------
 
+def _is_excluded_snapshot_item(item: dict) -> bool:
+    """DEC-013 Item 7: Exclude demo items and supplies from portfolio snapshots."""
+    if not isinstance(item, dict):
+        return True
+    if item.get("is_demo") is True:
+        return True
+    if item.get("is_supply") is True or str(item.get("item_type") or "").strip().lower() == "supply":
+        return True
+    return False
+
+
+def _parse_denomination_face_value(denom: str) -> float:
+    """Best-effort US legal-tender face value parser for snapshot/daily fallback."""
+    if not denom:
+        return 0.0
+    s = str(denom).strip().lower()
+    if not s:
+        return 0.0
+    # Explicit dollar notation e.g. "$1", "$20", "$2.50", "$100"
+    m = re.search(r"\$\s*(\d+(?:\.\d+)?)", s)
+    if m:
+        try:
+            return float(m.group(1))
+        except Exception:
+            pass
+    if "half cent" in s:
+        return 0.005
+    if "two cent" in s or "2 cent" in s:
+        return 0.02
+    if "three cent" in s or "3 cent" in s:
+        return 0.03
+    if "half dime" in s or "nickel" in s or "five cent" in s or "5 cent" in s or "5c" in s:
+        return 0.05
+    if "twenty cent" in s or "20 cent" in s:
+        return 0.20
+    if "dime" in s or "ten cent" in s or "10 cent" in s or "10c" in s:
+        return 0.10
+    if "quarter eagle" in s:
+        return 2.50
+    if "quarter" in s or "25 cent" in s or "25c" in s:
+        return 0.25
+    if "half eagle" in s:
+        return 5.00
+    if "half dollar" in s or "50 cent" in s or "50c" in s:
+        return 0.50
+    if "double eagle" in s:
+        return 20.00
+    if "cent" in s or "penny" in s or "1c" in s:
+        return 0.01
+    if "dollar" in s:
+        return 1.00
+    return 0.0
+
+
 class DailySnapshotRequest(BaseModel):
     user_id: str
 
@@ -12441,65 +12603,127 @@ async def create_daily_portfolio_snapshot(req: DailySnapshotRequest, _admin: dic
     try:
         from datetime import datetime, timezone
         today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        
-        # 1. Fetch all coins for the user
-        coins_docs = list(unsold_docs(db.collection("users").document(req.user_id).collection("coins").get()))   # R3
-        
+        user_ref = db.collection("users").document(req.user_id)
+
+        # 1. Fetch unsold, non-demo, non-supply coins, currency, and world_items (DEC-013 Item 7)
+        raw_coins = list(unsold_docs(user_ref.collection("coins").get()))   # R3
+        coins_docs = [d for d in raw_coins if not _is_excluded_snapshot_item(d.to_dict() or {})]
+
+        raw_currency = list(unsold_docs(user_ref.collection("currency").get()))
+        currency_docs = [d for d in raw_currency if not _is_excluded_snapshot_item(d.to_dict() or {})]
+
+        raw_world = list(unsold_docs(user_ref.collection("world_items").get()))
+        world_docs = [d for d in raw_world if not _is_excluded_snapshot_item(d.to_dict() or {})]
+
         # Authoritative single source of truth for coin/lot counts
         inventory, _ = expand_collection_inventory(coins_docs)
         counts = count_coins_and_lots(inventory)
         total_coins = counts["total_coins"]
-        
+
         total_value = 0.0
         gold_val = 0.0
         silver_val = 0.0
         type_val = 0.0
-        
+
         melt_value_sum = 0.0
         acquisition_cost_sum = 0.0
         face_value_sum = 0.0
-        
+
         def parse_price(val):
-            if not val:
+            if val is None or val == "":
                 return 0.0
             try:
                 return float(str(val).replace("$", "").replace(",", "").strip())
             except Exception:
                 return 0.0
-        
-        for doc in coins_docs:
-            coin = doc.to_dict()
-            qty = 1
+
+        def read_qty(item: dict) -> int:
             try:
-                qty = int(coin.get("Quantity") or 1)
+                q = int(item.get("Quantity") or item.get("quantity") or item.get("qty") or 1)
+                return q if q > 0 else 1
             except Exception:
-                pass
-            
-            # Default to CPG value as standard valuation (NET-372: bid removed)
-            val = float(coin.get("cpgRetail") or 0.0)
-            if val == 0.0:
-                # Fallback to AI Value -- use clean_valuation_value() which
-                # correctly handles range strings like "$1,150 - $1,350"
-                # (returns the low end).  A bare float() call would throw a
-                # ValueError on any range and silently return 0.0.
-                val = clean_valuation_value(coin.get("AI Estimated Value") or "0")
-                    
+                return 1
+
+        def read_cost(item: dict) -> float:
+            for k in ("Cost", "purchaseCost", "purchase_cost", "purchase_price"):
+                v = parse_price(item.get(k))
+                if v > 0:
+                    return v
+            return 0.0
+
+        def read_melt(item: dict) -> float:
+            for k in ("Melt Value", "meltValue", "melt_value", "spot_value_at_entry"):
+                v = parse_price(item.get(k))
+                if v > 0:
+                    return v
+            return 0.0
+
+        def read_face(item: dict) -> float:
+            for k in ("Face Value", "faceValue", "face_value"):
+                v = parse_price(item.get(k))
+                if v > 0:
+                    return v
+            denom = str(item.get("Denomination") or item.get("denomination") or "")
+            return _parse_denomination_face_value(denom)
+
+        def read_item_val(item: dict, *, cost_fallback: bool = False) -> float:
+            cpg = parse_price(item.get("cpgRetail") or item.get("cpg_retail"))
+            if cpg > 0:
+                return cpg
+            ai_raw = (
+                item.get("AI Estimated Value")
+                or item.get("ai_estimated_value")
+                or item.get("estimated_value")
+                or "0"
+            )
+            ai_val = clean_valuation_value(ai_raw)
+            if ai_val > 0:
+                return ai_val
+            if cost_fallback:
+                return read_cost(item)
+            return 0.0
+
+        # 1a. Coins
+        for doc in coins_docs:
+            coin = doc.to_dict() or {}
+            qty = read_qty(coin)
+            val = read_item_val(coin, cost_fallback=False)
             item_val = val * qty
             total_value += item_val
-            
-            mc = str(coin.get("Metal Content") or "").lower()
+
+            mc = str(coin.get("Metal Content") or coin.get("metal_content") or "").lower()
             if "gold" in mc:
                 gold_val += item_val
             elif "silver" in mc:
                 silver_val += item_val
             else:
                 type_val += item_val
-                
-            # Parse other metrics for the mobile portfolio_snapshots table
-            melt_value_sum += parse_price(coin.get("meltValue")) * qty
-            acquisition_cost_sum += parse_price(coin.get("purchaseCost")) * qty
-            face_value_sum += parse_price(coin.get("faceValue")) * qty
-                
+
+            melt_value_sum += read_melt(coin) * qty
+            acquisition_cost_sum += read_cost(coin) * qty
+            face_value_sum += read_face(coin) * qty
+
+        # 1b. Currency / Banknotes
+        for doc in currency_docs:
+            cur = doc.to_dict() or {}
+            qty = read_qty(cur)
+            item_val = read_item_val(cur, cost_fallback=True) * qty
+            total_value += item_val
+            type_val += item_val
+            acquisition_cost_sum += read_cost(cur) * qty
+            face_value_sum += read_face(cur) * qty
+
+        # 1c. World / Non-Legal Tender Items
+        for doc in world_docs:
+            wi = doc.to_dict() or {}
+            qty = read_qty(wi)
+            item_val = read_item_val(wi, cost_fallback=True) * qty
+            total_value += item_val
+            type_val += item_val
+            melt_value_sum += read_melt(wi) * qty
+            acquisition_cost_sum += read_cost(wi) * qty
+            face_value_sum += read_face(wi) * qty
+
         # 2. Write snapshot to portfolio_history (category breakdowns)
         snapshot = {
             "date": today_str,
@@ -12511,22 +12735,24 @@ async def create_daily_portfolio_snapshot(req: DailySnapshotRequest, _admin: dic
             },
             "timestamp": firestore.SERVER_TIMESTAMP
         }
-        db.collection("users").document(req.user_id).collection("portfolio_history").document(today_str).set(snapshot)
-        
+        user_ref.collection("portfolio_history").document(today_str).set(snapshot)
+
         # 3. Write snapshot to portfolio_snapshots (mobile line-chart schema)
-        db.collection("users").document(req.user_id).collection("portfolio_snapshots").document(today_str).set({
+        user_ref.collection("portfolio_snapshots").document(today_str).set({
             "date": today_str,
             "totalCoins": total_coins,
+            "currencyCount": len(currency_docs),
+            "worldItemsCount": len(world_docs),
             "portfolioValue": round(total_value, 2),
             "meltValue": round(melt_value_sum, 2),
             "acquisitionCost": round(acquisition_cost_sum, 2),
             "faceValue": round(face_value_sum, 2),
             "snapshotAt": firestore.SERVER_TIMESTAMP
         })
-        
+
         response_snapshot = dict(snapshot)
         response_snapshot["timestamp"] = datetime.now(timezone.utc).isoformat()
-        
+
         return {
             "status": "success",
             "snapshot": response_snapshot

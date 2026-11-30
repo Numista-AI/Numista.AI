@@ -2049,6 +2049,17 @@
     ]
   },
   {
+    "path": "/api/valuation/allowance",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_valuation_allowance",
+    "tags": [],
+    "dependencies": [
+      "get_current_user"
+    ]
+  },
+  {
     "path": "/api/variety/detect",
     "methods": [
       "POST"

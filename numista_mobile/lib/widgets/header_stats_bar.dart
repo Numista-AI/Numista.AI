@@ -429,7 +429,9 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
             child: Icon(Icons.info_outline, size: 14, color: _kSubtext),
           ),
           const SizedBox(width: 8),
-          // In-Place Valuation Action / Progress
+          // In-Place Valuation Action / Progress (DEC-013 Riding Fix 1:
+          // FittedBox(scaleDown) on >=600px + SingleChildScrollView on <600px
+          // ensures Resume/Est. at minimumSize Size(56, 36) never clips or overflows)
           if (v.isRunning)
             Row(
               mainAxisSize: MainAxisSize.min,
@@ -442,22 +444,26 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
                 const SizedBox(width: 4),
                 Text(
                   '${v.completed}/${v.total}',
-                  style: const TextStyle(fontSize: 9, color: _kTeal, fontWeight: FontWeight.bold),
+                  style: const TextStyle(fontSize: 10, color: _kTeal, fontWeight: FontWeight.bold),
                 ),
               ],
             )
           else
             ElevatedButton(
+              key: const Key('header_stats_valuation_btn'),
               onPressed: widget.onRunValuation,
               style: ElevatedButton.styleFrom(
-                backgroundColor: _kTeal,
+                backgroundColor: v.isPaused ? const Color(0xFF1D4F91) : _kTeal,
                 foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 0),
-                minimumSize: const Size(0, 22),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                minimumSize: const Size(56, 36),
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
               ),
-              child: const Text('Est.', style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold)),
+              child: Text(
+                v.isPaused ? 'Resume' : 'Est.',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+              ),
             ),
         ],
       ),

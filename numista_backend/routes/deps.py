@@ -121,13 +121,30 @@ async def require_registered_user(
     return user
 
 
+def read_rate_cap_count(uid: str, endpoint: str) -> int:
+    """Read-only lookup of today's UTC usage count in _rate_limits/{uid}/{endpoint}/{YYYY-MM-DD}.
+    Never increments or creates documents."""
+    today_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    clean_uid = str(uid).strip()
+    clean_endpoint = str(endpoint).strip().lstrip("/")
+    if not clean_uid:
+        return 0
+    doc_ref = db.collection("_rate_limits").document(clean_uid).collection(clean_endpoint).document(today_date)
+    try:
+        snap = doc_ref.get()
+        return _safe_doc_count(snap)
+    except Exception as e:
+        logger.warning(f"Read-only rate cap lookup failed for {clean_uid}/{clean_endpoint}: {e}")
+        return 0
+
+
 def check_and_increment_rate_cap(
     uid: str,
     endpoint: str,
-    daily_limit: int,
+    daily_limit: Optional[int],
     is_admin: bool = False,
     amount: int = 1,
-    detail_message: Optional[str] = None,
+    detail_message: Optional[Any] = None,
 ) -> None:
     """Per-user daily cap helper storing counts in _rate_limits/{uid}/{endpoint}/{YYYY-MM-DD}.
 
@@ -135,16 +152,16 @@ def check_and_increment_rate_cap(
     2. If count + step > daily_limit: raise HTTPException(429, "Daily limit reached")
     3. Else: increment count atomically by step (use Firestore Increment)
     4. If Firestore read fails: raise HTTPException(429) - fail closed
-    Admin users are exempt.
+    Admin users and unlimited (daily_limit is None) tiers are exempt.
     """
-    if is_admin:
+    if is_admin or daily_limit is None:
         return
     step = max(1, int(amount))
     today_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     clean_uid = str(uid).strip()
     clean_endpoint = str(endpoint).strip().lstrip("/")
     doc_ref = db.collection("_rate_limits").document(clean_uid).collection(clean_endpoint).document(today_date)
-    limit_msg = detail_message or "Daily limit reached"
+    limit_msg = detail_message if detail_message is not None else "Daily limit reached"
     try:
         snap = doc_ref.get()
         current_count = _safe_doc_count(snap)
