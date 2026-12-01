@@ -1054,7 +1054,7 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
                   _buildDetailRow('Series', item['series']?.toString()),
                   _buildDetailRow('Year', item['year']?.toString()),
                   _buildDetailRow('Mint Facility', item['mint_facility']?.toString()),
-                  _buildDetailRow('Mint Mark', item['mint_mark_on_coin']?.toString()),
+                  _buildDetailRow('Mint Mark', formatCatalogMintMarkDisplay(item)),
                   _buildDetailRow('Composition', item['composition']?.toString()),
                   _buildDetailRow('Weight', item['weight_g'] != null ? '${item['weight_g']} g' : null),
                   _buildDetailRow('Diameter', item['diameter_mm'] != null ? '${item['diameter_mm']} mm' : null),
@@ -1133,6 +1133,7 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
   Widget _buildDetailRow(String label, String? val) {
     if (val == null || val.isEmpty) return const SizedBox();
     return Padding(
+      key: Key('catalog_detail_row_$label'),
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2154,32 +2155,261 @@ class _CatalogBadge extends StatelessWidget {
   }
 }
 
-Future<void> _addCatalogMapToWishlist(
-  BuildContext context,
-  Map<String, dynamic> item,
-) async {
+final RegExp _kStrictMintMarkRegex = RegExp(r'^(P|D|S|O|CC|W|C|M)$');
+
+// Muse n3 decision: keep parenthetical facility disambiguation on display
+// for Dahlonega (DD) and Manila (PH); wishlist codes stay bare ('D' / 'M').
+const Map<String, String> _kFacToMintMarkDisplay = <String, String>{
+  'P': 'P',
+  'D': 'D',
+  'S': 'S',
+  'O': 'O',
+  'CC': 'CC',
+  'W': 'W',
+  'C': 'C',
+  'DD': 'D (Dahlonega)',
+  'PH': 'M (Manila)',
+};
+
+const Map<String, String> _kFacToMintMarkCode = <String, String>{
+  'P': 'P',
+  'D': 'D',
+  'S': 'S',
+  'O': 'O',
+  'CC': 'CC',
+  'W': 'W',
+  'C': 'C',
+  'DD': 'D',
+  'PH': 'M',
+};
+
+String _extractCatalogFacCode(Map<String, dynamic> item) {
+  final nac = (item['nac_code'] as String? ?? '').trim().toUpperCase();
+  final parts = nac.split('.');
+  return parts.length == 9 ? parts[6].trim() : '';
+}
+
+int? _extractCatalogYear(Map<String, dynamic> item) {
+  final raw = item['year'];
+  if (raw is int) return raw;
+  if (raw is String) {
+    final match = RegExp(r'^(\d{4})').firstMatch(raw.trim());
+    if (match != null) return int.tryParse(match.group(1)!);
+  }
+  return null;
+}
+
+/// Validates whether a physical on-coin mint mark for [fac] is historically
+/// plausible for [year] and [nacCode] (guards against misflagged source rows).
+@visibleForTesting
+bool catalogMarkIsHistoricallyPlausible(
+  String fac,
+  int? year,
+  String nacCode,
+) {
+  final facUpper = fac.trim().toUpperCase();
+  final parts = nacCode.trim().toUpperCase().split('.');
+  final denomClass = parts.length == 9 ? parts[3].trim() : '';
+  if (year == null) {
+    return const {'P', 'D', 'S', 'O', 'CC', 'W', 'C', 'DD', 'PH'}
+        .contains(facUpper);
+  }
+  switch (facUpper) {
+    case 'P':
+      if (denomClass == '1C') return year == 2017; // Philadelphia cents carry P only in 2017
+      if (year == 1979) return denomClass == '1D'; // 1979 P only on the SBA dollar
+      return year >= 1979 || (year >= 1942 && year <= 1945 && denomClass == '5C');
+    case 'D':
+      return year >= 1906;
+    case 'O':
+      return (year >= 1838 && year <= 1861) || (year >= 1879 && year <= 1909);
+    case 'CC':
+      return (year >= 1870 && year <= 1885) || (year >= 1889 && year <= 1893);
+    case 'C':
+    case 'DD':
+      return year >= 1838 && year <= 1861;
+    case 'W':
+      return year >= 1984;
+    case 'PH':
+      return year >= 1920 && year <= 1941;
+    case 'S':
+      return year >= 1854 && !(year >= 1956 && year <= 1967);
+    default:
+      return false;
+  }
+}
+
+/// Formats the catalog detail modal 'Mint Mark' row without ever leaking
+/// raw booleans ('true'/'false') or unvalidated flag strings.
+@visibleForTesting
+String? formatCatalogMintMarkDisplay(Map<String, dynamic> item) {
+  // P1: explicit clean mint_mark string (forward-compatible with future schema).
+  final explicit = MintHelpers.readMintMark(item);
+  if (explicit.isNotEmpty && _kStrictMintMarkRegex.hasMatch(explicit)) {
+    return explicit;
+  }
+
+  // P2: unknown (null) -> row hidden, never 'No Mint Mark'.
+  final mm = item['mint_mark_on_coin'];
+  if (mm == null) return null;
+
+  // P3: explicit no mint mark on coin.
+  if (mm == false || (mm is String && mm.trim().toLowerCase() == 'false')) {
+    return 'No Mint Mark';
+  }
+
+  // P4: mint mark present on coin -> enforce historical plausibility guard.
+  if (mm == true || (mm is String && mm.trim().toLowerCase() == 'true')) {
+    final fac = _extractCatalogFacCode(item);
+    final year = _extractCatalogYear(item);
+    final nac = item['nac_code']?.toString() ?? '';
+    if (!catalogMarkIsHistoricallyPlausible(fac, year, nac)) {
+      return fac == 'P' ? 'No Mint Mark' : null;
+    }
+    return _kFacToMintMarkDisplay[fac] ?? 'Yes (mint mark on coin)';
+  }
+
+  // P5: strict allow-listed mark pass-through only; reject yes/no/0/1/etc.
+  if (mm is String) {
+    final upper = mm.trim().toUpperCase();
+    if (_kStrictMintMarkRegex.hasMatch(upper)) {
+      return upper;
+    }
+  }
+
+  // P6: fail closed.
+  return null;
+}
+
+/// Pure builder seam converting a public catalog entry map into a wishlist [CoinModel]
+/// with historically plausible mint mark and facility preservation.
+@visibleForTesting
+CoinModel buildCatalogWishlistCoin(
+  Map<String, dynamic> item, {
+  String? idOverride,
+}) {
   final rawYear = item['year']?.toString() ?? '';
-  final rawMint = item['mint_mark']?.toString() ?? '';
   final denom = item['denomination']?.toString() ?? '';
   final name = item['name']?.toString() ?? 'Catalog Coin';
   final series = item['series']?.toString() ?? name;
-  final resolved = MintHelpers.resolveTwoFieldMint(
-    rawMintMark: rawMint,
-    year: rawYear,
-    series: series,
-    denomination: denom,
-  );
+  final rawFacility = MintHelpers.readMintFacility(item);
+  final fac = _extractCatalogFacCode(item);
+  final yearInt = _extractCatalogYear(item);
+  final nac = item['nac_code']?.toString() ?? '';
+  final nacParts = nac.trim().toUpperCase().split('.');
+  final retailerItemNo = nacParts.length == 9 ? nacParts[7] : '';
+  final isPhillyFac =
+      fac == 'P' || rawFacility.toLowerCase().startsWith('philadelphia');
+
+  String mint;
+  String mintMark;
+
+  final explicit = MintHelpers.readMintMark(item);
+  final mm = item['mint_mark_on_coin'];
+  final isFalse =
+      mm == false || (mm is String && mm.trim().toLowerCase() == 'false');
+  final isTrue =
+      mm == true || (mm is String && mm.trim().toLowerCase() == 'true');
+
+  if (explicit.isNotEmpty && _kStrictMintMarkRegex.hasMatch(explicit)) {
+    final resolved = MintHelpers.resolveTwoFieldMint(
+      rawMintMark: explicit,
+      rawMint: rawFacility,
+      year: rawYear,
+      series: series,
+      denomination: denom,
+      retailerItemNo: retailerItemNo,
+    );
+    mint = resolved.mint;
+    mintMark = resolved.mintMark;
+  } else if (isFalse) {
+    if (!isPhillyFac) {
+      // Non-Philadelphia no-mark entries skip the resolver to keep their facility.
+      mint = rawFacility;
+      mintMark = '';
+    } else {
+      final resolved = MintHelpers.resolveTwoFieldMint(
+        rawMintMark: '',
+        rawMint: rawFacility,
+        year: rawYear,
+        series: series,
+        denomination: denom,
+        retailerItemNo: retailerItemNo,
+        catalogPhillyNmm: isPhillyFac,
+      );
+      mint = resolved.mint;
+      mintMark = resolved.mintMark;
+    }
+  } else if (isTrue) {
+    if (!catalogMarkIsHistoricallyPlausible(fac, yearInt, nac)) {
+      if (fac == 'P') {
+        final resolved = MintHelpers.resolveTwoFieldMint(
+          rawMintMark: '',
+          rawMint: rawFacility,
+          year: rawYear,
+          series: series,
+          denomination: denom,
+          retailerItemNo: retailerItemNo,
+          catalogPhillyNmm: true,
+        );
+        mint = resolved.mint;
+        mintMark = resolved.mintMark;
+      } else {
+        // Implausible non-P (e.g. pre-1906 D / post-1909 O): keep facility, blank mark.
+        mint = rawFacility;
+        mintMark = '';
+      }
+    } else {
+      final code = _kFacToMintMarkCode[fac] ?? '';
+      final resolved = MintHelpers.resolveTwoFieldMint(
+        rawMintMark: code,
+        rawMint: rawFacility,
+        year: rawYear,
+        series: series,
+        denomination: denom,
+        retailerItemNo: retailerItemNo,
+      );
+      mint = resolved.mint;
+      mintMark = resolved.mintMark;
+    }
+  } else {
+    // Unknown / null mint_mark_on_coin (coins, banknotes, medals).
+    if (!isPhillyFac) {
+      mint = rawFacility;
+      mintMark = '';
+    } else {
+      final resolved = MintHelpers.resolveTwoFieldMint(
+        rawMintMark: '',
+        rawMint: rawFacility,
+        year: rawYear,
+        series: series,
+        denomination: denom,
+        retailerItemNo: retailerItemNo,
+      );
+      mint = resolved.mint;
+      mintMark = resolved.mintMark;
+    }
+  }
+
   final primaryImg = item['primary_image'] as Map?;
-  final coin = CoinModel(
-    id: 'cat_wish_${DateTime.now().millisecondsSinceEpoch}',
+  return CoinModel(
+    id: idOverride ?? 'cat_wish_${DateTime.now().millisecondsSinceEpoch}',
     year: rawYear == 'Undated' ? '' : rawYear,
-    mint: resolved.mint,
-    mintMark: resolved.mintMark,
+    mint: mint,
+    mintMark: mintMark,
     denomination: denom,
     programSeries: series,
     themeSubject: name,
     imageUrlObverse: primaryImg?['url']?.toString() ?? '',
   );
+}
+
+Future<void> _addCatalogMapToWishlist(
+  BuildContext context,
+  Map<String, dynamic> item,
+) async {
+  final coin = buildCatalogWishlistCoin(item);
+  final name = item['name']?.toString() ?? 'Catalog Coin';
   try {
     await WishlistService.addToWishlist(coin);
   } catch (_) {
