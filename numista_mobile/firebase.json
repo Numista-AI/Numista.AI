@@ -126,7 +126,7 @@
       },
       {
         "source": "/catalog/**",
-        "destination": "/catalog_unknown.html"
+        "destination": "/index.html"
       },
       {
         "source": "/about",

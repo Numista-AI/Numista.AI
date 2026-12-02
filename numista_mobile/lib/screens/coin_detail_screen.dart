@@ -97,6 +97,13 @@ String _fmtDenomination(String raw) {
   return s;
 }
 
+/// Delete confirmation copy. A blank year and denomination becomes "this item".
+String collectionDeletePrompt({required String year, required String denomination}) {
+  final label = '${year.trim()} ${denomination.trim()}'.replaceAll(RegExp(r'\s+'), ' ').trim();
+  final safe = label.isEmpty ? 'this item' : label;
+  return 'Remove "$safe" from your collection? This cannot be undone.';
+}
+
 // ─── Entry point ──────────────────────────────────────────────────────────────
 class CoinDetailScreen extends StatefulWidget {
   final CoinModel coin;
@@ -734,7 +741,7 @@ Write in an engaging, authoritative style like a respected numismatic reference.
         backgroundColor: const Color(0xFF1A1D27),
         title: const Text('Delete Coin', style: TextStyle(color: Colors.white)),
         content: Text(
-          'Remove "${_coin.year} ${_coin.denomination}" from your collection? This cannot be undone.',
+          collectionDeletePrompt(year: _coin.year, denomination: _coin.denomination),
           style: const TextStyle(color: Colors.white70),
         ),
         actions: [

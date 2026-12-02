@@ -326,7 +326,7 @@ class _LoginScreenState extends State<LoginScreen>
                                     SizedBox(height: 2),
                                     Text(
                                       'Independent platform — not affiliated with Numista.com',
-                                      style: TextStyle(color: _grey, fontSize: 12),
+                                      style: TextStyle(color: Color(0xFF475569), fontSize: 12),
                                     ),
                                   ],
                                 ),

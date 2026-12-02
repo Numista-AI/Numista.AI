@@ -1344,7 +1344,7 @@ function renderReceiptsTable(receipts) {
     tr.innerHTML =
       '<td>' + (rec.invoice_date || '&mdash;') + '</td>' +
       '<td>' + escHtml(maskPII(rec.retailer || 'Unknown')) + '</td>' +
-      '<td style="font-family:\'JetBrains Mono\',monospace;font-size:0.78rem;">' + (rec.invoice_number ? escHtml(maskPII(rec.invoice_number)) : '&mdash;') + '</td>' +
+      '<td style="font-family:\'JetBrains Mono\',monospace;font-size:0.78rem;">' + paperTrailInvoiceText(rec.invoice_number) + '</td>' +
       '<td>$' + (rec.total_amount||0).toFixed(2) + '</td>' +
       '<td><span class="linked-badge ' + (linked?'linked':'unlinked') + '">' +
         linked + ' linked' + (unlinkN ? ' &middot; ' + unlinkN + ' unlinked' : '') +
@@ -1465,6 +1465,22 @@ function formatBytes(b) {
 }
 function escHtml(s) {
   return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+// A stored placeholder (&mdash;, &amp;mdash;, or a bare em dash) is empty.
+// escHtml would otherwise show the entity as literal text.
+function isPlaceholderInvoice(value) {
+  if (value == null) return true;
+  const s = String(value).trim();
+  if (!s) return true;
+  const compact = s.replace(/\s+/g, '').toLowerCase();
+  if (compact === '&mdash;' || compact === '&amp;mdash;') return true;
+  if (s === '\u2014') return true;
+  return false;
+}
+function paperTrailInvoiceText(value) {
+  if (isPlaceholderInvoice(value)) return '&mdash;';
+  return escHtml(maskPII(value));
 }
 
 
