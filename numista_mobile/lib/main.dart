@@ -208,7 +208,7 @@ Future<void> main() async {
   // Synchronously parse Front Door URL routes
   bool isPendingDemo = false;
   String? pendingPublicRoute;
-  int initialAuthTab = 0;
+  int initialAuthTab = 1;
   bool showResetForm = false;
 
   if (normalizedPath == '/demo') {

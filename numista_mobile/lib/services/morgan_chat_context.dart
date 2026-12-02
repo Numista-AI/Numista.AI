@@ -3,8 +3,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'dart:convert';
 import '../services/auth_service.dart';
+import '../services/collection_stats_service.dart';
 import '../services/guest_seed_service.dart';
-import '../services/set_expansion_helper.dart';
 import '../utils/sold_item.dart';
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -20,6 +20,11 @@ import '../utils/sold_item.dart';
 class MorganCollectionContext {
   // ── Metrics ──────────────────────────────────────────────────────────────
   final int totalCoins;
+  final int totalOwnedItems;
+  final int ownedCoinLots;
+  final int currencyCount;
+  final int otherItemsCount;
+  final int expandedCoins;
   final double portfolioValue;   // sum of AI Estimated Value
   final double acquisitionCost;  // sum of Cost
   final double profit;           // portfolioValue - acquisitionCost
@@ -41,6 +46,11 @@ class MorganCollectionContext {
 
   const MorganCollectionContext({
     required this.totalCoins,
+    this.totalOwnedItems = 0,
+    this.ownedCoinLots = 0,
+    this.currencyCount = 0,
+    this.otherItemsCount = 0,
+    this.expandedCoins = 0,
     required this.portfolioValue,
     required this.acquisitionCost,
     required this.profit,
@@ -55,7 +65,7 @@ class MorganCollectionContext {
     required this.userName,
   });
 
-  bool get isEmpty => totalCoins == 0;
+  bool get isEmpty => totalOwnedItems == 0 && totalCoins == 0;
 
   // ── Build the system-prompt string (Max ~1,200 tokens) ─────────────────────
   String get systemPrompt {
@@ -82,11 +92,15 @@ Keep responses concise (1-3 short paragraphs max).''';
         ? '+\$${profit.toStringAsFixed(2)}'
         : '-\$${profit.abs().toStringAsFixed(2)}';
 
+    final effectiveTotal = totalOwnedItems > 0 ? totalOwnedItems : totalCoins;
+    final effectiveCoinLots = ownedCoinLots > 0 ? ownedCoinLots : totalCoins;
+
     return '''You are Morgan, an expert AI numismatic guide for Numista.AI.
 You know $userName's coin collection intimately. Here is their current collection summary:
 
 COLLECTION METRICS (GOLDEN SCHEMA VERIFIED):
-  • Total Coins: $totalCoins ($verifiedCount Verified / PCGS/NGC Slabs, $unverifiedCount Self-Entered)
+  • Total Collection Items: $effectiveTotal ($effectiveCoinLots coins, $currencyCount notes, $otherItemsCount other)
+  • Total Coins: $effectiveCoinLots ($verifiedCount Verified / PCGS/NGC Slabs, $unverifiedCount Self-Entered)
   • Estimated Portfolio Value: \$${portfolioValue.toStringAsFixed(2)}
   • Total Acquisition Cost: \$${acquisitionCost.toStringAsFixed(2)}
   • Portfolio P/L: $profitStr
@@ -128,8 +142,14 @@ INSTRUCTIONS & CONSTRAINTS:
         ? '\$${portfolioValue.toStringAsFixed(2).replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (m) => '${m[1]},')}'
         : '\$${portfolioValue.toStringAsFixed(2)}';
 
+    final effectiveTotal = totalOwnedItems > 0 ? totalOwnedItems : totalCoins;
+    final effectiveCoinLots = ownedCoinLots > 0 ? ownedCoinLots : totalCoins;
+    final countSummary = (currencyCount > 0 || otherItemsCount > 0)
+        ? '$effectiveTotal items ($effectiveCoinLots coins, $currencyCount notes, $otherItemsCount other)'
+        : '$effectiveTotal coins';
+
     return "Hi $userName! 👋 I'm Morgan, your AI numismatist. "
-        "You have $totalCoins coins in your collection "
+        "You have $countSummary in your collection "
         "(estimated value: $valStr). "
         "How can I help you today? (Tap 📎 to add coins from a photo.)";
   }
@@ -168,35 +188,98 @@ class MorganChatContextService {
 
   /// Loads and caches the collection context.
   /// Returns an empty context on error (never throws).
-  static Future<MorganCollectionContext> load({bool forceRefresh = false}) async {
-    if (_cache != null && !forceRefresh) return _cache!;
+  static Future<MorganCollectionContext> load({
+    bool forceRefresh = false,
+    FirebaseFirestore? firestore,
+    String? overrideCoinsPath,
+    String? overrideCurrencyPath,
+    String? overrideWorldItemsPath,
+    String? overrideUserName,
+    @visibleForTesting Future<List<Map<String, dynamic>>> Function(String path)? collectionFetcher,
+  }) async {
+    if (_cache != null && !forceRefresh && firestore == null && collectionFetcher == null) {
+      return _cache!;
+    }
 
     User? user;
     try {
       user = FirebaseAuth.instance.currentUser;
     } catch (_) {}
-    final userName = user?.displayName?.split(' ').first ??
+    final userName = overrideUserName ??
+        user?.displayName?.split(' ').first ??
         user?.email?.split('@').first ??
         'there';
 
     final isRealUser = user != null && !user.isAnonymous;
     List<Map<String, dynamic>> docDataList = [];
     List<String> docIdList = [];
+    List<Map<String, dynamic>> currencyDataList = [];
+    int worldDocsCount = 0;
 
-    if (!isRealUser && GuestSeedService.isBrowseDemoMode && GuestSeedService.demoCoinCache.isNotEmpty) {
+    if (firestore == null && collectionFetcher == null && !isRealUser && GuestSeedService.isBrowseDemoMode && GuestSeedService.demoCoinCache.isNotEmpty) {
       docDataList = GuestSeedService.demoCoinCache.map((d) => Map<String, dynamic>.from(d)).toList();
       docIdList = docDataList.asMap().entries.map((e) => 'demo_${e.key}').toList();
-    } else if (user?.isAnonymous == true) {
+    } else if (firestore == null && collectionFetcher == null && user?.isAnonymous == true) {
       _cache = _empty(userName);
       return _cache!;
+    } else if (collectionFetcher != null) {
+      try {
+        final coinsCol = overrideCoinsPath ?? 'users/test/coins';
+        final currencyCol = overrideCurrencyPath ?? 'users/test/currency';
+        final worldCol = overrideWorldItemsPath ?? 'users/test/world_items';
+        final fetched = await Future.wait([
+          collectionFetcher(coinsCol),
+          collectionFetcher(currencyCol),
+          collectionFetcher(worldCol),
+        ]);
+        final liveDocs = fetched[0].where((d) => !isSoldItem(d)).toList();
+        currencyDataList = fetched[1].where((d) => !isSoldItem(d)).toList();
+        worldDocsCount = fetched[2].where((d) => !isSoldItem(d)).length;
+        if (liveDocs.isEmpty && currencyDataList.isEmpty && worldDocsCount == 0) {
+          return _empty(userName);
+        }
+        docDataList = liveDocs;
+        docIdList = liveDocs.asMap().entries.map((e) => (e.value['id'] ?? 'doc_${e.key}').toString()).toList();
+      } catch (e) {
+        debugPrint('[MorganChatContext] Error loading via test fetcher: $e');
+        return _empty(userName);
+      }
     } else {
       try {
-        final snap = await FirebaseFirestore.instance
-            .collection(AuthService.coinsPath)
-            .get();
+        final db = firestore ?? FirebaseFirestore.instance;
+        final coinsCol = overrideCoinsPath ?? AuthService.coinsPath;
+        final currencyCol = overrideCurrencyPath ?? AuthService.currencyPath;
+        final worldCol = overrideWorldItemsPath ?? AuthService.worldItemsPath;
 
-        final liveDocs = snap.docs.where((d) => !isSoldItem(d.data())).toList();
-        if (liveDocs.isEmpty) {
+        Future<QuerySnapshot<Map<String, dynamic>>?> safeGet(String path) async {
+          try {
+            return await db.collection(path).get();
+          } catch (_) {
+            return null;
+          }
+        }
+
+        final snaps = await Future.wait([
+          db.collection(coinsCol).get(),
+          safeGet(currencyCol),
+          safeGet(worldCol),
+        ]);
+
+        final coinsSnap = snaps[0]!;
+        final currencySnap = snaps[1];
+        final worldSnap = snaps[2];
+
+        final liveDocs = coinsSnap.docs.where((d) => !isSoldItem(d.data())).toList();
+        currencyDataList = (currencySnap?.docs ?? [])
+            .map((d) => d.data())
+            .where((d) => !isSoldItem(d))
+            .toList();
+        final worldDocs = (worldSnap?.docs ?? [])
+            .where((d) => !isSoldItem(d.data()))
+            .toList();
+        worldDocsCount = worldDocs.length;
+
+        if (liveDocs.isEmpty && currencyDataList.isEmpty && worldDocsCount == 0) {
           _cache = _empty(userName);
           return _cache!;
         }
@@ -208,6 +291,12 @@ class MorganChatContextService {
         return _cache!;
       }
     }
+
+    final unified = CollectionStatsService.computeUnifiedCounts(
+      coinsDocs: docDataList,
+      currencyDocs: currencyDataList,
+      worldDocsCount: worldDocsCount,
+    );
 
     try {
       double portfolioValue = 0;
@@ -359,11 +448,14 @@ class MorganChatContextService {
         return year.isNotEmpty ? '$year $name' : name;
       }).where((s) => s.trim().isNotEmpty).toList();
 
-      // Use shared expansion helper for accurate totalCoins (Dimes Bug v2.2)
-      final expansion = expandCollection(docDataList, docIdList);
-
-      _cache = MorganCollectionContext(
-        totalCoins: expansion.totalCoins,
+      // Single unified count contract shared with MyCollectionScreen & HomeDashboard (DEC-018 R8)
+      final ctxResult = MorganCollectionContext(
+        totalCoins: unified.totalOwnedItems,
+        totalOwnedItems: unified.totalOwnedItems,
+        ownedCoinLots: unified.ownedCoinLots,
+        currencyCount: unified.currencyCount,
+        otherItemsCount: unified.otherItemsCount,
+        expandedCoins: unified.expandedCoins,
         portfolioValue: portfolioValue,
         acquisitionCost: acquisitionCost,
         profit: portfolioValue - acquisitionCost,
@@ -377,8 +469,10 @@ class MorganChatContextService {
         unverifiedCount: unverifiedCount,
         userName: userName,
       );
-
-      return _cache!;
+      if (firestore == null && collectionFetcher == null) {
+        _cache = ctxResult;
+      }
+      return ctxResult;
     } catch (e) {
       debugPrint('[MorganChatContext] Error loading: $e');
       return _empty(userName);

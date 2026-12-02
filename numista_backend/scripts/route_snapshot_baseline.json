@@ -308,6 +308,17 @@
     ]
   },
   {
+    "path": "/api/auth/welcome-email",
+    "methods": [
+      "POST"
+    ],
+    "name": "send_auth_welcome_email",
+    "tags": [],
+    "dependencies": [
+      "get_current_user"
+    ]
+  },
+  {
     "path": "/api/binder_scans/{user_email}",
     "methods": [
       "GET"
