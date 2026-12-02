@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../services/auth_service.dart';
 import '../services/guest_seed_service.dart';
 import '../services/currency_image_service.dart';
+import '../services/collection_stats_service.dart';
 
 /// ─────────────────────────────────────────────────────────────────────────────
 ///  CurrencyCollectionScreen
@@ -95,6 +96,14 @@ class _CurrencyCollectionScreenState extends State<CurrencyCollectionScreen> {
         final data = d.data();
         return {'id': d.id, ...data};
       }).toList();
+      try {
+        final coinSnap = await FirebaseFirestore.instance.collection(AuthService.coinsPath).get();
+        final legacy = CollectionStatsService.visibleLegacyDocsForTab(
+          'Currency',
+          coinSnap.docs.map((d) => {'id': d.id, ...d.data()}).toList(),
+        );
+        notes.addAll(legacy);
+      } catch (_) {}
       // Sort by Personal Ref # as integer (it's stored as a string like '1', '282', etc.)
       notes.sort((a, b) {
         final aRef = int.tryParse((a['Personal Ref #'] ?? '').toString()) ?? 9999;
