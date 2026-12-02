@@ -23,6 +23,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_ai/firebase_ai.dart';
 import '../config/ai_config.dart';
 import '../utils/numista_error_helper.dart';
+import '../utils/collection_item_labels.dart';
 import '../utils/sell_transfer_access.dart';
 import 'lateral_transfer_screen.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -535,15 +536,7 @@ Write in an engaging, authoritative style like a respected numismatic reference.
     return parts.join(' ');
   }
 
-  String _gradeDescription(String grade) {
-    final g = grade.toUpperCase();
-    if (g.contains('MS-7') || g.contains('MS-6')) return 'exceptional mint-state preservation';
-    if (g.contains('MS')) return 'mint-state condition';
-    if (g.contains('PROOF') || g.contains('PR') || g.contains('PF')) return 'premium proof quality';
-    if (g.contains('AU')) return 'about-uncirculated quality with minimal wear';
-    if (g.contains('VF')) return 'very fine condition';
-    return 'collectible circulated condition';
-  }
+  String _gradeDescription(String grade) => gradeDescription(grade);
 
   // ── Edit mode ──────────────────────────────────────────────────────────────
   void _enterEditMode() {
@@ -1513,7 +1506,21 @@ class _CoinImagePairState extends State<_CoinImagePair> {
   Widget build(BuildContext context) {
     final showFlag = AuthService.isBetaTester;
     final isSet = widget.coin.isSet;
-    return Row(
+    final referenceVisible = showsReferenceImageLabel(
+          hasUserPhoto: _hasUserObv && !_userObvFailed,
+          visibleUrl: _obvUrl,
+          referenceUrl: _refObvUrl,
+        ) ||
+        showsReferenceImageLabel(
+          hasUserPhoto: _hasUserRev && !_userRevFailed,
+          visibleUrl: _revUrl,
+          referenceUrl: _refRevUrl,
+        );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         _CoinImageTile(
@@ -1559,6 +1566,13 @@ class _CoinImagePairState extends State<_CoinImagePair> {
                 : null,
           ),
         ],
+      ],
+        ),
+        if (referenceVisible)
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text(referenceImageLabel, style: TextStyle(fontSize: 11, color: Color(0xFF475569))),
+          ),
       ],
     );
   }
@@ -2123,7 +2137,11 @@ class FinancialsTab extends StatelessWidget {
               _DetailTile(label: 'Retailer',        value: coin.retailer),
             if (coin.retailerItemNo.isNotEmpty)
               _DetailTile(label: 'Item No.',        value: coin.retailerItemNo),
-          if (coin.retailerInvoiceNo.isNotEmpty)
+          if (visibleInvoiceNumber(
+                invoice: coin.retailerInvoiceNo,
+                sku: coin.sku,
+                mintProductId: coin.mintProductId,
+              ) != null)
               _DetailTile(label: 'Invoice No.',     value: coin.retailerInvoiceNo),
           ]),
 
@@ -2593,7 +2611,12 @@ class _ProvenanceTabState extends State<ProvenanceTab> {
     final hasImportSource = !hasScanOrigin &&
         (coin.sourceFile.isNotEmpty || batchLabel.isNotEmpty);
     final hasPaperTrail  = coin.receiptId.isNotEmpty;
-    final hasAny = hasAcquisition || hasCert || hasStorage || hasNotes ||
+    final addedSentence = provenanceAddedSentence(
+      added: coin.timestamp,
+      purchaseDate: coin.purchaseDate,
+      source: coin.source,
+    );
+    final hasAny = addedSentence != null || hasAcquisition || hasCert || hasStorage || hasNotes ||
         hasRef || hasDesc || hasScanOrigin || hasImportSource || hasPaperTrail;
 
     return SingleChildScrollView(
@@ -2601,6 +2624,12 @@ class _ProvenanceTabState extends State<ProvenanceTab> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (addedSentence != null)
+            _ProvenanceRow(
+              icon: Icons.event_available_outlined,
+              label: 'Added',
+              value: addedSentence,
+            ),
 
           // ── Acquisition / Purchase Record ───────────────────────────────
           if (hasAcquisition) ...[
@@ -2651,7 +2680,11 @@ class _ProvenanceTabState extends State<ProvenanceTab> {
                           : '\$${coin.totalLandedOrderCost.toStringAsFixed(2)}',
                     ),
                   ],
-                  if (coin.retailerInvoiceNo.isNotEmpty)
+                  if (visibleInvoiceNumber(
+                        invoice: coin.retailerInvoiceNo,
+                        sku: coin.sku,
+                        mintProductId: coin.mintProductId,
+                      ) != null)
                     _ProvenanceRow(
                       icon: Icons.receipt_outlined,
                       label: 'Invoice No.',
@@ -3152,7 +3185,7 @@ class _AiInsightsTab extends StatelessWidget {
                 Row(children: [
                   Icon(Icons.auto_awesome, size: 14, color: _kAccent(context)),
                   SizedBox(width: 6),
-                  Text('Gemini 3.8 Flash • AI Numismatic Deepdive',
+                  Text('AI Numismatic Deepdive',
                     style: TextStyle(fontSize: 11, color: _kAccent(context), fontWeight: FontWeight.w600)),
                 ]),
                 const SizedBox(height: 12),
