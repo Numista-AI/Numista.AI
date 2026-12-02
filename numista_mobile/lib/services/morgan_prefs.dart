@@ -89,6 +89,19 @@ class MorganPrefs {
     return raw.split(' ').first;
   }
 
+  // ── Intro video (Demo Vault, until played or dismissed) ─────────────────────
+  static const String introVideoSeenKey = 'morgan_intro_video_seen_v1';
+
+  static Future<bool> isIntroVideoSeen() async {
+    final p = await SharedPreferences.getInstance();
+    return p.getBool(introVideoSeenKey) ?? false;
+  }
+
+  static Future<void> markIntroVideoSeen() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setBool(introVideoSeenKey, true);
+  }
+
   /// Clears all Morgan preferences for this user.
   /// Safe to call from user-facing settings (not restricted to debug mode).
   static Future<void> clearAll() async {
@@ -98,5 +111,6 @@ class MorganPrefs {
     for (final k in keys) {
       await p.remove(k);
     }
+    await p.remove(introVideoSeenKey);
   }
 }

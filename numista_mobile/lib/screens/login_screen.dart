@@ -13,6 +13,7 @@ import 'privacy_screen.dart';
 import 'terms_screen.dart';
 import 'public_info_screens.dart';
 import '../widgets/auth_gate.dart';
+import '../widgets/morgan_intro_video.dart';
 import '../widgets/morgan_owl_avatar.dart';
 import '../theme/numista_theme.dart';
 
@@ -361,6 +362,14 @@ class _LoginScreenState extends State<LoginScreen>
                       ),
                     ),
 
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(24, 20, 24, 0),
+                      child: MorganIntroVideo(
+                        surface: MorganIntroVideoSurface.landing,
+                        variant: MorganIntroVideoVariant.compact,
+                      ),
+                    ),
+
                     // ── Auth form ──────────────────────────────────────────
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
@@ -470,6 +479,15 @@ class _LoginScreenState extends State<LoginScreen>
                 ],
               ),
             )),
+
+            const Align(
+              alignment: Alignment.centerLeft,
+              child: MorganIntroVideo(
+                surface: MorganIntroVideoSurface.landing,
+                variant: MorganIntroVideoVariant.inline,
+                maxWidth: 220,
+              ),
+            ),
 
             const SizedBox(height: 32),
 

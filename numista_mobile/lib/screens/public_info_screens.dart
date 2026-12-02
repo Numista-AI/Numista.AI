@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../services/guest_seed_service.dart';
 import '../services/stripe_service.dart';
 import '../widgets/auth_gate.dart';
+import '../widgets/morgan_intro_video.dart';
 
 /// Clean public shell providing branded informational views (/about, /features, /pricing, /faq).
 class PublicInfoShell extends StatelessWidget {
@@ -318,13 +319,7 @@ class _FeaturesView extends StatelessWidget {
           desc: 'One-tap link to search recent eBay sold listings for any coin in your collection.',
         ),
         const SizedBox(height: 16),
-        _featureItem(
-          icon: Icons.chat_bubble_outline_rounded,
-          title: 'Morgan Numismatic Assistant',
-          status: 'AVAILABLE NOW',
-          statusColor: const Color(0xFF059669),
-          desc: 'An AI assistant to help research coin history, metal compositions, mintage statistics, and collection details.',
-        ),
+        _morganFeatureRow(context),
         const SizedBox(height: 16),
         _featureItem(
           icon: Icons.verified_user_outlined,
@@ -344,6 +339,50 @@ class _FeaturesView extends StatelessWidget {
         const SizedBox(height: 32),
         _actionRow(context),
       ],
+    );
+  }
+
+  Widget _morganFeatureRow(BuildContext context) {
+    final item = _featureItem(
+      icon: Icons.chat_bubble_outline_rounded,
+      title: 'Morgan Numismatic Assistant',
+      status: 'AVAILABLE NOW',
+      statusColor: const Color(0xFF059669),
+      desc: 'An AI assistant to help research coin history, metal compositions, mintage statistics, and collection details.',
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth >= 720) {
+          return IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: item),
+                const SizedBox(width: 16),
+                const SizedBox(
+                  width: 168,
+                  child: MorganIntroVideo(
+                    surface: MorganIntroVideoSurface.features,
+                    variant: MorganIntroVideoVariant.inline,
+                    maxWidth: 168,
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            item,
+            const SizedBox(height: 12),
+            const MorganIntroVideo(
+              surface: MorganIntroVideoSurface.features,
+              variant: MorganIntroVideoVariant.compact,
+            ),
+          ],
+        );
+      },
     );
   }
 

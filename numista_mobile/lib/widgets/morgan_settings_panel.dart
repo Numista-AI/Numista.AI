@@ -178,7 +178,7 @@ Future<void> showMorganConsentModalIfNeeded(BuildContext context) async {
             constraints: const BoxConstraints(maxWidth: 460),
             child: const Text(
               'Morgan can read which screen you are on and listen to your voice '
-              'so she can click buttons and guide you hands-free. Your collection '
+              'so he can click buttons and guide you hands-free. Your collection '
               'stays private to your account, and sensitive pages (Estate Planning '
               '& Transfer PINs) are never photographed. You can turn Screen Vision '
               'or Voice on or off anytime in Settings.',
