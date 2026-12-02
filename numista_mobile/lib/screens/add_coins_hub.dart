@@ -33,6 +33,16 @@ import '../services/camera_recovery_service.dart';
 import '../services/guest_seed_service.dart';
 import '../utils/numista_error_helper.dart';
 
+/// Camera failures should tell the user they can upload a photo instead.
+String cameraErrorWithUploadHint(String message) {
+  final trimmed = message.trim();
+  if (trimmed.toLowerCase().contains('upload')) return trimmed;
+  if (trimmed.isEmpty) {
+    return 'No camera found on this device — upload a photo file instead.';
+  }
+  return '$trimmed Upload a photo file instead.';
+}
+
 /// Builds the path for the bulk import add_coins.html page, passing ?mode=, ?from=, and ?api= if non-standard.
 String buildAddCoinsHtmlPath(
   String email, {
@@ -493,6 +503,19 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
 
   // ─── Automated Ingestion Logic ───────────────────────────────────────────
 
+
+  void _showPhotoSavedDialog() {
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => PhotoIdSavedDialog(
+        onViewCollection: widget.onNavigate == null
+            ? null
+            : () => widget.onNavigate!('My Collection'),
+      ),
+    );
+  }
 
   void _showSuccessDialog(int totalItems) {
     if (!mounted) return;
@@ -1089,7 +1112,11 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
               SliverToBoxAdapter(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  children: entryCards,
+                  // One menu at a time: the quick-add cards OR the method tabs, not both stacked.
+                  children: [
+                    entryCards.first,
+                    entryCards.last,
+                  ],
                 ),
               ),
               SliverToBoxAdapter(
@@ -1488,11 +1515,13 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
                       children: [
                         const Icon(Icons.bolt, color: Color(0xFFF0C040), size: 24),
                         const SizedBox(width: 8),
-                        Text(
-                          'High-Speed Parallel Ingestion',
-                          style: TextStyle(color: _isDark ? Colors.white : const Color(0xFF0F172A), fontWeight: FontWeight.bold, fontSize: 16),
+                        Expanded(
+                          child: Text(
+                            'High-Speed Parallel Ingestion',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: _isDark ? Colors.white : const Color(0xFF0F172A), fontWeight: FontWeight.bold, fontSize: 16),
+                          ),
                         ),
-                        const Spacer(),
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                           decoration: BoxDecoration(
@@ -5478,7 +5507,10 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
         _camError = null;
       });
     } catch (e) {
-      setState(() => _camError = NumistaErrorHelper.toUserFriendly(e));
+      final friendly = NumistaErrorHelper.toUserFriendly(e);
+      setState(() => _camError = source == ImageSource.camera
+          ? cameraErrorWithUploadHint(friendly)
+          : friendly);
     }
   }
 
@@ -5732,9 +5764,9 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
           _camSaving = false;
         });
 
-        // Show a nice success dialog
+        // Photo ID writes the coin immediately. Do not say it went to Review Hub.
         if (mounted) {
-          _showSuccessDialog(1);
+          _showPhotoSavedDialog();
           _resetCameraScanner();
         }
       } else {

@@ -7,6 +7,59 @@ import 'morgan_guide_flow.dart';
 ///   • count > 0  — success: coins found, sent to Review Hub
 ///   • count == 0 — soft failure: AI processed the file but found no coin items
 ///                  (common for non-coin invoices, scanned images with no text, etc.)
+/// Shown after Confirm & Save on a coin photo. The coin is already in the collection.
+class PhotoIdSavedDialog extends StatelessWidget {
+  final VoidCallback? onViewCollection;
+
+  const PhotoIdSavedDialog({super.key, this.onViewCollection});
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF1E293B) : Colors.white;
+    final text = isDark ? Colors.white : const Color(0xFF0F172A);
+    final subtext = isDark ? Colors.white70 : const Color(0xFF0F172A).withAlpha(180);
+
+    return AlertDialog(
+      backgroundColor: bg,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      title: Row(
+        children: [
+          const Icon(Icons.check_circle_rounded, color: Color(0xFF22C55E), size: 28),
+          const SizedBox(width: 12),
+          Text(
+            'Saved to your collection',
+            style: TextStyle(color: text, fontWeight: FontWeight.bold, fontSize: 18),
+          ),
+        ],
+      ),
+      content: Text(
+        'This coin is saved now. It shows up in My Collection right away.',
+        style: TextStyle(color: subtext, height: 1.5),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text('Add more', style: TextStyle(color: subtext)),
+        ),
+        if (onViewCollection != null)
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(context);
+              onViewCollection!();
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFF63366),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            child: const Text('View collection'),
+          ),
+      ],
+    );
+  }
+}
+
 class ExtractionSuccessDialog extends StatelessWidget {
   final int count;
   final VoidCallback onGoToReview;

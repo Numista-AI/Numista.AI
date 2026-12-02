@@ -58,7 +58,7 @@ Future<CameraCaptureResult?> capturePhotoPlatform(BuildContext context) async {
     if (errStr.contains('permission') || errStr.contains('notallowed') || errStr.contains('denied')) {
       errorMessage = 'Camera access was denied. Please allow camera permissions in your browser settings.';
     } else {
-      errorMessage = "We couldn't find a camera on this device.";
+      errorMessage = "We couldn't find a camera on this device — upload a photo file instead.";
     }
     if (dialogSetState != null) {
       dialogSetState!(() {});

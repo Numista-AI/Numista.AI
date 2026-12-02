@@ -25,10 +25,10 @@ String? extractInitialNac(Uri uri) {
       ? path.substring(0, path.length - 1)
       : path;
 
-  if (normalizedPath == '/catalog' || path.startsWith('/catalog/')) {
+  if (normalizedPath == '/catalog' || normalizedPath.startsWith('/catalog/')) {
     String? initialNacCode;
-    if (path.startsWith('/catalog/')) {
-      final sub = path.substring('/catalog/'.length).trim();
+    if (normalizedPath.startsWith('/catalog/')) {
+      final sub = normalizedPath.substring('/catalog/'.length).trim();
       if (sub.isNotEmpty) {
         try {
           initialNacCode = Uri.decodeComponent(sub);
