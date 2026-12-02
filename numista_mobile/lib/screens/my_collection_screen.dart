@@ -1221,10 +1221,15 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
     return copy;
   }
 
-  List<QueryDocumentSnapshot> _filtered(List<QueryDocumentSnapshot> docs) {
+  List<QueryDocumentSnapshot> _filtered(
+    List<QueryDocumentSnapshot> docs, {
+    bool hideSetMembers = true,
+  }) {
     // Option A: individual set-member coins are hidden from the default grid.
     // Only the parent SET card is shown. When actively searching, ALL coins
     // (including set members) are revealed so Morgan/AI never misses them.
+    // The Coins-only header total passes hideSetMembers: false so its dollar
+    // matches the All-tab Coins tile, which prices set members too.
     final List<QueryDocumentSnapshot> visible = docs.where((doc) {
       final m = (doc.data() as Map<String, dynamic>?) ?? {};
       if (m.isEmpty) return false;
@@ -1233,7 +1238,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
       final itemType = m['item_type']?.toString().toLowerCase().trim() ?? '';
       final isSupply = m['is_supply'] == true || itemType == 'supply';
       if (isSupply) return false;
-      if (_searchQuery.isNotEmpty) return true;
+      if (_searchQuery.isNotEmpty || !hideSetMembers) return true;
       final parentSetId = m['parent_set_id']?.toString() ?? '';
       return parentSetId.isEmpty;
     }).toList();
@@ -1438,7 +1443,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                         const SizedBox(width: 12),
                         Expanded(
                           child: HeaderStatsBar(
-                            docs: _sorted(_filtered(_cachedCoinsDocs))
+                            docs: _sorted(_filtered(_cachedCoinsDocs, hideSetMembers: false))
                                 .where((d) => CollectionStatsService.isOwnedCoinOrSetDoc(
                                       (d.data() as Map<String, dynamic>?) ?? {},
                                     ))
@@ -1476,7 +1481,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                       if (_currentTab == 'Coins' && _cachedCoinsDocs.isNotEmpty) ...[
                         const SizedBox(height: 6),
                         HeaderStatsBar(
-                          docs: _sorted(_filtered(_cachedCoinsDocs))
+                          docs: _sorted(_filtered(_cachedCoinsDocs, hideSetMembers: false))
                               .where((d) => CollectionStatsService.isOwnedCoinOrSetDoc(
                                     (d.data() as Map<String, dynamic>?) ?? {},
                                   ))
@@ -1751,78 +1756,77 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                         final coinsCount = coinsDocs.isNotEmpty
                             ? portfolioTotals.coins.itemCount
                             : ((stats['coin_count'] as num?)?.toInt() ?? 0);
-                        final coinsValue = coinsDocs.isNotEmpty
-                            ? portfolioTotals.coins.portfolioValue
-                            : ((stats['est_value'] as num?)?.toDouble() ?? 0.0);
 
                         final currencyCount = portfolioTotals.currency.itemCount;
                         final otherItemsCount = coinsDocs.isNotEmpty
                             ? portfolioTotals.other.itemCount
                             : worldDocs.length;
 
-                        final currencyValue = portfolioTotals.currency.portfolioValue;
-                        final worldValue = portfolioTotals.other.portfolioValue;
                         final hasLiveDocs = coinsDocs.isNotEmpty || currencyDocs.isNotEmpty || worldDocs.isNotEmpty;
                         final grandTotalValue = hasLiveDocs
                             ? portfolioTotals.portfolioValue
                             : ((stats['est_value'] as num?)?.toDouble() ?? 0.0);
 
-                        // Merge and map for the combined additions feed
-                        final coinItems = coinsDocs.map((doc) {
-                          final data = doc.data();
+                        // Recent additions use the same owned set as the tiles.
+                        // Sold, supply, and transferred records are the extras the
+                        // old "N of …" count kept and the tiles already left out.
+                        DateTime? readAdded(Map<String, dynamic> data) {
                           final addedTs = data['Added'] ?? data['timestamp'] ?? data['created_at'];
-                          DateTime? addedDate;
-                          if (addedTs is Timestamp) {
-                            addedDate = addedTs.toDate();
-                          } else if (addedTs is String) {
-                            addedDate = DateTime.tryParse(addedTs);
-                          }
-                          final title = TextSanitizer.fixMojibake(collectionCardDisplayTitle(data));
-                          final displayValue = CollectionStatsService.ownedItemPrice(data).amount;
+                          if (addedTs is Timestamp) return addedTs.toDate();
+                          if (addedTs is String) return DateTime.tryParse(addedTs);
+                          return null;
+                        }
 
-                          return UnifiedCollectionItem(
-                            title: title,
+                        final coinItems = <UnifiedCollectionItem>[];
+                        for (final doc in coinsDocs) {
+                          final data = doc.data();
+                          if (CollectionStatsService.isExcludedFromOwnedTotals(data)) continue;
+                          final price = CollectionStatsService.ownedItemPrice(data);
+                          coinItems.add(UnifiedCollectionItem(
+                            title: TextSanitizer.fixMojibake(collectionCardDisplayTitle(data)),
                             category: 'Coin',
                             emoji: '🪙',
                             country: data['Country']?.toString() ?? 'US',
-                            dateAdded: addedDate,
-                            value: displayValue,
-                          );
-                        }).toList();
+                            dateAdded: readAdded(data),
+                            value: price.amount,
+                            valueIsAiEstimate: price.usedAiEstimate,
+                            rawData: {'id': doc.id, ...data},
+                          ));
+                        }
 
-                        final currencyItems = currencyDocs.map((doc) {
+                        final currencyItems = <UnifiedCollectionItem>[];
+                        for (final doc in currencyDocs) {
                           final data = doc.data();
-                          final addedTs = data['Added'] ?? data['created_at'] ?? data['timestamp'];
-                          DateTime? addedDate;
-                          if (addedTs is Timestamp) {
-                            addedDate = addedTs.toDate();
-                          } else if (addedTs is String) {
-                            addedDate = DateTime.tryParse(addedTs);
-                          }
-                          return UnifiedCollectionItem(
+                          if (CollectionStatsService.isExcludedFromOwnedTotals(data)) continue;
+                          final price = CollectionStatsService.ownedItemPrice(data);
+                          currencyItems.add(UnifiedCollectionItem(
                             title: data['Description']?.toString() ?? 'Banknote',
                             category: 'Currency',
                             emoji: '💵',
                             country: data['Country']?.toString() ?? 'US',
-                            dateAdded: addedDate,
-                            value: _parseNumber(data['Cost']),
-                            // Carry full doc data for cache-first tap navigation.
+                            dateAdded: readAdded(data),
+                            value: price.amount,
+                            valueIsAiEstimate: price.usedAiEstimate,
                             rawData: {'id': doc.id, ...data},
-                          );
-                        }).toList();
+                          ));
+                        }
 
-                        final worldItemsList = worldDocs.map((item) {
-                          return UnifiedCollectionItem(
+                        final worldItemsList = <UnifiedCollectionItem>[];
+                        for (final item in worldDocs) {
+                          final data = item.toFirestore();
+                          if (CollectionStatsService.isExcludedFromOwnedTotals(data)) continue;
+                          final price = CollectionStatsService.ownedItemPrice(data);
+                          worldItemsList.add(UnifiedCollectionItem(
                             title: item.name.isNotEmpty ? item.name : 'World Item',
                             category: 'World & Specialty',
                             emoji: item.itemCategory.emoji,
                             country: item.country,
                             dateAdded: item.createdAt,
-                            value: item.estimatedValue ?? 0.0,
-                            // Carry the WorldItem for cache-first tap navigation.
+                            value: price.amount,
+                            valueIsAiEstimate: price.usedAiEstimate,
                             worldItem: item,
-                          );
-                        }).toList();
+                          ));
+                        }
 
                         // Combine and sort by date added, newest first
                         final combinedItems = [...coinItems, ...currencyItems, ...worldItemsList];
@@ -1837,6 +1841,15 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                         final recentAdditions = combinedItems.take(10).toList();
                         final allTabCurrencyFmt =
                             intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2);
+                        // Tile subtitles name one bucket. "Coins only" is the coins
+                        // subtotal, never the grand total that also holds notes and medals.
+                        String bucketLine(TabPortfolioTotals tab) {
+                          final money = allTabCurrencyFmt.format(tab.portfolioValue);
+                          if (tab.retailValue <= 0 && tab.aiEstimateValue > 0) {
+                            return '${tab.label} · AI estimate $money';
+                          }
+                          return '${tab.label} · $money';
+                        }
 
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1866,7 +1879,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                                   'Coins',
                                   'COIN COLLECTION',
                                   '$coinsCount ${coinsCount == 1 ? 'Item' : 'Items'}',
-                                  'Coins only · ${allTabCurrencyFmt.format(coinsValue)}${portfolioTotals.coins.aiEstimateValue > 0 ? ' · AI estimate' : ''}',
+                                  bucketLine(portfolioTotals.coins),
                                   Icons.monetization_on_rounded,
                                   Colors.amber,
                                 ),
@@ -1874,7 +1887,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                                   'Currency',
                                   'PAPER BANKNOTES',
                                   '$currencyCount ${currencyCount == 1 ? 'Item' : 'Items'}',
-                                  'Banknotes only · ${allTabCurrencyFmt.format(currencyValue)}${portfolioTotals.currency.aiEstimateValue > 0 ? ' · AI estimate' : ''}',
+                                  bucketLine(portfolioTotals.currency),
                                   Icons.money_rounded,
                                   Colors.green,
                                 ),
@@ -1882,7 +1895,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                                   'Non-Legal Tender',
                                   'OTHER ITEMS',
                                   '$otherItemsCount ${otherItemsCount == 1 ? 'Item' : 'Items'}',
-                                  'Other items only · ${allTabCurrencyFmt.format(worldValue)}${portfolioTotals.other.aiEstimateValue > 0 ? ' · AI estimate' : ''}',
+                                  bucketLine(portfolioTotals.other),
                                   Icons.language_rounded,
                                   Colors.teal,
                                 ),
@@ -1971,7 +1984,9 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                               final item = recentAdditions[index];
                               final isCurrency  = item.category == 'Currency';
                               final isWorldItem = item.category == 'World & Specialty';
-                              final isTappable  = isCurrency || isWorldItem;
+                              final coinData = item.rawData;
+                              final isCoin = !isCurrency && !isWorldItem && coinData != null;
+                              final isTappable  = isCurrency || isWorldItem || isCoin;
 
                               return Card(
                                 color: _surface,
@@ -1982,13 +1997,23 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                                 ),
                                 clipBehavior: Clip.antiAlias,
                                 child: InkWell(
+                                  key: Key('recent_addition_${coinData?['id'] ?? item.title}'),
                                   borderRadius: BorderRadius.circular(8),
                                   onTap: isTappable
                                       ? () {
                                           if (isCurrency) {
                                             _openCurrencyDetail(context, item);
-                                          } else {
+                                          } else if (isWorldItem) {
                                             _openWorldItemDetail(context, item);
+                                          } else if (coinData != null) {
+                                            final coinId = coinData['id']?.toString() ?? '';
+                                            final snap = _cachedCoinsDocs.where((d) => d.id == coinId).firstOrNull;
+                                            _openCoinDetails(
+                                              coinId: coinId,
+                                              data: coinData,
+                                              snapshot: snap,
+                                              docs: const [],
+                                            );
                                           }
                                         }
                                       : null,
@@ -2012,6 +2037,17 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                                             fontSize: 13,
                                           ),
                                         ),
+                                        if (item.valueIsAiEstimate) ...[
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            'AI estimate',
+                                            style: TextStyle(
+                                              color: const Color(0xFFD97706),
+                                              fontWeight: FontWeight.w700,
+                                              fontSize: 11,
+                                            ),
+                                          ),
+                                        ],
                                         if (isTappable) ...[
                                           SizedBox(width: 4),
                                           Icon(Icons.chevron_right_rounded, color: _subtext, size: 18),
@@ -5067,9 +5103,10 @@ class UnifiedCollectionItem {
   final String country;
   final DateTime? dateAdded;
   final double value;
+  final bool valueIsAiEstimate;
 
-  /// Full Firestore document data — populated for Currency items so the
-  /// All-view tap handler can open NoteDetailDialog without re-fetching.
+  /// Full Firestore document data — populated so a tap opens that record
+  /// without a second read. Coins and currency both carry it.
   final Map<String, dynamic>? rawData;
 
   /// The saved WorldItem object — populated for World & Specialty items so the
@@ -5083,6 +5120,7 @@ class UnifiedCollectionItem {
     required this.country,
     this.dateAdded,
     required this.value,
+    this.valueIsAiEstimate = false,
     this.rawData,
     this.worldItem,
   });

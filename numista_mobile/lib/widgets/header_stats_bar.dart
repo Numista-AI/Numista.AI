@@ -6,6 +6,13 @@ import '../services/batch_valuation_service.dart';
 import '../services/set_expansion_helper.dart';
 import '../services/collection_stats_service.dart';
 
+/// "AI estimate" is attached only when the coins-only figure itself is the
+/// estimate. A mixed retail + estimate total stays one unlabeled number.
+String _coinsOnlyAiSuffix(double retailSum, double aiEstimatedSum) {
+  if (retailSum <= 0 && aiEstimatedSum > 0) return ' · AI estimate';
+  return '';
+}
+
 /// 4-Fact Responsive Header Stats Bar for Desktop Web
 /// Displays:
 /// 1. Count (with dynamic filter context)
@@ -408,7 +415,7 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
                     if (retailCount > 0 || estimatedCount > 0) ...[
                       const SizedBox(width: 4),
                       Text(
-                        '(${intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2).format(retailSum + aiEstimatedSum)}${aiEstimatedSum > 0 ? ' · AI estimate' : ''})',
+                        '(${intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2).format(retailSum + aiEstimatedSum)}${_coinsOnlyAiSuffix(retailSum, aiEstimatedSum)})',
                         style: const TextStyle(fontSize: 8, color: _kSubtext),
                       ),
                     ],
@@ -433,9 +440,9 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
                 const SizedBox(height: 2),
                 Text(
                   retailCount > 0
-                      ? '${intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2).format(retailSum + aiEstimatedSum)} ($retailCount/$totalDocs)${aiEstimatedSum > 0 ? ' · AI estimate' : ''}'
+                      ? '${intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2).format(retailSum + aiEstimatedSum)} ($retailCount/$totalDocs)${_coinsOnlyAiSuffix(retailSum, aiEstimatedSum)}'
                       : (estimatedCount > 0
-                          ? '${intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2).format(retailSum + aiEstimatedSum)} ($estimatedCount/$totalDocs)${aiEstimatedSum > 0 ? ' · AI estimate' : ''}'
+                          ? '${intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2).format(retailSum + aiEstimatedSum)} ($estimatedCount/$totalDocs)${_coinsOnlyAiSuffix(retailSum, aiEstimatedSum)}'
                           : 'Pending ($totalDocs)'),
                   style: const TextStyle(
                     fontSize: 12,
