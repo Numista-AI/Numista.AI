@@ -642,13 +642,10 @@ def enrich_us_mint_item(item: Dict[str, Any]) -> Dict[str, Any]:
             if not item.get("item_number"):
                 item["item_number"] = sku_code
 
-        # If mint facility is recorded, note in Personal Notes if not already present
+        # Mint facility is app-generated. Keep it off the user's own notes.
         facility = catalog_match.get("mint_facility", "")
         if facility:
-            existing_notes = str(item.get("Personal Notes") or "").strip()
-            facility_note = f"Mint Facility: {facility}"
-            if facility_note not in existing_notes:
-                item["Personal Notes"] = f"{existing_notes} | {facility_note}".strip(" |")
+            item["mint_facility_note"] = f"Mint Facility: {facility}"
 
         # Pack Quantity Expansion (C1, C2, B1, B2, B4)
         pack_qty = catalog_match.get("pack_quantity")

@@ -74,7 +74,8 @@ def test_enrich_us_mint_item_26xl_invoice_line():
     assert enriched["Strike Type"] == "Reverse Proof"
     assert enriched["Condition"] == "Reverse Proof"
     assert enriched["Metal Content"] == "99.9% Silver"
-    assert "Philadelphia (P)" in enriched["Personal Notes"]
+    assert enriched.get("Personal Notes") in (None, "")
+    assert "Philadelphia (P)" in enriched.get("mint_facility_note", "")
 
 
 def test_enrich_us_mint_item_with_code_in_description():

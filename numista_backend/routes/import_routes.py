@@ -34,6 +34,7 @@ def _read_spreadsheet_bytes(contents: bytes, filename: str) -> pd.DataFrame:
     else:
         return pd.read_csv(io.BytesIO(contents))
 
+from services.import_quality import finalize_import_coin, import_destination
 from services.denomination_normalizer import (
     normalize_denomination,
     infer_denomination_from_program,
@@ -213,6 +214,8 @@ async def import_spreadsheet(
         if norm_prog:
             norm_coin["program_series"] = norm_prog
 
+        norm_coin = finalize_import_coin(norm_coin, raw_row)
+
         cert = str(norm_coin.get("cert_number") or norm_coin.get("cert") or "").strip().lower()
         year = str(norm_coin.get("year") or "").strip()
         from services.mint_helpers import resolve_two_field_mint
@@ -324,14 +327,27 @@ async def commit_batch(req: CommitBatchRequest, user: Dict[str, Any] = Depends(g
             coin_data["imported_at"] = datetime.now(timezone.utc).isoformat()
             coin_data["import_session_id"] = req.import_session_id
 
-            from services.duplicate_check import check_and_flag_duplicate
+            from services.duplicate_check import check_and_flag_duplicate, flag_shared_mint_item_number
             check_and_flag_duplicate(coins_ref, coin_data)
+            try:
+                existing_records = []
+                for existing in coins_ref.stream():
+                    payload = existing.to_dict() or {}
+                    payload["id"] = existing.id
+                    existing_records.append(payload)
+                flag_shared_mint_item_number(existing_records, coin_data)
+            except Exception as dup_exc:
+                logger.warning(f"Manual item-number duplicate check skipped: {dup_exc}")
+
+            coin_data = finalize_import_coin(coin_data)
 
             # Route by item_type to canonical collection (AI-3)
             _it = str(coin_data.get("item_type") or coin_data.get("Item Type") or "coin").strip().lower()
-            if _it == "paper_currency":
+            destination = import_destination(_it)
+            owner = user_id
+            if destination == "currency":
                 target_col = db.collection(f"users/{owner}/currency")
-            elif _it in ("medal", "token", "bar", "exonumia", "other"):
+            elif destination == "world_items":
                 target_col = db.collection(f"users/{owner}/world_items")
             else:
                 target_col = coins_ref
