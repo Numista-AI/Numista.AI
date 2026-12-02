@@ -518,6 +518,10 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
     );
   }
 
+  // Review Hub only. Nothing in this screen sends items there today
+  // (spreadsheet and invoice import use add_coins.html). Direct saves use
+  // _showPhotoSavedDialog.
+  // ignore: unused_element
   void _showSuccessDialog(int totalItems) {
     if (!mounted) return;
     showDialog(
@@ -613,7 +617,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
           TextButton(
             onPressed: () {
               Navigator.pop(context);
-              _showSuccessDialog(1);
+              _showPhotoSavedDialog();
             },
             child: Text('Keep on Wishlist', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? Colors.white54 : const Color(0xFF5A5C69))),
           ),
@@ -623,7 +627,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
               await WishlistService.removeFromWishlist(item.id);
               if (mounted) {
                 navigator.pop();
-                _showSuccessDialog(1);
+                _showPhotoSavedDialog();
               }
             },
             style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFF63366)),
@@ -1104,27 +1108,26 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
       );
     }
 
+    // The short list is not in this tree. The tab panel replaces it.
     return SafeArea(
       child: Stack(
         children: [
-          NestedScrollView(
-            controller: _nestedScrollController,
-            headerSliverBuilder: (context, innerBoxIsScrolled) => [
-              SliverToBoxAdapter(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  // One menu at a time: the quick-add cards OR the method tabs, not both stacked.
-                  children: [
-                    entryCards.first,
-                    entryCards.last,
-                  ],
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildHeader(context),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  key: const Key('back_to_short_add_list'),
+                  onPressed: () => setState(() => _showMoreWays = false),
+                  icon: const Icon(Icons.arrow_back, size: 20),
+                  label: const Text('Fewer ways to add'),
                 ),
               ),
-              SliverToBoxAdapter(
-                child: _buildTabBar(),
-              ),
-            ],
-            body: TabBarView(
+              _buildTabBar(),
+              Expanded(
+                child: TabBarView(
               controller: _tabController,
               children: [
                 // ITEM 9: Tab order matches priority: upload → camera → manual → cert → sku → roll → world → set
@@ -1192,7 +1195,9 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
                 _buildWorldItemsTab(),
                 _buildMintSetTab(),
               ],
-            ),
+                ),
+              ),
+            ],
           ),
           if (_isProcessing) _buildProcessingOverlay(),
         ],
@@ -5496,7 +5501,10 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
 
   // ─── Quick Camera Scanner Logic & UI ────────────────────────────────────────
 
+  bool _camSlotIsObverse = true;
+
   Future<void> _pickCamImage(bool isObverse, ImageSource source) async {
+    _camSlotIsObverse = isObverse;
     try {
       Uint8List? bytes;
       String? name;
@@ -5868,6 +5876,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
                     Center(
                       child: Image.memory(
                         bytes,
+                        key: Key(isObverse ? 'cam_front_image' : 'cam_back_image'),
                         fit: BoxFit.contain,
                       ),
                     )
@@ -5931,6 +5940,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
             SizedBox(
               height: 48,
               child: TextButton.icon(
+                key: Key(isObverse ? 'cam_upload_front' : 'cam_upload_back'),
                 onPressed: () => _pickCamImage(isObverse, ImageSource.gallery),
                 icon: const Icon(Icons.upload, size: 18, color: Color(0xFF64748B)),
                 label: const Text('Upload', style: TextStyle(fontSize: 18, color: Color(0xFF64748B))),
@@ -6038,7 +6048,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
                     setState(() => _camError = null);
                   },
                   onChoosePhoto: () {
-                    _pickCamImage(true, ImageSource.gallery);
+                    _pickCamImage(_camSlotIsObverse, ImageSource.gallery);
                   },
                   onManual: () {
                     if (widget.onNavigate != null) {

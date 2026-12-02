@@ -155,6 +155,14 @@ INSTRUCTIONS & CONSTRAINTS:
   }
 }
 
+/// True for Morgan's locally generated hello, including an older hello that
+/// listed items but left the dollar total off. A saved hello is replaced with
+/// the current one so the greeting uses the shared portfolio total.
+bool isReplaceableMorganOpener(String content) {
+  if (content.contains("I'm Morgan")) return true;
+  return content.contains('in your collection') && content.contains('How can I help');
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 
 class MorganChatContextService {
@@ -460,11 +468,11 @@ class MorganChatContextService {
 
       // Single unified count contract shared with MyCollectionScreen & HomeDashboard (DEC-018 R8)
       final ctxResult = MorganCollectionContext(
-        totalCoins: unified.totalOwnedItems,
-        totalOwnedItems: unified.totalOwnedItems,
-        ownedCoinLots: unified.ownedCoinLots,
-        currencyCount: unified.currencyCount,
-        otherItemsCount: unified.otherItemsCount,
+        totalCoins: portfolioTotals.itemCount,
+        totalOwnedItems: portfolioTotals.itemCount,
+        ownedCoinLots: portfolioTotals.coins.itemCount,
+        currencyCount: portfolioTotals.currency.itemCount,
+        otherItemsCount: portfolioTotals.other.itemCount,
         expandedCoins: unified.expandedCoins,
         portfolioValue: portfolioValue,
         acquisitionCost: acquisitionCost,

@@ -2615,6 +2615,8 @@ class _ProvenanceTabState extends State<ProvenanceTab> {
       added: coin.timestamp,
       purchaseDate: coin.purchaseDate,
       source: coin.source,
+      sourceFile: coin.sourceFile,
+      importBatch: coin.importBatch,
     );
     final hasAny = addedSentence != null || hasAcquisition || hasCert || hasStorage || hasNotes ||
         hasRef || hasDesc || hasScanOrigin || hasImportSource || hasPaperTrail;
