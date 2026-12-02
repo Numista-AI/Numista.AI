@@ -42,6 +42,7 @@ import '../services/morgan_screen_state_registry.dart';
 import '../widgets/header_stats_bar.dart';
 import '../services/set_expansion_helper.dart';
 import '../services/collection_stats_service.dart';
+import '../services/morgan_chat_context.dart';
 import '../services/set_grouping_service.dart';
 import '../models/collection_row.dart';
 import '../constants.dart';
@@ -49,6 +50,32 @@ import '../constants/denomination_canon.dart';
 import '../widgets/collection_card_valuation_row.dart';
 import '../widgets/collection_card_image.dart';
 import '../widgets/batch_valuation_confirm_dialog.dart';
+
+/// Same title the coin cards use: year, mint, and the design name.
+String collectionCardDisplayTitle(Map<String, dynamic> m, {bool virtualChild = false}) {
+  String read(String snake, String pascal) {
+    final raw = (m[snake] ?? m[pascal] ?? '').toString().trim();
+    if (raw.isEmpty || raw == 'None' || raw == 'null') return '';
+    return raw;
+  }
+
+  final year = read('year', 'Year').replaceAll(RegExp(r'\.0+$'), '');
+  final mint = read('mint_mark', 'Mint Mark');
+  final denom = read('denomination', 'Denomination');
+  final theme = read('theme_subject', 'Theme/Subject');
+  final series = read('program_series', 'Program/Series');
+  final yearMint = (mint.isNotEmpty && mint != 'None') ? '$year$mint' : year;
+  var label = theme.isNotEmpty ? theme : (series.isNotEmpty ? series : denom);
+  if (year.isNotEmpty) {
+    label = label.replaceFirst(RegExp('^(${RegExp.escape(year)})\\s+\\1\\b'), year);
+  }
+  final startsWithYear = year.isNotEmpty &&
+      (label.toLowerCase().startsWith(year.toLowerCase()) ||
+          (yearMint.isNotEmpty && label.toLowerCase().startsWith(yearMint.toLowerCase())));
+  final title = (startsWithYear ? label : '$yearMint $label').trim();
+  final shown = title.isEmpty ? 'Coin' : title;
+  return virtualChild ? '\u21b3 $shown' : shown;
+}
 
 // --- Field name constants -----------------------------------------------------
 class _F {
@@ -544,6 +571,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
 
       _coinsSnapSub = stream.listen((snap) {
         _coinsTimeoutTimer?.cancel();
+        MorganChatContextService.invalidate();
         if (mounted) {
           setState(() {
             _cachedCoinsDocs = snap.docs;
@@ -1714,50 +1742,30 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                             ? statsData
                             : (statsData['collection_stats'] as Map<String, dynamic>? ?? {});
 
-                        double fallbackCoinsValue = 0;
-                        for (final doc in coinsDocs) {
-                          try {
-                            final data = doc.data();
-                            if (!CollectionStatsService.isOwnedCoinOrSetDoc(data)) continue;
-                            final coinCpg = _parseNumber(data['cpgRetail']);
-                            final gVal = coinCpg;
-                            if (gVal > 0) {
-                              fallbackCoinsValue += gVal;
-                            } else {
-                              fallbackCoinsValue += _parseAiValue(data[_F.aiValue]?.toString() ?? '');
-                            }
-                          } catch (_) {}
-                        }
-
-                        final unifiedCounts = CollectionStatsService.computeUnifiedCounts(
+                        final portfolioTotals = CollectionStatsService.computeTotals(
                           coinsDocs: coinsDocs.map((d) => d.data()).toList(),
                           currencyDocs: currencyDocs.map((d) => d.data()).toList(),
-                          worldDocsCount: worldDocs.length,
+                          worldItems: worldDocs.map((item) => item.toFirestore()).toList(),
                         );
+
                         final coinsCount = coinsDocs.isNotEmpty
-                            ? unifiedCounts.ownedCoinLots
+                            ? portfolioTotals.coins.itemCount
                             : ((stats['coin_count'] as num?)?.toInt() ?? 0);
-                        final coinsValue = fallbackCoinsValue > 0 ? fallbackCoinsValue : ((stats['est_value'] as num?)?.toDouble() ?? 0.0);
+                        final coinsValue = coinsDocs.isNotEmpty
+                            ? portfolioTotals.coins.portfolioValue
+                            : ((stats['est_value'] as num?)?.toDouble() ?? 0.0);
 
-                        final currencyCount = unifiedCounts.currencyCount;
+                        final currencyCount = portfolioTotals.currency.itemCount;
                         final otherItemsCount = coinsDocs.isNotEmpty
-                            ? unifiedCounts.otherItemsCount
-                            : (worldDocs.length + ((stats['supply_count'] as num?)?.toInt() ?? 0));
+                            ? portfolioTotals.other.itemCount
+                            : worldDocs.length;
 
-                        double currencyValue = 0;
-                        for (final doc in currencyDocs) {
-                          try {
-                            final data = doc.data();
-                            currencyValue += _parseNumber(data['Cost']);
-                          } catch (_) {}
-                        }
-
-                        double worldValue = 0;
-                        for (final item in worldDocs) {
-                          worldValue += item.estimatedValue ?? 0.0;
-                        }
-
-                        final grandTotalValue = coinsValue + currencyValue + worldValue;
+                        final currencyValue = portfolioTotals.currency.portfolioValue;
+                        final worldValue = portfolioTotals.other.portfolioValue;
+                        final hasLiveDocs = coinsDocs.isNotEmpty || currencyDocs.isNotEmpty || worldDocs.isNotEmpty;
+                        final grandTotalValue = hasLiveDocs
+                            ? portfolioTotals.portfolioValue
+                            : ((stats['est_value'] as num?)?.toDouble() ?? 0.0);
 
                         // Merge and map for the combined additions feed
                         final coinItems = coinsDocs.map((doc) {
@@ -1769,33 +1777,11 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                           } else if (addedTs is String) {
                             addedDate = DateTime.tryParse(addedTs);
                           }
-                          final denom = TextSanitizer.fixMojibake(data['Denomination']?.toString() ?? '');
-                          final year = data['Year']?.toString() ?? '';
-                          final title = TextSanitizer.fixMojibake('$year $denom'.trim());
-
-                          final coinCpg = _parseNumber(data['cpgRetail'] ?? data['cpg_retail']);
-                          final aiVal = _parseAiValue(
-                            (data['AI Estimated Value'] ?? data['ai_estimated_value'] ?? '').toString(),
-                          );
-                          double displayValue = coinCpg > 0 ? coinCpg : aiVal;
-                          if (displayValue <= 0) {
-                            final isUs = CollectionCardValuationRow.isUsOrigin(data);
-                            final liveMelt = MeltValueService.compute(
-                                  metalContent: (data['Metal Content'] ?? data['metal_content'] ?? '').toString(),
-                                  denomination: denom,
-                                  spotPrices: _spotPrices,
-                                  programSeries: (data['Program/Series'] ?? data['program_series'] ?? '').toString(),
-                                  themeSubject: (data['Theme/Subject'] ?? data['theme_subject'] ?? '').toString(),
-                                  qty: int.tryParse((data['Quantity'] ?? data['qty'] ?? '1').toString()) ?? 1,
-                                  coinData: data,
-                                ) ??
-                                0.0;
-                            final faceVal = isUs ? CollectionCardValuationRow.resolveFaceValue(denom) : 0.0;
-                            displayValue = math.max(liveMelt, faceVal);
-                          }
+                          final title = TextSanitizer.fixMojibake(collectionCardDisplayTitle(data));
+                          final displayValue = CollectionStatsService.ownedItemPrice(data).amount;
 
                           return UnifiedCollectionItem(
-                            title: title.isNotEmpty ? title : 'Coin',
+                            title: title,
                             category: 'Coin',
                             emoji: '🪙',
                             country: data['Country']?.toString() ?? 'US',
@@ -1872,7 +1858,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                                   'Total Inventory Value',
                                   'ESTIMATED PORTFOLIO VALUE',
                                   allTabCurrencyFmt.format(grandTotalValue),
-                                  'Based on AI, cost, and specialty appraisals',
+                                  'Coins, banknotes, and other items',
                                   Icons.account_balance_wallet_rounded,
                                   _accent,
                                 ),
@@ -1880,7 +1866,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                                   'Coins',
                                   'COIN COLLECTION',
                                   '$coinsCount ${coinsCount == 1 ? 'Item' : 'Items'}',
-                                  'Valued at ${allTabCurrencyFmt.format(coinsValue)}',
+                                  'Coins only · ${allTabCurrencyFmt.format(coinsValue)}${portfolioTotals.coins.aiEstimateValue > 0 ? ' · AI estimate' : ''}',
                                   Icons.monetization_on_rounded,
                                   Colors.amber,
                                 ),
@@ -1888,7 +1874,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                                   'Currency',
                                   'PAPER BANKNOTES',
                                   '$currencyCount ${currencyCount == 1 ? 'Item' : 'Items'}',
-                                  'Valued at ${allTabCurrencyFmt.format(currencyValue)}',
+                                  'Banknotes only · ${allTabCurrencyFmt.format(currencyValue)}${portfolioTotals.currency.aiEstimateValue > 0 ? ' · AI estimate' : ''}',
                                   Icons.money_rounded,
                                   Colors.green,
                                 ),
@@ -1896,7 +1882,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                                   'Non-Legal Tender',
                                   'OTHER ITEMS',
                                   '$otherItemsCount ${otherItemsCount == 1 ? 'Item' : 'Items'}',
-                                  'Valued at ${allTabCurrencyFmt.format(worldValue)}',
+                                  'Other items only · ${allTabCurrencyFmt.format(worldValue)}${portfolioTotals.other.aiEstimateValue > 0 ? ' · AI estimate' : ''}',
                                   Icons.language_rounded,
                                   Colors.teal,
                                 ),
@@ -1943,13 +1929,23 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                           ),
 
                         // Recent Additions Title
-                        Text(
-                          'Recent Additions (${combinedItems.length} total)',
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                            color: _text,
-                          ),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Recent additions (${recentAdditions.length} of ${combinedItems.length})',
+                                style: TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.bold,
+                                  color: _text,
+                                ),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () => _onTabChanged('Coins'),
+                              child: const Text('View all coins'),
+                            ),
+                          ],
                         ),
                         SizedBox(height: 12),
 
@@ -2302,7 +2298,11 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
           return Center(child: CircularProgressIndicator());
         }
         final items = snapshot.data ?? [];
-        if (items.isEmpty) {
+        final legacyOther = CollectionStatsService.visibleLegacyDocsForTab(
+          'Non-Legal Tender',
+          _cachedCoinsDocs.map((d) => d.data()).toList(),
+        );
+        if (items.isEmpty && legacyOther.isEmpty) {
           return Center(
             child: Padding(
               padding: EdgeInsets.all(40),
@@ -2336,7 +2336,10 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text('${items.length} Items Found', style: TextStyle(color: _subtext, fontSize: 14)),
+                Text(
+                  'Other items only · ${items.length + legacyOther.length} Items Found',
+                  style: TextStyle(color: _subtext, fontSize: 14),
+                ),
                 ElevatedButton.icon(
                   onPressed: () {
                     if (widget.onNavigate != null) {
@@ -2353,6 +2356,14 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
               ],
             ),
             SizedBox(height: 16),
+            if (legacyOther.isNotEmpty)
+              ...legacyOther.map((doc) => Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      collectionCardDisplayTitle(doc),
+                      style: TextStyle(color: _text, fontWeight: FontWeight.w600),
+                    ),
+                  )),
             GridView.builder(
               shrinkWrap: true,
               physics: NeverScrollableScrollPhysics(),
@@ -3281,26 +3292,10 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
         final m = crw.data;
         final canMutate = crw.snapshot != null;
         
-        final year = _rowField(m, 'year', _F.year).replaceAll(RegExp(r'\.0+$'), '');
-        final mint = _rowField(m, 'mint_mark', _F.mintMark);
-        final denom = _rowField(m, 'denomination', _F.denomination);
+        final displayTitle = collectionCardDisplayTitle(m, virtualChild: crw.isVirtualChild);
         final series = _rowField(m, 'program_series', _F.programSeries);
         final variety = _rowField(m, 'variety', _F.variety);
         final condition = _rowField(m, 'condition', _F.condition);
-        final theme = _rowField(m, 'theme_subject', _F.themeSubject);
-        
-        final yearMint = (mint.isNotEmpty && mint != 'None') ? '$year$mint' : year;
-        var label = theme.isNotEmpty ? theme : denom;
-        // Strip doubled year from Theme if present (e.g. "2026 2026 Morgan..." -> "2026 Morgan...")
-        if (year.isNotEmpty) {
-          final doubledYear = RegExp(r'^(' + RegExp.escape(year) + r')\s+\1\b');
-          label = label.replaceFirst(doubledYear, year);
-        }
-        final themeStartsYear = label.toLowerCase().startsWith(year.toLowerCase()) ||
-            (yearMint.isNotEmpty && label.toLowerCase().startsWith(yearMint.toLowerCase()));
-        final displayTitle = crw.isVirtualChild
-            ? '\u21b3 ${themeStartsYear ? label : '$yearMint $label'}'.trim()
-            : (themeStartsYear ? label : '$yearMint $label').trim();
         // Valuation precedence and pending chip encapsulated in CollectionCardValuationRow (NET-780b v2.3)
 
         // For virtual children, selection targets parent doc

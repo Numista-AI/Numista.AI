@@ -214,6 +214,7 @@ class MorganChatContextService {
     List<Map<String, dynamic>> docDataList = [];
     List<String> docIdList = [];
     List<Map<String, dynamic>> currencyDataList = [];
+    List<Map<String, dynamic>> worldDataList = [];
     int worldDocsCount = 0;
 
     if (firestore == null && collectionFetcher == null && !isRealUser && GuestSeedService.isBrowseDemoMode && GuestSeedService.demoCoinCache.isNotEmpty) {
@@ -234,7 +235,8 @@ class MorganChatContextService {
         ]);
         final liveDocs = fetched[0].where((d) => !isSoldItem(d)).toList();
         currencyDataList = fetched[1].where((d) => !isSoldItem(d)).toList();
-        worldDocsCount = fetched[2].where((d) => !isSoldItem(d)).length;
+        worldDataList = fetched[2].where((d) => !isSoldItem(d)).toList();
+        worldDocsCount = worldDataList.length;
         if (liveDocs.isEmpty && currencyDataList.isEmpty && worldDocsCount == 0) {
           return _empty(userName);
         }
@@ -277,7 +279,8 @@ class MorganChatContextService {
         final worldDocs = (worldSnap?.docs ?? [])
             .where((d) => !isSoldItem(d.data()))
             .toList();
-        worldDocsCount = worldDocs.length;
+        worldDataList = worldDocs.map((d) => d.data()).toList();
+        worldDocsCount = worldDataList.length;
 
         if (liveDocs.isEmpty && currencyDataList.isEmpty && worldDocsCount == 0) {
           _cache = _empty(userName);
@@ -447,6 +450,13 @@ class MorganChatContextService {
         final name = series.isNotEmpty && series != 'Multiple' ? series : denom;
         return year.isNotEmpty ? '$year $name' : name;
       }).where((s) => s.trim().isNotEmpty).toList();
+
+      final portfolioTotals = CollectionStatsService.computeTotals(
+        coinsDocs: docDataList,
+        currencyDocs: currencyDataList,
+        worldItems: worldDataList,
+      );
+      portfolioValue = portfolioTotals.portfolioValue;
 
       // Single unified count contract shared with MyCollectionScreen & HomeDashboard (DEC-018 R8)
       final ctxResult = MorganCollectionContext(

@@ -4,6 +4,7 @@ import 'package:intl/intl.dart' as intl;
 import '../services/melt_value_service.dart';
 import '../services/batch_valuation_service.dart';
 import '../services/set_expansion_helper.dart';
+import '../services/collection_stats_service.dart';
 
 /// 4-Fact Responsive Header Stats Bar for Desktop Web
 /// Displays:
@@ -64,9 +65,7 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
     final textCol = isDark ? const Color(0xFFE8EAF0) : const Color(0xFF0F172A);
 
     // -- 1. Calculate Aggregations
-    double retailGuideSum = 0.0;
     int retailGuideCount = 0;
-    double aiEstimatedSum = 0.0;
 
     // Completeness: coins with ANY price estimate (AI Estimated Value or CPG)
     int estimatedCount = 0;
@@ -83,10 +82,9 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
       final qty = qtyRaw > 0 ? qtyRaw : 1;
 
       // Retail (CPG)
-      final rawCpg = m['cpgRetail'] ?? m['cpg_retail'] ?? m['greysheet_retail'];
+      final rawCpg = m['cpgRetail'] ?? m['cpg_retail'];
       final cpgVal = _parseNumber(rawCpg);
       if (rawCpg != null && cpgVal > 0) {
-        retailGuideSum += cpgVal * qty;
         retailGuideCount++;
       }
 
@@ -98,8 +96,6 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
           rawAi?.toString() == 'Pending';
       if (!isPending && (aiVal > 0 || cpgVal > 0)) {
         estimatedCount++;
-        final fallbackEst = aiVal > 0 ? aiVal : cpgVal;
-        aiEstimatedSum += fallbackEst * qty;
       } else if (isPending) {
         pendingCount++;
       }
@@ -179,11 +175,20 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
           textCol: _kGold,
         );
 
-        // Fact 4: Valuation Block
+        final portfolio = CollectionStatsService.computeTotals(
+          coinsDocs: [
+            for (final doc in widget.docs)
+              Map<String, dynamic>.from((doc.data() as Map?) ?? const {}),
+          ],
+          currencyDocs: const [],
+          worldItems: const [],
+        );
+
+        // Fact 4: Valuation Block — coins on this tab only, CPG plus AI estimate.
         final valChip = _buildValuationBlock(
-          retailSum: retailGuideSum,
+          retailSum: portfolio.coins.retailValue,
           retailCount: retailGuideCount,
-          aiEstimatedSum: aiEstimatedSum,
+          aiEstimatedSum: portfolio.coins.aiEstimateValue,
           estimatedCount: estimatedCount,
           pendingCount: pendingCount,
           totalDocs: widget.docs.length,
@@ -375,6 +380,11 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    const Text(
+                      'Coins only',
+                      style: TextStyle(fontSize: 8, fontWeight: FontWeight.w700, color: _kSubtext),
+                    ),
+                    const SizedBox(width: 5),
                     Text(
                       retailCount > 0 ? 'CPG RETAIL' : 'EST. VALUE',
                       style: const TextStyle(
@@ -398,7 +408,7 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
                     if (retailCount > 0 || estimatedCount > 0) ...[
                       const SizedBox(width: 4),
                       Text(
-                        '(${intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2).format(retailCount > 0 ? retailSum : aiEstimatedSum)})',
+                        '(${intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2).format(retailSum + aiEstimatedSum)}${aiEstimatedSum > 0 ? ' · AI estimate' : ''})',
                         style: const TextStyle(fontSize: 8, color: _kSubtext),
                       ),
                     ],
@@ -413,7 +423,7 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Text(
-                  retailCount > 0 ? 'Retail (CPG)' : 'Est. Value',
+                  'Coins only · ${retailCount > 0 ? 'Retail (CPG)' : 'Est. Value'}',
                   style: const TextStyle(
                     fontSize: 9,
                     fontWeight: FontWeight.bold,
@@ -423,9 +433,9 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
                 const SizedBox(height: 2),
                 Text(
                   retailCount > 0
-                      ? '${intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2).format(retailSum)} ($retailCount/$totalDocs)'
+                      ? '${intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2).format(retailSum + aiEstimatedSum)} ($retailCount/$totalDocs)${aiEstimatedSum > 0 ? ' · AI estimate' : ''}'
                       : (estimatedCount > 0
-                          ? '${intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2).format(aiEstimatedSum)} ($estimatedCount/$totalDocs)'
+                          ? '${intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2).format(retailSum + aiEstimatedSum)} ($estimatedCount/$totalDocs)${aiEstimatedSum > 0 ? ' · AI estimate' : ''}'
                           : 'Pending ($totalDocs)'),
                   style: const TextStyle(
                     fontSize: 12,

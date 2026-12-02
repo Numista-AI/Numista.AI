@@ -5,9 +5,73 @@ import 'guest_seed_service.dart';
 import 'set_expansion_helper.dart';
 import '../utils/sold_item.dart';
 
+class OwnedItemPrice {
+  final double amount;
+  final bool usedAiEstimate;
+  final bool excluded;
+  final double costBasis;
+
+  const OwnedItemPrice({
+    required this.amount,
+    required this.usedAiEstimate,
+    required this.excluded,
+    required this.costBasis,
+  });
+}
+
+class TabPortfolioTotals {
+  final String label;
+  final int itemCount;
+  final double retailValue;
+  final double aiEstimateValue;
+
+  const TabPortfolioTotals({
+    required this.label,
+    required this.itemCount,
+    required this.retailValue,
+    required this.aiEstimateValue,
+  });
+
+  double get portfolioValue => retailValue + aiEstimateValue;
+}
+
+class CollectionPortfolioTotals {
+  final int itemCount;
+  final double retailValue;
+  final double aiEstimateValue;
+  final int unlabeledZeroCount;
+  final double costBasis;
+  final TabPortfolioTotals coins;
+  final TabPortfolioTotals currency;
+  final TabPortfolioTotals other;
+
+  const CollectionPortfolioTotals({
+    required this.itemCount,
+    required this.retailValue,
+    required this.aiEstimateValue,
+    required this.unlabeledZeroCount,
+    required this.costBasis,
+    required this.coins,
+    required this.currency,
+    required this.other,
+  });
+
+  /// Coins + banknotes + other items. This is the Home / All / Morgan number.
+  double get portfolioValue => retailValue + aiEstimateValue;
+}
+
 class CollectionStatsService {
-  static const Set<String> _nonCoinItemTypes = {
+  /// Legacy non-coin types that can still sit in the coins collection.
+  static const Set<String> nonCoinItemTypes = {
     'paper_currency',
+    'medal',
+    'token',
+    'bar',
+    'exonumia',
+    'other',
+  };
+
+  static const Set<String> legacyOtherItemTypes = {
     'medal',
     'token',
     'bar',
@@ -21,7 +85,7 @@ class CollectionStatsService {
     if (isSoldItem(d)) return false;
     final itemType = (d['item_type'] ?? d['Item Type'] ?? '').toString().toLowerCase().trim();
     if (d['is_supply'] == true || itemType == 'supply') return false;
-    if (_nonCoinItemTypes.contains(itemType)) return false;
+    if (nonCoinItemTypes.contains(itemType)) return false;
     return true;
   }
 
@@ -60,7 +124,7 @@ class CollectionStatsService {
         fallbackCurrency++;
         continue;
       }
-      if (_nonCoinItemTypes.contains(itemType)) {
+      if (nonCoinItemTypes.contains(itemType)) {
         fallbackWorld++;
         continue;
       }
@@ -144,7 +208,7 @@ class CollectionStatsService {
         supplyCount++;
         continue;
       }
-      if (_nonCoinItemTypes.contains(itemType)) {
+      if (nonCoinItemTypes.contains(itemType)) {
         continue;
       }
       if (isPhysicalCoin(item)) {
@@ -187,5 +251,162 @@ class CollectionStatsService {
     } catch (_) {}
 
     return stats;
+  }
+
+  static String itemTypeOf(Map<String, dynamic> data) =>
+      (data['item_type'] ?? data['Item Type'] ?? '').toString().toLowerCase().trim();
+
+  static bool isTransferredItem(Map<String, dynamic> data) =>
+      (data['transferStatus'] ?? '').toString() == 'transferred';
+
+  /// Sold, supply, and transferred items are left out of owned counts and value.
+  static bool isExcludedFromOwnedTotals(Map<String, dynamic> data) {
+    if (isSoldItem(data)) return true;
+    if (isTransferredItem(data)) return true;
+    final itemType = itemTypeOf(data);
+    if (data['is_supply'] == true || itemType == 'supply') return true;
+    return false;
+  }
+
+  /// Portfolio value of one item. CPG retail if it is above zero, otherwise the
+  /// AI estimate, otherwise zero. Face value, cost, melt, and greysheet fields
+  /// are never used.
+  static OwnedItemPrice ownedItemPrice(Map<String, dynamic> data) {
+    final cost = _parseNumber(
+      data['Cost'] ?? data['cost'] ?? data['purchase_price'] ?? data['purchase_cost'] ?? data['Purchase Cost'],
+    );
+    if (isExcludedFromOwnedTotals(data)) {
+      return OwnedItemPrice(amount: 0, usedAiEstimate: false, excluded: true, costBasis: 0);
+    }
+    final cpg = _parseNumber(data['cpgRetail'] ?? data['cpg_retail']);
+    if (cpg > 0) {
+      return OwnedItemPrice(amount: cpg, usedAiEstimate: false, excluded: false, costBasis: cost);
+    }
+    final ai = _firstPositiveAi(data);
+    if (ai > 0) {
+      return OwnedItemPrice(amount: ai, usedAiEstimate: true, excluded: false, costBasis: cost);
+    }
+    return OwnedItemPrice(amount: 0, usedAiEstimate: false, excluded: false, costBasis: cost);
+  }
+
+  static double _firstPositiveAi(Map<String, dynamic> data) {
+    // estimated_value is the estimate stored on world items. It is not cost, face, or melt.
+    for (final key in ['AI Estimated Value', 'ai_estimated_value', 'ai_value', 'estimated_value']) {
+      if (!data.containsKey(key) || data[key] == null) continue;
+      final raw = data[key].toString().trim();
+      if (raw.isEmpty) continue;
+      return _parseAiValue(raw);
+    }
+    return 0;
+  }
+
+  /// Legacy docs that still live in the coins collection but belong on another tab.
+  static List<Map<String, dynamic>> visibleLegacyDocsForTab(
+    String tab,
+    List<Map<String, dynamic>> coinsDocs,
+  ) {
+    final wantCurrency = tab == 'Currency';
+    final wantOther = tab == 'Non-Legal Tender' || tab == 'World & Specialty';
+    final wantCoins = tab == 'Coins';
+    final out = <Map<String, dynamic>>[];
+    for (final doc in coinsDocs) {
+      if (isExcludedFromOwnedTotals(doc)) continue;
+      final itemType = itemTypeOf(doc);
+      if (wantCurrency && itemType == 'paper_currency') {
+        out.add(doc);
+      } else if (wantOther && legacyOtherItemTypes.contains(itemType)) {
+        out.add(doc);
+      } else if (wantCoins && isOwnedCoinOrSetDoc(doc)) {
+        out.add(doc);
+      }
+    }
+    return out;
+  }
+
+  /// One portfolio total for Home, All, and Morgan, plus per-tab subtotals.
+  /// Legacy paper money and medals sitting in the coins collection are counted
+  /// on Banknotes / Other, not on Coins.
+  static CollectionPortfolioTotals computeTotals({
+    required List<Map<String, dynamic>> coinsDocs,
+    required List<Map<String, dynamic>> currencyDocs,
+    required List<Map<String, dynamic>> worldItems,
+  }) {
+    var coinCount = 0, currencyCount = 0, otherCount = 0;
+    var coinRetail = 0.0, coinAi = 0.0;
+    var currencyRetail = 0.0, currencyAi = 0.0;
+    var otherRetail = 0.0, otherAi = 0.0;
+    var zeros = 0;
+    var cost = 0.0;
+
+    void add(OwnedItemPrice price, String bucket) {
+      if (price.excluded) return;
+      cost += price.costBasis;
+      if (price.amount <= 0) zeros++;
+      final retail = price.usedAiEstimate ? 0.0 : price.amount;
+      final ai = price.usedAiEstimate ? price.amount : 0.0;
+      switch (bucket) {
+        case 'currency':
+          currencyCount++;
+          currencyRetail += retail;
+          currencyAi += ai;
+        case 'other':
+          otherCount++;
+          otherRetail += retail;
+          otherAi += ai;
+        default:
+          coinCount++;
+          coinRetail += retail;
+          coinAi += ai;
+      }
+    }
+
+    for (final doc in coinsDocs) {
+      final price = ownedItemPrice(doc);
+      final itemType = itemTypeOf(doc);
+      if (itemType == 'paper_currency') {
+        add(price, 'currency');
+      } else if (legacyOtherItemTypes.contains(itemType)) {
+        add(price, 'other');
+      } else {
+        add(price, 'coin');
+      }
+    }
+    for (final doc in currencyDocs) {
+      add(ownedItemPrice(doc), 'currency');
+    }
+    for (final doc in worldItems) {
+      final itemType = itemTypeOf(doc);
+      if (itemType == 'paper_currency') {
+        add(ownedItemPrice(doc), 'currency');
+      } else {
+        add(ownedItemPrice(doc), 'other');
+      }
+    }
+
+    return CollectionPortfolioTotals(
+      itemCount: coinCount + currencyCount + otherCount,
+      retailValue: coinRetail + currencyRetail + otherRetail,
+      aiEstimateValue: coinAi + currencyAi + otherAi,
+      unlabeledZeroCount: zeros,
+      costBasis: cost,
+      coins: TabPortfolioTotals(
+        label: 'Coins only',
+        itemCount: coinCount,
+        retailValue: coinRetail,
+        aiEstimateValue: coinAi,
+      ),
+      currency: TabPortfolioTotals(
+        label: 'Banknotes only',
+        itemCount: currencyCount,
+        retailValue: currencyRetail,
+        aiEstimateValue: currencyAi,
+      ),
+      other: TabPortfolioTotals(
+        label: 'Other items only',
+        itemCount: otherCount,
+        retailValue: otherRetail,
+        aiEstimateValue: otherAi,
+      ),
+    );
   }
 }

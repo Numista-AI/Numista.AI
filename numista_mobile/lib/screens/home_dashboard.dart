@@ -9,7 +9,6 @@ import '../services/guest_seed_service.dart';
 import '../services/http_auth_client.dart';
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' as math;
 import '../services/melt_value_service.dart';
 import '../services/portfolio_snapshot_service.dart';
 import '../services/batch_valuation_service.dart';
@@ -284,7 +283,6 @@ class _HomeDashboardState extends State<HomeDashboard> {
                 );
                 final int totalCoins = counts.ownedCoinLots;
                 final int totalItems = counts.totalOwnedItems;
-            double cpgTotal = 0;
             double acquisitionCost = 0;
             double meltValue       = 0;
             double faceValue       = 0;
@@ -299,9 +297,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
               final isPending = valueStatus == 'pending' ||
                   valStr?.toString() == 'Pending';
 
-              final coinValue = _parseCurrency(valStr);
-
-              // Melt Value
+              // Melt stays on its own chip. It is not a portfolio fallback.
               final liveMelt = _spotPrices.isNotEmpty
                   ? (MeltValueService.compute(
                         metalContent: data['Metal Content']?.toString() ?? '',
@@ -309,16 +305,10 @@ class _HomeDashboardState extends State<HomeDashboard> {
                         spotPrices: _spotPrices,
                       ) ?? 0.0)
                   : _parseCurrency(data['Melt Value']);
-              
-              final finalVal = math.max(coinValue, liveMelt);
 
-              // Valuation fields (NET-372: CPG Retail only, bid removed)
-              final coinCpg = _parseCurrency(data['cpg_retail'] ?? data['cpgRetail']);
-              final finalCpg = coinCpg > 0 ? coinCpg : finalVal;
+              final priced = CollectionStatsService.ownedItemPrice(data);
+              final finalCpg = priced.amount;
 
-              if (!isPending) {
-                cpgTotal += finalCpg;
-              }
               acquisitionCost += _parseCurrency(data['Cost']);
               meltValue       += liveMelt;
               faceValue       += _computeFaceValue(data['Denomination']?.toString() ?? '');
@@ -332,32 +322,13 @@ class _HomeDashboardState extends State<HomeDashboard> {
 
             // 2. Process Currency collection
             for (final data in currency) {
-              final rawAi = data['ai_estimated_value'] ?? data['AI Estimated Value'];
-              double finalVal = 0.0;
-              if (rawAi != null && rawAi != 'None' && rawAi != 'Pending' && rawAi.toString().isNotEmpty) {
-                finalVal = _parseCurrency(rawAi);
-              } else {
-                finalVal = _parseCurrency(data['Cost']);
-              }
-
-              final curCpg = _parseCurrency(data['cpg_retail'] ?? data['cpgRetail']);
-
-              cpgTotal += curCpg > 0 ? curCpg : finalVal;
-
               acquisitionCost += _parseCurrency(data['Cost']);
               faceValue       += _computeFaceValue(data['Denomination']?.toString() ?? '');
             }
 
             // 3. Process World Items collection
             for (final data in worldItems) {
-              final estVal = _parseCurrency(data['estimated_value']);
               final purchPrice = _parseCurrency(data['purchase_price']);
-              final finalVal = estVal > 0 ? estVal : purchPrice;
-
-              final wCpg = _parseCurrency(data['cpg_retail'] ?? data['cpgRetail']);
-
-              cpgTotal += wCpg > 0 ? wCpg : finalVal;
-
               acquisitionCost += purchPrice;
               final spotEntry = _parseCurrency(data['spot_value_at_entry']);
               if (spotEntry > 0) {
@@ -366,7 +337,14 @@ class _HomeDashboardState extends State<HomeDashboard> {
               faceValue += _computeFaceValue(data['denomination']?.toString() ?? '');
             }
 
-            final portfolioValue = cpgTotal;
+            final portfolioTotals = CollectionStatsService.computeTotals(
+              coinsDocs: coins,
+              currencyDocs: currency,
+              worldItems: worldItems,
+            );
+            // Headline value follows the locked rule. Melt, face, and cost stay
+            // on their own chips and are not folded into this number.
+            final portfolioValue = portfolioTotals.portfolioValue;
 
             // ── Portfolio snapshot (fire-and-forget) ───────────────────────
             if (widget.testStream == null && (totalCoins > 0 || totalItems > 0)) {

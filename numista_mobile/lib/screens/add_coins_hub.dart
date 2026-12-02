@@ -32,6 +32,7 @@ import '../services/morgan_screen_state_registry.dart';
 import '../services/camera_recovery_service.dart';
 import '../services/guest_seed_service.dart';
 import '../utils/numista_error_helper.dart';
+import '../utils/collection_item_labels.dart';
 
 /// Camera failures should tell the user they can upload a photo instead.
 String cameraErrorWithUploadHint(String message) {
@@ -1043,7 +1044,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
         key: const Key('add_coins_upload_invoice_card'),
         icon: Icons.upload_file_outlined,
         label: 'Upload an invoice',
-        onTap: _launchBulkImporter,
+        onTap: () => _launchBulkImporter(mode: 'invoice'),
       ),
       if (!isNativePhone)
         Semantics(
@@ -1267,13 +1268,13 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
   }
 
 
-  Future<void> _launchBulkImporter() async {
+  Future<void> _launchBulkImporter({String? mode}) async {
     final guideState = MorganGuideService.current.value;
     if (guideState?.guide.id == 'guide_invoice' && guideState?.step == 0) {
       MorganGuideService.next();
     }
     final email = AuthService.userEmail;
-    final path  = buildAddCoinsHtmlPath(email, mode: 'invoice', from: 'add_coins');
+    final path  = buildAddCoinsHtmlPath(email, mode: mode, from: 'add_coins');
     final uri   = kIsWeb
         ? Uri.base.resolve(path)
         : Uri.parse('https://$kAppPublicDomain$path');
@@ -1326,7 +1327,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton.icon(
-                  onPressed: _launchBulkImporter,
+                  onPressed: () => _launchBulkImporter(),
                   icon: const Icon(Icons.open_in_new, size: 18),
                   label: const Text('Open Bulk Import →',
                     style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
@@ -1338,6 +1339,24 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
                         borderRadius: BorderRadius.circular(10)),
                     elevation: 0,
                   ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () => _launchBulkImporter(mode: 'spreadsheet'),
+                  icon: const Icon(Icons.table_chart_outlined, size: 18),
+                  label: const Text('Upload spreadsheet (CSV / Excel)'),
+                ),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () => _launchBulkImporter(mode: 'invoice'),
+                  icon: const Icon(Icons.receipt_long_outlined, size: 18),
+                  label: const Text('Scan receipt or invoice'),
                 ),
               ),
               const SizedBox(height: 6),
@@ -2468,7 +2487,11 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
                       'Quantity':            int.tryParse(data['Quantity'] ?? '1') ?? 1,
                       'Storage Location':    data['Storage Location'] ?? '',
                       'Retailer/Website':    data['Retailer/Website'] ?? '',
-                      'Retailer Invoice #':  data['Retailer Invoice #'] ?? '',
+                      'Retailer Invoice #':  guardedInvoiceWrite(
+                        invoice: (data['Retailer Invoice #'] ?? '').toString(),
+                        sku: (data['sku'] ?? data['Retailer Item No.'] ?? '').toString(),
+                        mintProductId: (data['mint_product_id'] ?? '').toString(),
+                      ),
                       'Notes':               data['Notes'] ?? '',
                       'Country':             data['Country'] ?? 'United States',
                       'is_foreign':          isForeign || data['is_foreign'] == true,

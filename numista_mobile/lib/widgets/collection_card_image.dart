@@ -3,6 +3,7 @@ import 'package:numista_ai/services/canonical_mint_asset_service.dart';
 import 'package:numista_ai/services/coin_image_service.dart';
 import 'package:numista_ai/services/coin_picture_picker.dart';
 import 'package:numista_ai/utils/owned_storage_url.dart';
+import 'package:numista_ai/utils/collection_item_labels.dart';
 import 'package:numista_ai/widgets/signed_storage_image.dart';
 
 /// Semantic request key for memoizing reference image fetches.
@@ -218,7 +219,7 @@ class _CollectionCardImageState extends State<CollectionCardImage> {
   }
 
   Widget _buildCoinImage(String url, {bool isUserPhoto = false}) {
-    return Center(
+    final image = Center(
       child: Container(
         decoration: BoxDecoration(
           shape: BoxShape.circle,
@@ -261,6 +262,14 @@ class _CollectionCardImageState extends State<CollectionCardImage> {
           ),
         ),
       ),
+    );
+    if (isUserPhoto) return image;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Expanded(child: image),
+        const Text(referenceImageLabel, maxLines: 2, textAlign: TextAlign.center, style: TextStyle(fontSize: 8, color: Color(0xFF475569))),
+      ],
     );
   }
 }

@@ -3,6 +3,13 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import '../utils/mint_helpers.dart';
 import '../utils/text_sanitizer.dart';
 
+DateTime? _readAddedDate(dynamic raw) {
+  if (raw is Timestamp) return raw.toDate();
+  if (raw is DateTime) return raw;
+  if (raw is String) return DateTime.tryParse(raw);
+  return null;
+}
+
 class CoinModel {
   final String id;
   final String year;
@@ -24,6 +31,8 @@ class CoinModel {
   final String retailer;
   final String retailerItemNo;
   final String retailerInvoiceNo;
+  final String sku;
+  final String mintProductId;
   final String storageLocation;
   final String personalNotes;
   final String personalRef;
@@ -110,6 +119,8 @@ class CoinModel {
     this.retailer = '',
     this.retailerItemNo = '',
     this.retailerInvoiceNo = '',
+    this.sku = '',
+    this.mintProductId = '',
     this.storageLocation = '',
     this.personalNotes = '',
     this.personalRef = '',
@@ -304,6 +315,8 @@ class CoinModel {
       retailer: data['Retailer/Website']?.toString() ?? data['retailer_website']?.toString() ?? data['retailer']?.toString() ?? '',
       retailerItemNo: data['Retailer Item No.']?.toString() ?? data['retailer_item_num']?.toString() ?? data['item_number']?.toString() ?? data['retailerItemNo']?.toString() ?? '',
       retailerInvoiceNo: data['Retailer Invoice #']?.toString() ?? data['retailer_invoice_num']?.toString() ?? data['invoice_number']?.toString() ?? data['retailerInvoiceNo']?.toString() ?? '',
+      sku: data['sku']?.toString() ?? '',
+      mintProductId: data['mint_product_id']?.toString() ?? '',
       storageLocation: data['Storage Location']?.toString() ?? data['storageLocation']?.toString() ?? '',
       personalNotes: resolvePersonalNotes(data),
       personalRef: data['Personal Reference #']?.toString() ?? data['personalRef']?.toString() ?? '',
@@ -314,7 +327,7 @@ class CoinModel {
       imageUrlObverse: (data['image_url_obverse'] ?? data['imageUrlObverse'] ?? data['imageUrl'] ?? '').toString(),
       imageUrlReverse: (data['image_url_reverse'] ?? data['imageUrlReverse'] ?? '').toString(),
       country: data['Country']?.toString() ?? 'USA',
-      timestamp: data['timestamp'] is Timestamp ? (data['timestamp'] as Timestamp).toDate() : null,
+      timestamp: _readAddedDate(data['timestamp'] ?? data['Added'] ?? data['created_at']),
       source: data['source']?.toString() ?? '',
       sourceFile: data['source_file']?.toString() ?? data['scan_uuid']?.toString() ?? '',
       binderDocId: data['binder_doc_id']?.toString() ?? '',
