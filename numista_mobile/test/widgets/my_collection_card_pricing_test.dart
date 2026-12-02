@@ -80,10 +80,11 @@ void main() {
       );
 
       expect(find.text('\$35.00'), findsOneWidget);
+      expect(find.text('AI estimate'), findsOneWidget);
       expect(find.text('Pending'), findsNothing);
     });
 
-    testWidgets('Case 3 (MF-C2\'): Real Firestore key "AI Estimated Value" with enrichment_status == pending shows AI value AND pending chip', (tester) async {
+    testWidgets('Case 3: an AI estimate stays labeled AI estimate when enrichment is still pending', (tester) async {
       final data = {
         'cpgRetail': 0,
         'AI Estimated Value': '35.00',
@@ -101,7 +102,8 @@ void main() {
       );
 
       expect(find.text('\$35.00'), findsOneWidget);
-      expect(find.text('Pending'), findsOneWidget);
+      expect(find.text('AI estimate'), findsOneWidget);
+      expect(find.text('Pending'), findsNothing);
     });
 
     testWidgets('Case 4 (MF-C2\'): Sentinel AI values ("Pending", "null", "—") fall through to denomination face value + pending chip', (tester) async {

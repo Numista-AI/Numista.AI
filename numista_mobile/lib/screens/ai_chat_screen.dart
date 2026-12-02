@@ -357,7 +357,7 @@ class _AiChatScreenState extends State<AiChatScreen> {
         if (loaded.isNotEmpty &&
             _ctx != null &&
             loaded.first['role'] == 'assistant' &&
-            (loaded.first['content']?.contains('coins in your collection') ?? false)) {
+            isReplaceableMorganOpener(loaded.first['content'] ?? '')) {
           loaded.first['content'] = _ctx!.openingMessage;
         }
         if (mounted) {

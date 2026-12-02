@@ -413,7 +413,11 @@ class _HomeDashboardState extends State<HomeDashboard> {
                       ),
                       const SizedBox(height: 16),
                     ],
-                    _buildAskMorganCard(isNativePhone),
+                    _buildAskMorganCard(
+                      isNativePhone,
+                      portfolioValue: portfolioValue,
+                      ownedItemCount: portfolioTotals.itemCount,
+                    ),
                     const SizedBox(height: 16),
                     if (isNativePhone) ...[
                       _buildCollectionValueCard(totalItems, portfolioValue),
@@ -586,7 +590,11 @@ class _HomeDashboardState extends State<HomeDashboard> {
     );
   }
 
-  Widget _buildAskMorganCard(bool isPhone) {
+  Widget _buildAskMorganCard(
+    bool isPhone, {
+    required double portfolioValue,
+    required int ownedItemCount,
+  }) {
     final stt = SttVoiceService.instance;
     final bool isSttListening = _listeningFromHomeCard || stt.isListening;
     final bool canSend = !_submitting && !isSttListening;
@@ -752,11 +760,11 @@ class _HomeDashboardState extends State<HomeDashboard> {
                 borderColor: Color(0xFF1D4F91),
               ),
               const SizedBox(width: 14),
-              const Expanded(
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
+                    const Text(
                       'Ask Morgan',
                       style: TextStyle(
                         fontSize: 26,
@@ -764,11 +772,33 @@ class _HomeDashboardState extends State<HomeDashboard> {
                         color: Color(0xFF0B1A2E),
                       ),
                     ),
-                    SizedBox(height: 2),
-                    Text(
+                    const SizedBox(height: 2),
+                    const Text(
                       'Type a question, or use the buttons. Morgan will help.',
                       style: TextStyle(fontSize: 20, color: Color(0xFF0B1A2E)),
                     ),
+                    if (ownedItemCount > 0) ...[
+                      const SizedBox(height: 6),
+                      ValueListenableBuilder<bool>(
+                        valueListenable: DisplayPreferencesService.instance.showCollectionValue,
+                        builder: (context, showValue, _) {
+                          if (!showValue) return const SizedBox.shrink();
+                          final worth = intl.NumberFormat.currency(
+                            symbol: r'$',
+                            decimalDigits: 2,
+                          ).format(portfolioValue);
+                          return Text(
+                            'Your collection is worth $worth.',
+                            key: const Key('morgan_greeting_total'),
+                            style: const TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF0B1A2E),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
                   ],
                 ),
               ),

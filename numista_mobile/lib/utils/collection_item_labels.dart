@@ -40,8 +40,8 @@ String guardedInvoiceWrite({
   return visibleInvoiceNumber(invoice: invoice, sku: sku, mintProductId: mintProductId) ?? '';
 }
 
-String? provenanceMethodLabel(String source) {
-  final s = source.trim().toLowerCase();
+String? _methodFromProvenanceText(String raw) {
+  final s = raw.trim().toLowerCase();
   if (s.isEmpty) return null;
   if (s == 'manual') return 'manual entry';
   if (s == 'manual_sku') return 'Mint number / SKU';
@@ -52,20 +52,46 @@ String? provenanceMethodLabel(String source) {
   return null;
 }
 
+/// Method from the fields a record actually stores. An empty `source` is not
+/// the end of the trail: a source file or import batch can still name it.
+/// Returns null when none of those fields name a method.
+String? provenanceMethodLabel(
+  String source, {
+  String sourceFile = '',
+  String importBatch = '',
+}) {
+  final fromSource = _methodFromProvenanceText(source);
+  if (fromSource != null) return fromSource;
+  final fileName = sourceFile.trim().toLowerCase().split(RegExp(r'[/\\]')).last;
+  final fromFile = _methodFromProvenanceText(fileName);
+  if (fromFile != null) return fromFile;
+  if (fileName.endsWith('.csv') || fileName.endsWith('.xlsx') || fileName.endsWith('.xls')) {
+    return 'invoice import';
+  }
+  return _methodFromProvenanceText(importBatch);
+}
+
 String formatAddedDate(DateTime added) {
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   final utc = added.toUtc();
   return '${utc.day} ${months[utc.month - 1]} ${utc.year}';
 }
 
-/// "Added on <date> via <method>". No method is invented when source is empty.
+/// "Added on [date] via [method]". No method is invented when source, the
+/// source file, and the import batch are all empty.
 String? provenanceAddedSentence({
   DateTime? added,
   String purchaseDate = '',
   String source = '',
+  String sourceFile = '',
+  String importBatch = '',
 }) {
   final dateText = added != null ? formatAddedDate(added) : purchaseDate.trim();
-  final method = provenanceMethodLabel(source);
+  final method = provenanceMethodLabel(
+    source,
+    sourceFile: sourceFile,
+    importBatch: importBatch,
+  );
   if (dateText.isEmpty && method == null) return null;
   if (dateText.isEmpty) return 'Added via $method';
   if (method == null) return 'Added on $dateText';

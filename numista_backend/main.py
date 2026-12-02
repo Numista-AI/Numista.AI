@@ -8714,6 +8714,8 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
     """
     Worker function executed in background task worker to process all session files.
     """
+    # Currency and Non-Legal Tender rows use the same owner as every other write here.
+    owner_key = user_email
     session_ref = db.collection("users").document(user_email)\
                     .collection("import_sessions").document(session_id)
     try:

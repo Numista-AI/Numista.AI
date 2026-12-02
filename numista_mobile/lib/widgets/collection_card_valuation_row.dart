@@ -15,7 +15,8 @@ import 'package:numista_ai/widgets/grade_badge_widget.dart';
 /// 2. AI Estimate (`data['AI Estimated Value'] ?? data['ai_estimated_value'] ?? data['ai_value'] ?? data['aiValue']`) ->
 ///    Filtered against sentinels (`Pending`, `null`, `—`, `none`, `nan`, empty).
 ///    Supports range strings (`12.00 - 15.00` -> `$12.00 - $15.00`) matching table column `:3345-3355`.
-///    Shows `'Value pending AI estimate'` chip iff `enrichment_status == 'pending'`.
+///    Shows an `'AI estimate'` chip with that amount. `'Pending'` is only for
+///    items that have neither CPG retail nor an AI estimate.
 /// 3. Fallback -> Face value from denomination via `resolveFaceValue` + `MeltValueService.parseFaceValue`.
 ///    If `faceValue > 0` -> formatted face value with `'Value pending AI estimate'` chip.
 ///    If `faceValue <= 0` -> `'—'` with `'Value pending AI estimate'` chip (never `'$0.00'`).
@@ -139,7 +140,6 @@ class CollectionCardValuationRow extends StatelessWidget {
 
     final valCpg = _parseNumber(data['cpg_retail'] ?? data['cpgRetail']);
     final validAiStr = extractValidAiValue(data);
-    final enrichmentStatus = data['enrichment_status']?.toString().toLowerCase().trim() ?? '';
     final rawDenom = (data['Denomination'] ?? data['denomination'] ?? '').toString();
     final isUs = isUsOrigin(data);
     final canonicalDenom = DenominationCanon.normalize(
@@ -185,35 +185,39 @@ class CollectionCardValuationRow extends StatelessWidget {
 
     String displayValue;
     bool showPendingChip = false;
+    bool showAiEstimateLabel = false;
 
     if (valCpg > 0) {
       // 1. CPG Retail override takes top precedence and suppresses pending chip
       displayValue = fmt.format(valCpg);
       showPendingChip = false;
     } else if (validAiStr != null) {
-      // 2. Valid positive AI Estimate present
+      // 2. A real AI estimate is labeled "AI estimate", never "Pending".
       final rangeMatch = RegExp(r'^\$?(\d+(?:\.\d+)?)\s*[-–]\s*\$?(\d+(?:\.\d+)?)$').firstMatch(validAiStr);
       if (rangeMatch != null) {
         final v1 = double.tryParse(rangeMatch.group(1)!);
         final v2 = double.tryParse(rangeMatch.group(2)!);
         if (v1 != null && v2 != null && (v1 > 0 || v2 > 0)) {
           displayValue = '\$${v1.toStringAsFixed(2)} - \$${v2.toStringAsFixed(2)}';
+          showAiEstimateLabel = true;
         } else {
           final faceValue = isUs
               ? resolveFaceValue(canonicalDenom.isNotEmpty ? canonicalDenom : rawDenom)
               : 0.0;
           final floorVal = math.max(effectiveMelt, faceValue);
           displayValue = floorVal > 0 ? fmt.format(floorVal) : '—';
+          showPendingChip = true;
         }
       } else {
         final parsedAi = _parseNumber(validAiStr);
         displayValue = parsedAi > 0
             ? fmt.format(parsedAi)
             : (validAiStr.startsWith('\$') ? validAiStr : '\$$validAiStr');
+        showAiEstimateLabel = true;
       }
-      showPendingChip = (enrichmentStatus == 'pending');
     } else {
-      // 3. Fallback to max(Live Melt, Face Value), never $0.00
+      // 3. Fallback to max(Live Melt, Face Value), never $0.00.
+      // Pending only when there is no CPG retail and no AI estimate.
       final faceValue = isUs
           ? resolveFaceValue(canonicalDenom.isNotEmpty ? canonicalDenom : rawDenom)
           : 0.0;
@@ -239,6 +243,31 @@ class CollectionCardValuationRow extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             priceWidget,
+            if (showAiEstimateLabel) ...[
+              const SizedBox(width: 4),
+              Tooltip(
+                message: 'AI estimate',
+                child: Container(
+                  key: const Key('valuation_ai_estimate_chip'),
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: chipBgColor,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: chipBorderColor),
+                  ),
+                  child: Text(
+                    'AI estimate',
+                    maxLines: 1,
+                    softWrap: false,
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: chipTextColor,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
+            ],
             if (showPendingChip) ...[
               const SizedBox(width: 4),
               Tooltip(
