@@ -17,6 +17,49 @@ except ImportError:
 
 logger = logging.getLogger("numista_backend.duplicate_check")
 
+_ITEM_CODE_KEYS = (
+    "sku",
+    "mint_product_id",
+    "Retailer Item No.",
+    "retailer_item_num",
+    "item_number",
+    "retailerItemNo",
+)
+
+
+def _item_codes(record: Dict[str, Any]) -> set:
+    codes = set()
+    if not isinstance(record, dict):
+        return codes
+    for key in _ITEM_CODE_KEYS:
+        value = str(record.get(key) or "").strip().lower()
+        if value:
+            codes.add(value)
+    return codes
+
+
+def flag_shared_mint_item_number(existing_records: List[Dict[str, Any]], incoming: Dict[str, Any]) -> bool:
+    """Flag an invoice line that repeats a Mint item number already saved by hand.
+
+    Sets possible_duplicate and does not delete either record.
+    """
+    if not isinstance(incoming, dict):
+        return False
+    incoming_codes = _item_codes(incoming)
+    if not incoming_codes:
+        return False
+    for existing in existing_records or []:
+        if not isinstance(existing, dict):
+            continue
+        source = str(existing.get("source") or "").strip().lower()
+        if source not in {"manual", "manual_sku"} and "manual" not in source:
+            continue
+        if incoming_codes & _item_codes(existing):
+            incoming["possible_duplicate"] = True
+            incoming["duplicate_flag"] = "Same Mint item number as a manual record"
+            return True
+    return False
+
 
 def check_and_flag_duplicate(
     coins_ref: Any,
