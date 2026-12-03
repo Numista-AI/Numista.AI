@@ -228,6 +228,8 @@ _PUBLIC_PATHS: set = {
     "/healthz",
     "/health",
     "/",
+    # Deploy identity. Exact path only (not a prefix). No env, no config.
+    "/api/version",
     # Coin search — open public endpoint (Vertex AI Search)
     "/api/coin_search",
     # Reference stats shown on login screen
@@ -1264,6 +1266,18 @@ class DeleteReviewItemsRequest(BaseModel):
 @app.get("/")
 def read_root():
     return {"status": "ok", "service": "Numista.AI Backend"}
+
+
+@app.get("/api/version")
+def api_version():
+    """Public deploy identity. Unauthenticated. No env, no config, no secrets."""
+    return JSONResponse(
+        content={
+            "git_sha": os.getenv("GIT_SHA", "unknown"),
+            "service": "numista-backend",
+        },
+        headers={"Cache-Control": "no-store"},
+    )
 
 # Live metal spot prices route extracted to routes/valuation_routes.py
 
