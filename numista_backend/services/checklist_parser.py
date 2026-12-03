@@ -283,13 +283,16 @@ def extract_checklist_document(
         ).hexdigest()[:16]
 
         pdf_part = genai_types.Part.from_bytes(data=file_bytes, mime_type=mime_type)
-        response = genai_client.models.generate_content(
-            model=EXTRACTION_MODEL,
+        from config import generate_with_fallback
+        response = generate_with_fallback(
+            genai_client,
+            [EXTRACTION_MODEL],
             contents=[pdf_part, genai_types.Part.from_text(text=effective_prompt)],
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
                 thinking_config=gemini4_thinking_config(EXTRACTION_MODEL, "medium"),
             ),
+            feature="pro",
         )
         raw_text = response.text or "{}"
         cleaned = re.sub(r"^```(?:json)?\s*", "", raw_text.strip(), flags=re.IGNORECASE)

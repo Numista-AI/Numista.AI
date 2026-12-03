@@ -5,10 +5,12 @@ Numista.AI System of Record
 
 import os
 
-from config import GEMINI_FLASH_MODEL, GEMINI_LITE_MODEL, GEMINI_PRO_MODEL
+from config import GEMINI_ACCURACY_MODEL, GEMINI_FLASH_MODEL, GEMINI_LITE_MODEL, GEMINI_PRO_MODEL
 
 # Mandatory Model Policy (2026 Production Active Models - Gemini 4 Tiered)
-CLASSIFIER_MODEL = os.getenv("CLASSIFIER_MODEL", GEMINI_FLASH_MODEL)
+# Classifier is an accuracy primary (Neon). Extraction stays on Pro (Neon).
+# Pro-path fallback remains Hydrogen.
+CLASSIFIER_MODEL = os.getenv("CLASSIFIER_MODEL", GEMINI_ACCURACY_MODEL)  # Neon accuracy primary
 EXTRACTION_MODEL = os.getenv("EXTRACTION_MODEL", GEMINI_PRO_MODEL)
 FALLBACK_FLASH_MODEL = os.getenv("FALLBACK_FLASH_MODEL", GEMINI_LITE_MODEL)
 FALLBACK_PRO_MODEL = os.getenv("FALLBACK_PRO_MODEL", GEMINI_FLASH_MODEL)

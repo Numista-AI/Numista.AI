@@ -8,7 +8,7 @@ import kagglehub
 from dotenv import load_dotenv
 load_dotenv()
 GEMINI_API_KEY = (os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY") or "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_FLASH_MODEL", "gemini-4-hydrogen")
+GEMINI_MODEL = os.getenv("GEMINI_ACCURACY_MODEL", "gemini-4-neon")
 genai_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 # File Paths (Matching your current folder structure)
@@ -54,17 +54,30 @@ def identify_coin_and_link_official(image_filename):
     with open(image_path, "rb") as f:
         img_bytes = f.read()
     prompt = "Identify this US coin. Provide only the common name (e.g., 'American Eagle Gold Proof')."
-    response = genai_client.models.generate_content(
-        model=GEMINI_MODEL,
-        contents=[prompt, genai_types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg")],
-        config=genai_types.GenerateContentConfig(
-            thinking_config=(
-                genai_types.ThinkingConfig(thinking_level="low")
-                if str(GEMINI_MODEL or "").strip().lower().startswith("gemini-4-")
-                else None
-            ),
-        ),
-    )
+    response = None
+    last_model_error = None
+    for model_id in (
+        GEMINI_MODEL,
+        os.getenv("GEMINI_FLASH_MODEL", "gemini-4-hydrogen"),
+        os.getenv("GEMINI_LITE_MODEL", "gemini-3.5-flash-lite"),
+    ):
+        try:
+            response = genai_client.models.generate_content(
+                model=model_id,
+                contents=[prompt, genai_types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg")],
+                config=genai_types.GenerateContentConfig(
+                    thinking_config=(
+                        genai_types.ThinkingConfig(thinking_level="low")
+                        if str(model_id or "").strip().lower().startswith("gemini-4-")
+                        else None
+                    ),
+                ),
+            )
+            break
+        except Exception as model_error:
+            last_model_error = model_error
+    if response is None:
+        raise last_model_error
     detected_name = response.text.strip()
 
     # Match with your CSV

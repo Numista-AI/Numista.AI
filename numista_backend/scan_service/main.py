@@ -182,16 +182,15 @@ limiter = Limiter(
 
 # ── Model config ───────────────────────────────────────────────────────────────────
 # Per official deprecation schedule November 13, 2026:
-#   gemini-4-hydrogen  Released November 12, 2026. NO shutdown announced.
-#                      Primary workhorse model for document/checklist parsing.
-#                      Requires location='global' on Vertex AI.
-#   gemini-4-argon     Released October 13, 2026. NO shutdown announced.
-#                      High-reasoning model for estate reports.
+#   gemini-4-neon      Accuracy primary for checklist vision. Vertex location global only.
+#   gemini-4-hydrogen  Mid-fallback. Do not point Neon at us-central1.
+#   Retired Pro id     Retiring 15 Dec 2026. Pro default is Neon.
 PROJECT_ID = os.environ.get("GCP_PROJECT", "studio-9101802118-8c9a8")
 LOCATION   = os.environ.get("GCP_REGION",  "global")
-# MANDATORY: Before changing this model ID, you MUST read the latest deprecation schedule in: C:\Users\ericd\Documents\MyVertexProject\Gemini Deprecation Schedules
-MODEL      = os.getenv("GEMINI_FLASH_MODEL", "gemini-4-hydrogen")
-PRO_MODEL  = os.getenv("GEMINI_PRO_MODEL",   "gemini-4-argon")
+if str(LOCATION).strip().lower() == "us-central1":
+    raise RuntimeError("GCP_REGION=us-central1 is not valid for Gemini 4 Neon")
+MODEL      = os.getenv("DEFAULT_VISION_MODEL", os.getenv("GEMINI_ACCURACY_MODEL", "gemini-4-neon"))
+PRO_MODEL  = os.getenv("GEMINI_PRO_MODEL", "gemini-4-neon")
 
 client = genai.Client(vertexai=True, project=PROJECT_ID, location=LOCATION)
 
@@ -444,19 +443,37 @@ def scan_checklist():
     )
 
     # ── Call Gemini Vision (google-genai SDK) ─────────────────────────────────
-    response = client.models.generate_content(
-        model=MODEL,
-        contents=[
-            types.Part.from_text(text=SYSTEM_PROMPT),
-            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
-            types.Part.from_text(text=prompt),
-        ],
-        config=types.GenerateContentConfig(
-            max_output_tokens=8192,
-            response_mime_type="application/json",
-            thinking_config=gemini4_thinking_config(MODEL, "low"),
-        ),
-    )
+    scan_chain = []
+    for candidate in (
+        MODEL,
+        os.getenv("MID_FALLBACK_MODEL", "gemini-4-hydrogen"),
+        os.getenv("GEMINI_LITE_MODEL", "gemini-3.5-flash-lite"),
+    ):
+        if candidate and candidate not in scan_chain:
+            scan_chain.append(candidate)
+    response = None
+    last_scan_err = None
+    for candidate in scan_chain:
+        try:
+            response = client.models.generate_content(
+                model=candidate,
+                contents=[
+                    types.Part.from_text(text=SYSTEM_PROMPT),
+                    types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+                    types.Part.from_text(text=prompt),
+                ],
+                config=types.GenerateContentConfig(
+                    max_output_tokens=8192,
+                    response_mime_type="application/json",
+                    thinking_config=gemini4_thinking_config(candidate, "low"),
+                ),
+            )
+            break
+        except Exception as scan_err:
+            last_scan_err = scan_err
+            logging.warning("Scan model %s failed: %s", candidate, scan_err)
+    if response is None:
+        raise last_scan_err
 
     raw    = response.candidates[0].content.parts[0].text
     result = parse_json(raw)
