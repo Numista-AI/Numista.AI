@@ -63,6 +63,10 @@ def parse_fmv(value_str: Any) -> float | None:
     if s in ('Pending', 'N/A', '', 'None', 'none', 'null', 'TBD', 'tbd', '—'):
         return None
 
+    # Same trailing-USD allowance as the Flutter AI resolver. The amount itself
+    # stays a strict parse below; this only removes a currency-code suffix.
+    s = re.sub(r'\s+USD$', '', s, flags=re.IGNORECASE).strip()
+
     # Strip currency symbols, commas, and whitespace
     cleaned = s.replace('$', '').replace(',', '').strip()
 
@@ -104,6 +108,75 @@ def parse_melt_value(value_str: Any) -> float | None:
 def parse_purchase_cost(value_str: Any) -> float | None:
     """Parse purchase cost — same cleaning logic as FMV."""
     return parse_fmv(value_str)
+
+
+_PHOTO_ID_SOURCE = 'AI Photo Identifier'
+_PHOTO_ID_SAVE_PATH = 'photo_id_fast_save'
+_EMPTY_FMV = ('Pending', 'Pending Valuation', 'N/A', '', 'None', 'null')
+
+
+def is_unconfirmed_photo_id(coin: dict) -> bool:
+    """Photo ID identify/save. Only a positive CPG amount is an FMV."""
+    source = str(coin.get('source') or '').strip()
+    save_path = str(coin.get('save_path') or '').strip()
+    return source == _PHOTO_ID_SOURCE or save_path == _PHOTO_ID_SAVE_PATH
+
+
+def _strict_positive_number(raw: Any) -> float | None:
+    """A positive int, float, or plain numeric string. Zero, blanks, and junk are skipped."""
+    if raw is None or raw == '' or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        value = float(raw)
+        return value if value > 0 else None
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip().replace('$', '').replace(',', '').strip()
+    if not re.fullmatch(r'\d+(?:\.\d+)?', text):
+        return None
+    value = float(text)
+    return value if value > 0 else None
+
+
+def _positive_cpg(coin: dict) -> float | None:
+    for key in ('cpgRetail', 'cpg_retail'):
+        if key not in coin:
+            continue
+        value = _strict_positive_number(coin.get(key))
+        if value is not None:
+            return value
+    return None
+
+
+def select_coin_fmv(coin: dict, fmv_override: Any = None) -> float | None:
+    """Coin-level FMV for the estate PDF.
+
+    A user-entered ``fmv_override`` wins. An unconfirmed Photo ID coin counts
+    only ``cpgRetail`` / ``cpg_retail`` above zero and does not fall through to
+    the AI string, greysheet, or cost. Other coins keep the existing hierarchy.
+    """
+    if fmv_override is not None:
+        try:
+            return float(fmv_override)
+        except (TypeError, ValueError):
+            pass
+    if is_unconfirmed_photo_id(coin):
+        return _positive_cpg(coin)
+
+    raw_fmv_str = (
+        coin.get('AI Estimated Value', '') or
+        coin.get('ai_estimated_value', '')
+    )
+    if not raw_fmv_str or str(raw_fmv_str).strip() in _EMPTY_FMV:
+        raw_fmv_str = (
+            coin.get('greysheetBid', '') or
+            coin.get('greysheetAsk', '') or
+            coin.get('greysheet_value', '') or
+            coin.get('Purchase Cost', '') or
+            coin.get('Cost', '') or
+            coin.get('purchase_cost', '')
+        )
+    return parse_fmv(raw_fmv_str)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -232,29 +305,9 @@ def build_collection_summary(
         override = estate_overrides.get(doc_id, {})
 
         # ── FMV ───────────────────────────────────────────────────────────────
-        # Valuation hierarchy: AI Estimated Value -> Greysheet Bid/Ask -> Purchase Cost
-        raw_fmv_str = (
-            coin.get('AI Estimated Value', '') or
-            coin.get('ai_estimated_value', '')
-        )
-        if not raw_fmv_str or str(raw_fmv_str).strip() in ('Pending', 'Pending Valuation', 'N/A', '', 'None', 'null'):
-            raw_fmv_str = (
-                coin.get('greysheetBid', '') or
-                coin.get('greysheetAsk', '') or
-                coin.get('greysheet_value', '') or
-                coin.get('Purchase Cost', '') or
-                coin.get('Cost', '') or
-                coin.get('purchase_cost', '')
-            )
-        fmv_override = override.get('fmv_override')
-
-        if fmv_override is not None:
-            try:
-                fmv = float(fmv_override)
-            except (ValueError, TypeError):
-                fmv = parse_fmv(raw_fmv_str)
-        else:
-            fmv = parse_fmv(raw_fmv_str)
+        # Override wins. Unconfirmed Photo ID counts only positive CPG and
+        # does not fall through to the AI string, greysheet, or cost.
+        fmv = select_coin_fmv(coin, override.get('fmv_override'))
 
         # ── Melt value ────────────────────────────────────────────────────────
         raw_melt = coin.get('Melt Value', '') or coin.get('melt_value', '')

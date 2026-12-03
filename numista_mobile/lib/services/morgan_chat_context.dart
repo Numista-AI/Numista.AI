@@ -5,6 +5,7 @@ import 'dart:convert';
 import '../services/auth_service.dart';
 import '../services/collection_stats_service.dart';
 import '../services/guest_seed_service.dart';
+import '../utils/collection_valuation_label.dart';
 import '../utils/sold_item.dart';
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -174,26 +175,6 @@ class MorganChatContextService {
   /// Force a fresh reload on next call (e.g. after adding a new coin).
   static void invalidate() => _cache = null;
 
-  static double _parseCurrency(dynamic value) {
-    if (value == null) return 0.0;
-    final raw = value.toString();
-    if (raw == 'Pending' || raw.isEmpty) return 0.0;
-    // Normalise all dash variants and strip commas
-    final norm = raw
-        .replaceAll(',', '')
-        .replaceAll('\u2013', '-')   // en-dash
-        .replaceAll('\u2014', '-')   // em-dash
-        .replaceAll('\u2012', '-');  // figure dash
-    // Match any range: "$15-$25", "$15 - $25", "15-25", etc. allowing optional leading $ or non-digits on second part
-    final rangeMatch = RegExp(r'(\d+\.?\d*)\s*-\s*[^0-9]*(\d+\.?\d*)').firstMatch(norm);
-    if (rangeMatch != null) {
-      final a = double.tryParse(rangeMatch.group(1)!) ?? 0.0;
-      return a > 100000 ? 0.0 : a;   // sanity cap: skip runaway AI estimates
-    }
-    final v = double.tryParse(norm.replaceAll(RegExp(r'[^\d.]'), '')) ?? 0.0;
-    return v > 100000 ? 0.0 : v;         // sanity cap
-  }
-
   /// Loads and caches the collection context.
   /// Returns an empty context on error (never throws).
   static Future<MorganCollectionContext> load({
@@ -327,12 +308,11 @@ class MorganChatContextService {
         final data = docDataList[i];
         final docId = docIdList[i];
 
-        final aiVal = _parseCurrency(data['AI Estimated Value'] ?? data['ai_estimated_value'] ?? data['ai_value']);
-        final cpg   = _parseCurrency(data['cpgRetail'] ?? data['cpg_retail']);
-        final cost  = _parseCurrency(data['Cost'] ?? data['cost'] ?? data['purchase_cost'] ?? data['purchase_price']);
-
-        // NET-372: retail market basis only, bid removed
-        final baseVal = cpg > 0 ? cpg : aiVal;
+        final cost = CollectionValuationLabel.strictAmount(
+          data['Cost'] ?? data['cost'] ?? data['purchase_cost'] ?? data['purchase_price'],
+        );
+        // Same dollars as Home / All / the item label. Ranking uses this too.
+        final baseVal = CollectionValuationLabel.countableAmount(data);
 
         portfolioValue  += baseVal;
         acquisitionCost += cost;

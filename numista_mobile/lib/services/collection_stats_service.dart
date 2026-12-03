@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'auth_service.dart';
 import 'guest_seed_service.dart';
 import 'set_expansion_helper.dart';
+import '../utils/collection_valuation_label.dart';
 import '../utils/sold_item.dart';
 
 class OwnedItemPrice {
@@ -155,22 +156,6 @@ class CollectionStatsService {
     return double.tryParse(s) ?? 0.0;
   }
 
-  static double _parseAiValue(String raw) {
-    if (raw.isEmpty || raw == 'Pending' || raw == 'null') return 0.0;
-    final norm = raw
-        .replaceAll(',', '')
-        .replaceAll('\u2013', '-')
-        .replaceAll('\u2014', '-')
-        .replaceAll('\u2012', '-');
-    final rangeMatch = RegExp(r'(\d+\.?\d*)\s*-\s*[^0-9]*(\d+\.?\d*)').firstMatch(norm);
-    if (rangeMatch != null) {
-      final a = double.tryParse(rangeMatch.group(1)!) ?? 0.0;
-      return a > 100000 ? 0.0 : a;
-    }
-    final v = double.tryParse(norm.replaceAll(RegExp(r'[^\d.]'), '')) ?? 0.0;
-    return v > 100000 ? 0.0 : v;
-  }
-
   /// One-shot aggregation rebuild of collection_stats.
   /// Reads ALL docs (no 500 limit — Dimes Bug v2.2).
   /// Uses expansion-aware counting via set_expansion_helper.
@@ -225,11 +210,7 @@ class CollectionStatsService {
       meltValue += _parseNumber(d['Melt Value'] ?? d['melt_value']);
       acquisitionCost += _parseNumber(d['Cost'] ?? d['purchase_price']);
 
-      final cpg = _parseNumber(d['cpgRetail']);
-      final aiVal = _parseAiValue((d['AI Estimated Value'] ?? d['ai_value'] ?? '').toString());
-      final baseVal = cpg > 0 ? cpg : aiVal;
-
-      cpgTotal += baseVal;
+      cpgTotal += CollectionValuationLabel.countableAmount(d);
     }
 
     final stats = {
@@ -278,26 +259,17 @@ class CollectionStatsService {
     if (isExcludedFromOwnedTotals(data)) {
       return OwnedItemPrice(amount: 0, usedAiEstimate: false, excluded: true, costBasis: 0);
     }
-    final cpg = _parseNumber(data['cpgRetail'] ?? data['cpg_retail']);
-    if (cpg > 0) {
-      return OwnedItemPrice(amount: cpg, usedAiEstimate: false, excluded: false, costBasis: cost);
-    }
-    final ai = _firstPositiveAi(data);
-    if (ai > 0) {
-      return OwnedItemPrice(amount: ai, usedAiEstimate: true, excluded: false, costBasis: cost);
+    final amount = CollectionValuationLabel.countableAmount(data);
+    if (amount > 0) {
+      final label = CollectionValuationLabel.fromMap(data);
+      return OwnedItemPrice(
+        amount: amount,
+        usedAiEstimate: label.isAiEstimate,
+        excluded: false,
+        costBasis: cost,
+      );
     }
     return OwnedItemPrice(amount: 0, usedAiEstimate: false, excluded: false, costBasis: cost);
-  }
-
-  static double _firstPositiveAi(Map<String, dynamic> data) {
-    // estimated_value is the estimate stored on world items. It is not cost, face, or melt.
-    for (final key in ['AI Estimated Value', 'ai_estimated_value', 'ai_value', 'estimated_value']) {
-      if (!data.containsKey(key) || data[key] == null) continue;
-      final raw = data[key].toString().trim();
-      if (raw.isEmpty) continue;
-      return _parseAiValue(raw);
-    }
-    return 0;
   }
 
   /// Legacy docs that still live in the coins collection but belong on another tab.

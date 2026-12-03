@@ -5,6 +5,7 @@ import '../services/melt_value_service.dart';
 import '../services/batch_valuation_service.dart';
 import '../services/set_expansion_helper.dart';
 import '../services/collection_stats_service.dart';
+import '../utils/collection_valuation_label.dart';
 
 /// "AI estimate" is attached only when the coins-only figure itself is the
 /// estimate. A mixed retail + estimate total stays one unlabeled number.
@@ -88,20 +89,18 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
       final qtyRaw = _parseNumber(m['Quantity'] ?? m['qty']).toInt();
       final qty = qtyRaw > 0 ? qtyRaw : 1;
 
-      // Retail (CPG)
-      final rawCpg = m['cpgRetail'] ?? m['cpg_retail'];
-      final cpgVal = _parseNumber(rawCpg);
-      if (rawCpg != null && cpgVal > 0) {
+      // Retail (CPG). A zero sibling does not hide a positive amount.
+      final cpgVal = CollectionValuationLabel.positiveCpg(m);
+      if (cpgVal > 0) {
         retailGuideCount++;
       }
 
-      // Completeness: has ANY estimate
+      // Completeness follows the same countable dollars as the header total.
       final rawAi = m['AI Estimated Value'] ?? m['ai_estimated_value'];
-      final aiVal = _parseNumber(rawAi);
       final valueStatus = m['ai_value_status']?.toString() ?? '';
       final isPending = valueStatus == 'pending' ||
           rawAi?.toString() == 'Pending';
-      if (!isPending && (aiVal > 0 || cpgVal > 0)) {
+      if (CollectionValuationLabel.countableAmount(m) > 0) {
         estimatedCount++;
       } else if (isPending) {
         pendingCount++;

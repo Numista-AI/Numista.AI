@@ -129,6 +129,9 @@ class MyCollectionScreen extends StatefulWidget {
   final Function(String)? onTabChanged;
   @visibleForTesting
   final List<QueryDocumentSnapshot<Map<String, dynamic>>>? initialDocsForTest;
+  /// Non-Legal Tender grid fixtures. Skips the Firestore world-items stream.
+  @visibleForTesting
+  final List<WorldItem>? initialWorldItemsForTest;
   /// Keeps the All-tab counts on the loading skeleton. Widget tests only.
   final bool holdCountsForTest;
   @visibleForTesting
@@ -141,6 +144,7 @@ class MyCollectionScreen extends StatefulWidget {
     this.onNavigateWithQuery,
     this.onTabChanged,
     this.initialDocsForTest,
+    this.initialWorldItemsForTest,
     this.holdCountsForTest = false,
     this.initialIsCardViewForTest = true,
   });
@@ -810,11 +814,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
       // NET-372: Display logic prefers cpgRetail over raw AI Estimated Value.
       // Greysheet bid is removed from display and sorting.
       case _F.aiValue:
-        final cpg = _parseNumber(m['cpgRetail']);
-        final gVal = cpg;
-        if (gVal > 0) return gVal;
-        final av = m[_F.aiValue]?.toString() ?? '';
-        return _parseAiValue(av); // strips ~, $, commas → double (0 if empty)
+        return CollectionValuationLabel.countableAmount(m);
 
       // ── Condition ──────────────────────────────────────────────────────────
       // Sort by Sheldon numeric grade (0–70) so grades appear in proper order.
@@ -2120,65 +2120,77 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
     String? tabId,
     Key? cardKey,
   }) {
-    final card = Card(
-      color: _surface,
-      elevation: 2,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: _border),
-      ),
-      child: Padding(
-        padding: EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Row(
-              children: [
-                Icon(icon, color: color, size: 24),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    subtitle,
-                    style: TextStyle(color: _subtext, fontSize: 11),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.right,
-                  ),
-                ),
-              ],
-            ),
-            SizedBox(height: 10),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: Text(
-                value,
-                style: TextStyle(
-                  color: _text,
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
+    final content = Padding(
+      padding: EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Row(
+            children: [
+              Icon(icon, color: color, size: 24),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  subtitle,
+                  style: TextStyle(color: _subtext, fontSize: 11),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
                 ),
               ),
+            ],
+          ),
+          SizedBox(height: 10),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              style: TextStyle(
+                color: _text,
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+              ),
             ),
-            SizedBox(height: 4),
-            Text(
-              description,
-              style: TextStyle(color: _subtext, fontSize: 10),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
-        ),
+          ),
+          SizedBox(height: 4),
+          Text(
+            description,
+            style: TextStyle(color: _subtext, fontSize: 10),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
       ),
     );
-    if (tabId == null) return card;
-    // tabId is one of the segmented-control values: Coins, Currency, Non-Legal Tender.
-    return InkWell(
-      key: cardKey,
-      onTap: () => _onTabChanged(tabId),
+    final shape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(12),
-      child: card,
+      side: BorderSide(color: _border),
+    );
+    if (tabId == null) {
+      return Card(
+        color: _surface,
+        elevation: 2,
+        clipBehavior: Clip.antiAlias,
+        shape: shape,
+        child: content,
+      );
+    }
+    // InkWell is inside Card so the splash has a Material ancestor, matching
+    // the Completion card. onTap is unconditional for Coins, Currency, and
+    // Non-Legal Tender. Idle Morgan/Wizard overlays shrink to nothing, and
+    // BaseLayout's width box is only Align + ConstrainedBox.
+    return Card(
+      color: _surface,
+      elevation: 2,
+      clipBehavior: Clip.antiAlias,
+      shape: shape,
+      child: InkWell(
+        key: cardKey,
+        onTap: () => _onTabChanged(tabId),
+        child: content,
+      ),
     );
   }
 
@@ -2381,13 +2393,17 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
   }
 
   Widget _buildWorldItemsTab() {
+    final seeded = widget.initialWorldItemsForTest;
     return StreamBuilder<List<WorldItem>>(
-      stream: WorldItemService.worldItemsStream(),
+      stream: seeded != null
+          ? Stream<List<WorldItem>>.value(seeded)
+          : WorldItemService.worldItemsStream(),
+      initialData: seeded,
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
+        if (seeded == null && snapshot.connectionState == ConnectionState.waiting) {
           return Center(child: CircularProgressIndicator());
         }
-        final items = snapshot.data ?? [];
+        final items = seeded ?? snapshot.data ?? [];
         final legacyOther = CollectionStatsService.visibleLegacyDocsForTab(
           'Non-Legal Tender',
           _cachedCoinsDocs.map((d) => d.data()).toList(),
@@ -2450,13 +2466,36 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
               child: ListView(
                 children: [
             if (legacyOther.isNotEmpty)
-              ...legacyOther.map((doc) => Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Text(
-                      collectionCardDisplayTitle(doc),
-                      style: TextStyle(color: _text, fontWeight: FontWeight.w600),
-                    ),
-                  )),
+              ...legacyOther.asMap().entries.map((entry) {
+                    final doc = entry.value;
+                    final legacyId = (doc['id'] ?? 'legacy_${entry.key}').toString();
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Card(
+                        color: _surface,
+                        elevation: 1,
+                        clipBehavior: Clip.antiAlias,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          side: BorderSide(color: _border),
+                        ),
+                        child: InkWell(
+                          key: Key('legacy_other_card_$legacyId'),
+                          onTap: () => _showWorldItemDetail(
+                            context,
+                            WorldItem.fromMap(doc, id: legacyId),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(
+                              collectionCardDisplayTitle(doc),
+                              style: TextStyle(color: _text, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
             GridView.builder(
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
@@ -2469,14 +2508,19 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
               itemCount: items.length,
               itemBuilder: (context, index) {
                 final item = items[index];
+                final cardId = item.id ?? 'idx_$index';
                 return Card(
                   color: _surface,
                   elevation: 2,
+                  clipBehavior: Clip.antiAlias,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
                     side: BorderSide(color: _border),
                   ),
-                  child: Column(
+                  child: InkWell(
+                    key: Key('world_item_card_$cardId'),
+                    onTap: () => _showWorldItemDetail(context, item),
+                    child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Expanded(
@@ -2563,6 +2607,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                         ),
                       ),
                     ],
+                  ),
                   ),
                 );
               },
@@ -2655,9 +2700,13 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
       );
       return;
     }
+    _showWorldItemDetail(context, wi);
+  }
+
+  void _showWorldItemDetail(BuildContext context, WorldItem item) {
     showDialog(
       context: context,
-      builder: (ctx) => WorldItemDetailDialog(item: wi),
+      builder: (ctx) => WorldItemDetailDialog(item: item),
     );
   }
 
@@ -2703,22 +2752,6 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
     if (val is num) return val.toDouble();
     final s = val.toString().replaceAll(RegExp(r'[^\d.]'), '');
     return double.tryParse(s) ?? 0.0;
-  }
-
-  static double _parseAiValue(String raw) {
-    if (raw.isEmpty || raw == 'Pending' || raw == 'null') return 0.0;
-    final norm = raw
-        .replaceAll(',', '')
-        .replaceAll('\u2013', '-')
-        .replaceAll('\u2014', '-')
-        .replaceAll('\u2012', '-');
-    final rangeMatch = RegExp(r'(\d+\.?\d*)\s*-\s*[^0-9]*(\d+\.?\d*)').firstMatch(norm);
-    if (rangeMatch != null) {
-      final a = double.tryParse(rangeMatch.group(1)!) ?? 0.0;
-      return a > 100000 ? 0.0 : a;
-    }
-    final v = double.tryParse(norm.replaceAll(RegExp(r'[^\d.]'), '')) ?? 0.0;
-    return v > 100000 ? 0.0 : v;
   }
 
   // --- Filters row --------------------------------------------------------
@@ -5377,24 +5410,30 @@ class WorldItemDetailDialog extends StatelessWidget {
                     ),
                     const SizedBox(height: 16),
 
-                    Text('Details', style: TextStyle(color: kSubtext, fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 0.8)),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        if (item.country.isNotEmpty)      chip('Country',      item.country),
+                    Builder(builder: (context) {
+                      final chips = <Widget>[
+                        if (item.era.isNotEmpty) chip('Year', item.era),
+                        if (item.country.isNotEmpty) chip('Country', item.country),
                         if (item.denomination.isNotEmpty) chip('Denomination', item.denomination),
-                        if (item.material.isNotEmpty)     chip('Material',     item.material),
-                        if (item.condition.isNotEmpty)    chip('Condition',    item.condition),
+                        if (item.material.isNotEmpty) chip('Material', item.material),
+                        if (item.condition.isNotEmpty) chip('Condition', item.condition),
                         if (item.purchasePrice != null)
                           chip('Cost', '\$${item.purchasePrice!.toStringAsFixed(2)}'),
                         if (item.estimatedValue != null)
                           chip('Est. Value', '\$${item.estimatedValue!.toStringAsFixed(2)}'),
                         if (item.storageLocation.isNotEmpty)
                           chip('Location', item.storageLocation),
-                      ],
-                    ),
+                      ];
+                      if (chips.isEmpty) return const SizedBox.shrink();
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Details', style: TextStyle(color: kSubtext, fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 0.8)),
+                          const SizedBox(height: 8),
+                          Wrap(spacing: 8, runSpacing: 8, children: chips),
+                        ],
+                      );
+                    }),
 
                     if (item.aiIdentification.isNotEmpty) ...[
                       const SizedBox(height: 16),
@@ -5427,6 +5466,31 @@ class WorldItemDetailDialog extends StatelessWidget {
                         child: Text(item.notes, style: TextStyle(color: kText, fontSize: 13, height: 1.4)),
                       ),
                     ],
+
+                    Builder(builder: (context) {
+                      final added = provenanceAddedSentence(
+                        added: item.addedAt ?? item.createdAt,
+                        source: item.source,
+                        sourceFile: item.sourceFile,
+                        importBatch: item.importBatch,
+                      );
+                      final fileName = item.sourceFile.split(RegExp(r'[/\\]')).last;
+                      if (added == null && fileName.isEmpty) return const SizedBox.shrink();
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const SizedBox(height: 16),
+                          Text('Record Source', style: TextStyle(color: kSubtext, fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 0.8)),
+                          const SizedBox(height: 8),
+                          if (added != null)
+                            Text(added, style: TextStyle(color: kText, fontSize: 13, height: 1.4)),
+                          if (fileName.isNotEmpty) ...[
+                            if (added != null) const SizedBox(height: 4),
+                            Text(fileName, style: TextStyle(color: kSubtext, fontSize: 12)),
+                          ],
+                        ],
+                      );
+                    }),
                   ],
                 ),
               ),

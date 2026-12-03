@@ -25,14 +25,25 @@ class CanonicalMintAssetService {
   /// If existing stored images are user uploads (under uploads bucket or /microscope/),
   /// or scan_source is microscope / hardware agent, return true to preserve existing.
   static bool hasUserUploadedPhotos(Map<String, dynamic> data) {
-    final scanSource = (data['scan_source'] ?? data['source'] ?? '').toString().toLowerCase();
-    if (scanSource == 'microscope' || scanSource == 'hardware agent') return true;
+    final scanSource = (data['scan_source'] ?? '').toString().toLowerCase();
+    final source = (data['source'] ?? '').toString().toLowerCase();
+    if (scanSource == 'microscope' ||
+        scanSource == 'hardware agent' ||
+        source == 'microscope' ||
+        source == 'hardware agent') {
+      return true;
+    }
 
     bool isUserUrl(dynamic val) {
       if (val == null) return false;
-      final s = val.toString().trim().toLowerCase();
-      if (s.isEmpty) return false;
+      final raw = val.toString().trim();
+      if (raw.isEmpty) return false;
+      final s = raw.toLowerCase();
       if (s.contains('/reference_images/') || s.contains('reference_library')) return false;
+      if (s.startsWith('data:image')) return true;
+      if (raw.startsWith('/9j/') || raw.startsWith('iVBORw0KGgo') || raw.startsWith('R0lGOD')) {
+        return true;
+      }
       return s.contains('/microscope/') ||
              s.contains('studio-9101802118-8c9a8-uploads') ||
              s.contains('numista-uploads-studio-') ||
@@ -42,8 +53,20 @@ class CanonicalMintAssetService {
              s.contains('user_upload');
     }
 
+    bool ownerPhotoHit() {
+      final photos = data['owner_photos'];
+      if (photos is! List) return false;
+      for (final entry in photos) {
+        if (entry is! Map) continue;
+        if (isUserUrl(entry['url']) || isUserUrl(entry['original_url'])) return true;
+      }
+      return false;
+    }
+
     return isUserUrl(data['image_url_obverse']) ||
            isUserUrl(data['image_url_reverse']) ||
+           isUserUrl(data['image_url_obverse_gcs']) ||
+           isUserUrl(data['image_url_reverse_gcs']) ||
            isUserUrl(data['imageUrlObverse']) ||
            isUserUrl(data['imageUrlReverse']) ||
            isUserUrl(data['obverse_image_url']) ||
@@ -55,7 +78,8 @@ class CanonicalMintAssetService {
            isUserUrl(data['obverseUrl']) ||
            isUserUrl(data['reverseUrl']) ||
            isUserUrl(data['stored_obv']) ||
-           isUserUrl(data['stored_rev']);
+           isUserUrl(data['stored_rev']) ||
+           ownerPhotoHit();
   }
 
   static const String _base =
