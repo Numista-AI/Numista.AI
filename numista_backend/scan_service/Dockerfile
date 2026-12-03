@@ -7,6 +7,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy all Python source modules
 COPY main.py .
+COPY gemini_spend_guard.py .
 COPY estate_state_rules.py .
 COPY estate_report_generator.py .
 COPY estate_pdf_builder.py .

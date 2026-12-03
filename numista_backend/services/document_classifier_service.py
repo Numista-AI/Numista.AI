@@ -36,24 +36,30 @@ Return ONLY a JSON object with this exact schema:
 def classify_document_bytes(
     file_bytes: bytes,
     mime_type: str,
-    genai_client: Any
+    genai_client: Any,
+    vision_generate=None,
 ) -> Dict[str, Any]:
     """
-    Classifies document bytes using the Neon accuracy primary.
+    Classifies document bytes. Scan routes pass vision_generate so the call
+    uses DEFAULT_VISION_MODEL, the three-rung fallback, and the spend meter.
     """
     try:
         from google.genai import types as genai_types
         part = genai_types.Part.from_bytes(data=file_bytes, mime_type=mime_type)
-        response = generate_with_fallback(
-            genai_client,
-            [CLASSIFIER_MODEL],
-            contents=[part, genai_types.Part.from_text(text=CLASSIFIER_PROMPT)],
-            config=genai_types.GenerateContentConfig(
-                response_mime_type="application/json",
-                thinking_config=gemini4_thinking_config(CLASSIFIER_MODEL, "low"),
-            ),
-            feature="pro",
-        )
+        vision_contents = [part, genai_types.Part.from_text(text=CLASSIFIER_PROMPT)]
+        if vision_generate is not None:
+            response = vision_generate(vision_contents)
+        else:
+            response = generate_with_fallback(
+                genai_client,
+                [CLASSIFIER_MODEL],
+                contents=vision_contents,
+                config=genai_types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    thinking_config=gemini4_thinking_config(CLASSIFIER_MODEL, "low"),
+                ),
+                feature="vision",
+            )
         raw_text = response.text or "{}"
         # Strip fences if present
         cleaned = re.sub(r"^```(?:json)?\s*", "", raw_text.strip(), flags=re.IGNORECASE)

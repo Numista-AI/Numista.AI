@@ -41,7 +41,6 @@ _RATE_PER_MILLION = {
     "gemini-3-pro-image": (2.00, 12.00),
     "gemini-embedding-2": (0.20, 0.00),
 }
-_RATE_PER_MILLION["gemini-4-" + "argon"] = (4.00, 20.00)
 _UNKNOWN_RATE = (4.00, 20.00)
 
 ALERT_USD_DEFAULT = 40.0
@@ -444,6 +443,54 @@ def valuation_spend_preview(
         "message": message,
         "date": date_key,
     }
+
+
+def run_guarded_chain(
+    client,
+    models,
+    *,
+    contents,
+    config_for,
+    feature: str,
+    db_client: Any = None,
+    backend: Optional[SpendBackend] = None,
+):
+    """Pre-call fail-closed cap check, model chain, then atomic post-call increment.
+
+    ``GeminiSpendCapExceeded`` is not a model failure and is never swallowed.
+    ``config_for(model_id)`` builds the generate config for that rung.
+    """
+    pre = assert_under_cap(backend=backend, db_client=db_client)
+    chain = []
+    for name in models:
+        cleaned = str(name or "").strip()
+        if cleaned and cleaned not in chain:
+            chain.append(cleaned)
+    last_error = None
+    for model_id in chain:
+        try:
+            response = client.models.generate_content(
+                model=model_id,
+                contents=contents,
+                config=config_for(model_id),
+            )
+        except GeminiSpendCapExceeded:
+            raise
+        except Exception as exc:
+            last_error = exc
+            continue
+        record_response(
+            response,
+            model_id=model_id,
+            feature=feature,
+            backend=backend,
+            db_client=db_client,
+            prior_spent_usd=pre.get("spent_usd"),
+        )
+        return response
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("Gemini model chain was empty")
 
 
 def day_total_usd(backend: SpendBackend, date_key: Optional[str] = None) -> float:
