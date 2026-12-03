@@ -338,8 +338,13 @@ def test_parity_with_morgan_loader():
     morgan = load_public_catalog_index()
     store = get_index(force=True)
     assert len(morgan["entries"]) == len(store.rows) == 5339
-    assert set(morgan["by_nac"]) == {row["nac_code"] for row in store.rows}
-    assert len(morgan["by_alias"]) == 75
+    canonical = {row["nac_code"] for row in store.rows}
+    assert set(morgan["by_nac"]) == canonical
+    store_aliases = set(store.by_nac) - canonical
+    assert set(morgan["by_alias"]) == store_aliases
+    assert len(store_aliases) == 75
+    for alias, morgan_row in morgan["by_alias"].items():
+        assert store.by_nac[alias]["nac_code"] == str(morgan_row.get("nac_code") or "").strip().upper()
     assert store.master_sha8 == "b79e2b09"
     with open(MANIFEST, encoding="utf-8") as handle:
         assert json.load(handle)["master_sha8"] == store.master_sha8

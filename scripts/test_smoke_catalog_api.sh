@@ -73,6 +73,30 @@ case "${SMOKE_CASE}" in
   wrongsha)
     body='{"git_sha":"not-the-sha"}'
     ;;
+  stalesha)
+    case "${kind}" in
+      version)
+        hits="${STUB_HITS_FILE}"
+        n=0
+        if [[ -f "${hits}" ]]; then
+          n="$(tr -cd '0-9' < "${hits}")"
+          n="${n:-0}"
+        fi
+        n=$((n + 1))
+        printf '%s' "${n}" > "${hits}"
+        if [[ "${n}" -lt 3 ]]; then
+          body='{"git_sha":"stale-revision"}'
+        else
+          body="${version_body}"
+        fi
+        ;;
+      list) body="${list_body}" ;;
+      search) body="${search_body}" ;;
+      detail) body="${detail_body}" ;;
+      resolve) body="${resolve_body}" ;;
+      *) body="${detail_body}" ;;
+    esac
+    ;;
   morgan404)
     case "${kind}" in
       version) body="${version_body}" ;;
@@ -158,6 +182,17 @@ if ! grep -q "git_sha" "${TMP}/err"; then
   exit 1
 fi
 echo "PASS wrong sha"
+
+export SMOKE_CASE=stalesha
+export STUB_HITS_FILE="${TMP}/version-hits"
+rm -f "${STUB_HITS_FILE}"
+run_expect 0 bash "${SCRIPT}" --base-url "${BASE}" --expect-sha "${SHA}"
+if ! grep -q "git_sha mismatch" "${TMP}/err"; then
+  echo "FAIL: stale sha was not retried" >&2
+  echo "stderr: $(cat "${TMP}/err")" >&2
+  exit 1
+fi
+echo "PASS stale sha retries"
 
 export SMOKE_CASE=morgan404
 run_expect 1 bash "${SCRIPT}" --base-url "${BASE}" --expect-sha "${SHA}"

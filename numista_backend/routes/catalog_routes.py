@@ -96,7 +96,7 @@ def _public_hit(item: dict) -> dict:
 
 @public_router.get("/resolve")
 def resolve_slug(slug: str = Query(..., max_length=200)):
-    item = resolve_catalog_query(slug)
+    item = resolve_catalog_query(slug, db)
     if not item:
         raise HTTPException(status_code=404, detail="CATALOG_ITEM_NOT_FOUND")
     if catalog_mode() == "bundled":

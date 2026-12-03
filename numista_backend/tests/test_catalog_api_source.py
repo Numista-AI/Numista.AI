@@ -269,6 +269,65 @@ def test_http_alias_then_canonical_is_already_in_collection(monkeypatch):
     assert f"users/u1/currency/{ALIAS_CANON}_SLOT1" in db.store
 
 
+def test_idempotency_key_conflict_on_different_canonical():
+    db = UserDb()
+    original, _ = _add(db, MORGAN, idempotency_key="shared-key")
+    with pytest.raises(CatalogError) as conflict:
+        _add(db, ALIAS_CANON, idempotency_key="shared-key")
+    assert conflict.value.status_code == 409
+    assert conflict.value.code == "IDEMPOTENCY_KEY_CONFLICT"
+
+    saved = db.store["users/u1/catalog_idempotency/shared-key"]
+    assert saved["nac_code"] == MORGAN
+    saved.pop("nac_code")
+    assert saved["doc"]["nac_code"] == MORGAN
+    replay, _ = _add(db, MORGAN, idempotency_key="shared-key")
+    assert replay["created"] is False
+    assert replay["doc_id"] == original["doc_id"]
+    with pytest.raises(CatalogError) as fallback:
+        _add(db, ALIAS_CANON, idempotency_key="shared-key")
+    assert fallback.value.status_code == 409
+    assert fallback.value.code == "IDEMPOTENCY_KEY_CONFLICT"
+
+
+def test_firestore_resolve_uses_db_on_cold_cache(monkeypatch):
+    monkeypatch.setenv("CATALOG_SOURCE", "firestore")
+    monkeypatch.delenv("CATALOG_DEV_FIXTURE", raising=False)
+    catalog_service._cache.update(at=0.0, items=[])
+    seeded = {
+        "nac_code": "NAC1.CN.US.1D.MORGAN.1881.S.BASE.E",
+        "year": 1881,
+        "kind": "CN",
+        "title": "1881-S Morgan Silver Dollar",
+        "seo_slug": "coins/morgan-dollar/1881-s",
+    }
+
+    class _Doc:
+        def to_dict(self):
+            return dict(seeded)
+
+    class _Col:
+        def stream(self):
+            return [_Doc()]
+
+    class _Db:
+        def collection(self, name):
+            assert name == "us_numismatics_catalog"
+            return _Col()
+
+    import routes.catalog_routes as catalog_routes
+    from fastapi.testclient import TestClient
+    from main import app
+
+    monkeypatch.setattr(catalog_routes, "db", _Db())
+    response = TestClient(app, raise_server_exceptions=False).get(
+        "/api/v1/catalog/resolve",
+        params={"slug": "coins/morgan-dollar/1881-s"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["nac_code"] == seeded["nac_code"]
+
+
 def test_missing_manifest_is_an_error_not_an_empty_catalog(monkeypatch, tmp_path):
     monkeypatch.setenv("CATALOG_MANIFEST_PATH", str(tmp_path / "absent.json"))
     clear_cache()

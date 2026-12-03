@@ -175,12 +175,16 @@ def get_catalog_item_for_add(tx, db, nac_code: str) -> dict:
     return item
 
 
-def resolve_catalog_query(value: str) -> Optional[dict]:
-    """Resolve a slug. Fixture and Firestore keep find_by_slug; bundled uses the index."""
+def resolve_catalog_query(value: str, db=None) -> Optional[dict]:
+    """Resolve a slug. Fixture and Firestore keep find_by_slug; bundled uses the index.
+
+    Firestore mode must receive ``db``. A cold cache calls ``load_catalog(db)``;
+    calling it with no database raises AttributeError.
+    """
     mode = catalog_mode()
     if mode == "bundled":
         return catalog_store.resolve_slug(value)
-    items = _load_fixture() if mode == "fixture" else load_catalog()
+    items = _load_fixture() if mode == "fixture" else load_catalog(db)
     return find_by_slug(items, value)
 
 
@@ -294,7 +298,8 @@ def add_catalog_item_in_txn(
         idem_snap = tx.get(idem_ref)
         if idem_snap.exists:
             saved = idem_snap.to_dict() or {}
-            saved_nac = str(saved.get("nac_code") or "").strip().upper()
+            saved_doc = saved.get("doc") if isinstance(saved.get("doc"), dict) else {}
+            saved_nac = str(saved.get("nac_code") or saved_doc.get("nac_code") or "").strip().upper()
             if saved_nac and saved_nac != nac_code:
                 raise CatalogError(409, "IDEMPOTENCY_KEY_CONFLICT")
             return {

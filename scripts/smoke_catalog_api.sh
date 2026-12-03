@@ -79,9 +79,14 @@ fetch() {
   return 1
 }
 
-fetch "${BASE_URL}/api/version" || fail "GET /api/version was not 200"
-version_body="${LAST_BODY}"
-if ! python3 - "${version_body}" "${EXPECT_SHA}" << 'PY'
+# A 200 from the previous revision is retried the same way a non-200 is:
+# 3 attempts, SMOKE_RETRY_SLEEP seconds apart (default 5).
+version_matched=0
+version_attempt=1
+while [[ "${version_attempt}" -le 3 ]]; do
+  fetch "${BASE_URL}/api/version" || fail "GET /api/version was not 200"
+  version_body="${LAST_BODY}"
+  if python3 - "${version_body}" "${EXPECT_SHA}" << 'PY'
 import json
 import sys
 
@@ -92,7 +97,16 @@ if data.get("git_sha") != expect:
     sys.stderr.write("error: git_sha mismatch\n")
     sys.exit(1)
 PY
-then
+  then
+    version_matched=1
+    break
+  fi
+  if [[ "${version_attempt}" -lt 3 ]]; then
+    sleep "${RETRY_SLEEP}"
+  fi
+  version_attempt=$((version_attempt + 1))
+done
+if [[ "${version_matched}" != "1" ]]; then
   fail "git_sha did not match --expect-sha"
 fi
 

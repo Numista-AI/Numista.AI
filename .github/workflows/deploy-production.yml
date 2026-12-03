@@ -307,36 +307,31 @@ jobs:
       - name: Verify serving digest
         run: |
           set -euo pipefail
-          # Catalog smoke runs in this step, not as a later step. A failed step
-          # would skip verify_or_rollback.sh, so a smoke failure calls the same
-          # rollback_traffic.sh that verify_or_rollback.sh uses, then exits 1.
+          # Digest verify runs first and already waits for git_sha convergence.
+          # Catalog smoke follows, in this same step, so a smoke failure still
+          # rolls back. A separate step would be skipped and would leave the
+          # new revision serving.
           rollback_catalog_smoke() {
-            echo "::error::Post-promote catalog smoke failed. Rolling back to ${SERVING_REVISION}."
-            if [[ -z "${SERVING_REVISION}" ]]; then
+            local revision="${SERVING_REVISION:-}"
+            echo "::error::Post-promote catalog smoke failed. Rolling back to ${revision}."
+            if [[ -z "${revision}" ]]; then
               echo "::error::No pre-promote revision was recorded. Traffic was not rolled back."
               exit 1
             fi
             if ! bash scripts/rollback_traffic.sh \
                 --service numista-backend \
-                --revision "${SERVING_REVISION}" \
+                --revision "${revision}" \
                 --traffic-map "${RUNNER_TEMP}/numista-backend-traffic.json" \
                 --region "${REGION}" \
                 --project "${PROJECT}"; then
-              echo "::error::Rollback to ${SERVING_REVISION} failed."
+              echo "::error::Rollback to ${revision} failed."
               exit 1
             fi
-            echo "::error::Rollback to ${SERVING_REVISION} completed. The deploy job is still failed."
+            echo "::error::Rollback to ${revision} completed. The deploy job is still failed."
             exit 1
           }
-          LIVE_URL="$(gcloud run services describe numista-backend \
-            --region "${REGION}" \
-            --project "${PROJECT}" \
-            --format='value(status.url)')"
-          if [[ -z "${LIVE_URL}" ]] || ! bash scripts/smoke_catalog_api.sh --base-url "${LIVE_URL}" --expect-sha "${GIT_SHA}"; then
-            rollback_catalog_smoke
-          fi
           bash scripts/verify_or_rollback.sh \
-            --rollback-revision "${SERVING_REVISION}" \
+            --rollback-revision "${SERVING_REVISION:-}" \
             --traffic-map "${RUNNER_TEMP}/numista-backend-traffic.json" \
             --service numista-backend \
             --region "${REGION}" \
@@ -350,6 +345,14 @@ jobs:
             --project "${PROJECT}" \
             --attempts 6 \
             --sleep 5
+          # || true so a describe failure cannot skip rollback under set -e.
+          LIVE_URL="$(gcloud run services describe numista-backend \
+            --region "${REGION}" \
+            --project "${PROJECT}" \
+            --format='value(status.url)' || true)"
+          if [[ -z "${LIVE_URL}" ]] || ! bash scripts/smoke_catalog_api.sh --base-url "${LIVE_URL}" --expect-sha "${GIT_SHA}"; then
+            rollback_catalog_smoke
+          fi
 
   # ── JOB 4: Deploy scan service to Cloud Run ──────────────────────────
   # Same digest / candidate / promote path. Keeps this service's flags.
