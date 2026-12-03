@@ -16,6 +16,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
+import catalog_store
 from catalog_models import build_catalog_snapshot
 from catalog_nac1 import KIND_TO_COLLECTION, validate_nac1
 
@@ -108,17 +109,87 @@ def _load_fixture() -> List[dict]:
         return json.load(f)
 
 
-def load_catalog(db=None, force: bool = False) -> List[dict]:
-    """All catalog docs, sorted by year. Dev fixture is used ONLY when CATALOG_DEV_FIXTURE=1."""
+def catalog_mode() -> str:
+    """``fixture`` wins, then ``firestore`` when CATALOG_SOURCE=firestore, else ``bundled``."""
     if os.environ.get("CATALOG_DEV_FIXTURE") == "1":
-        return sorted(_load_fixture(), key=lambda d: (d["year"], d["nac_code"]))
+        return "fixture"
+    source = (os.environ.get("CATALOG_SOURCE") or "bundled").strip().lower()
+    if source == "firestore":
+        return "firestore"
+    return "bundled"
+
+
+def _sort_key(item: dict):
+    return (item.get("year") or 0, item.get("nac_code") or "")
+
+
+def load_catalog(db=None, force: bool = False) -> List[dict]:
+    """Catalog rows sorted by (year or 0, nac_code).
+
+    CATALOG_DEV_FIXTURE=1 uses the dev fixture. CATALOG_SOURCE=firestore keeps the
+    Firestore stream. The default, bundled, serves the in-image sharded JSON.
+    """
+    mode = catalog_mode()
+    if mode == "fixture":
+        return sorted(_load_fixture(), key=_sort_key)
+    if mode == "bundled":
+        return list(catalog_store.get_index(force=force).rows)
     now = time.time()
     if not force and _cache["items"] and now - _cache["at"] < _CACHE_TTL:
         return _cache["items"]
     items = [d.to_dict() for d in db.collection(CATALOG_COLLECTION).stream()]
-    items.sort(key=lambda d: (d.get("year", 0), d.get("nac_code", "")))
+    items.sort(key=_sort_key)
     _cache.update(at=now, items=items)
     return items
+
+
+def _find_in_items(items: List[dict], nac_code: str) -> Optional[dict]:
+    key = (nac_code or "").strip().upper()
+    if not key:
+        return None
+    for item in items:
+        if str(item.get("nac_code") or "").strip().upper() == key:
+            return item
+        aliases = item.get("nac_aliases") or []
+        if any(str(alias).strip().upper() == key for alias in aliases if isinstance(alias, str)):
+            return item
+    return None
+
+
+def get_catalog_item_for_add(tx, db, nac_code: str) -> dict:
+    """Canonical catalog row for collection-add, or CatalogError 404.
+
+    Bundled mode does not read the catalog collection. Firestore mode keeps the
+    transactional document read. The dev fixture wins when it is enabled.
+    """
+    mode = catalog_mode()
+    if mode == "bundled":
+        item = catalog_store.get_catalog_item(nac_code)
+    elif mode == "fixture":
+        item = _find_in_items(_load_fixture(), nac_code)
+    else:
+        catalog_snap = tx.get(db.collection(CATALOG_COLLECTION).document(nac_code))
+        item = catalog_snap.to_dict() if catalog_snap.exists else None
+    if not item or not item.get("nac_code"):
+        raise CatalogError(404, "CATALOG_ITEM_NOT_FOUND")
+    return item
+
+
+def resolve_catalog_query(value: str) -> Optional[dict]:
+    """Resolve a slug. Fixture and Firestore keep find_by_slug; bundled uses the index."""
+    mode = catalog_mode()
+    if mode == "bundled":
+        return catalog_store.resolve_slug(value)
+    items = _load_fixture() if mode == "fixture" else load_catalog()
+    return find_by_slug(items, value)
+
+
+def lookup_catalog_item_for_image(nac_code: str, db=None) -> Optional[dict]:
+    """Item used by image-download. Fixture wins, then bundled vs Firestore."""
+    mode = catalog_mode()
+    if mode == "bundled":
+        return catalog_store.get_catalog_item(nac_code)
+    return _find_in_items(load_catalog(db), nac_code)
 
 
 def filter_catalog(
@@ -169,6 +240,7 @@ def filter_catalog(
                     ),
                     alias_text,
                     nac_alias_text,
+                    str(it.get("search_text") or ""),
                 ]
             ).lower()
             if ql not in hay:
@@ -206,6 +278,12 @@ def add_catalog_item_in_txn(
     All reads happen before writes; no merge writes ever.
     Supports optional Idempotency-Key and per-(uid, nac_code) atomic slot counter (Plan.v2.2 3.2).
     """
+    nac_code = (nac_code or "").strip().upper()
+    if not validate_nac1(nac_code):
+        raise CatalogError(400, "INVALID_NAC1_CHECKSUM")
+
+    item = get_catalog_item_for_add(tx, db, nac_code)
+    nac_code = item["nac_code"]
     if not validate_nac1(nac_code):
         raise CatalogError(400, "INVALID_NAC1_CHECKSUM")
 
@@ -215,7 +293,10 @@ def add_catalog_item_in_txn(
         idem_ref = user_ref.collection("catalog_idempotency").document(idempotency_key)
         idem_snap = tx.get(idem_ref)
         if idem_snap.exists:
-            saved = idem_snap.to_dict()
+            saved = idem_snap.to_dict() or {}
+            saved_nac = str(saved.get("nac_code") or "").strip().upper()
+            if saved_nac and saved_nac != nac_code:
+                raise CatalogError(409, "IDEMPOTENCY_KEY_CONFLICT")
             return {
                 "created": False,
                 "idempotent_replay": True,
@@ -224,11 +305,6 @@ def add_catalog_item_in_txn(
                 "slot": saved["slot"],
                 "doc": saved["doc"],
             }
-
-    catalog_snap = tx.get(db.collection(CATALOG_COLLECTION).document(nac_code))
-    if not catalog_snap.exists:
-        raise CatalogError(404, "CATALOG_ITEM_NOT_FOUND")
-    item = catalog_snap.to_dict()
 
     target_col = KIND_TO_COLLECTION[item["kind"]]  # BN/MD/TK/ST can never resolve to "coins"
     col_ref = user_ref.collection(target_col)

@@ -26,14 +26,17 @@ from catalog_nac1 import validate_nac1
 from catalog_service import (
     CatalogError,
     add_catalog_item_in_txn,
+    catalog_mode,
     check_guest_search_rate_limit,
     filter_catalog,
-    find_by_slug,
     load_catalog,
+    lookup_catalog_item_for_image,
+    resolve_catalog_query,
     toggle_personal_photo_in_txn,
     verify_banknote_ai_download_allowed,
     verify_image_download_allowed,
 )
+from catalog_store import project_public
 from routes.deps import db, get_current_user, verify_firebase_bearer_token
 
 public_router = APIRouter(prefix="/api/v1/catalog", tags=["US Numismatics Catalog (public)"])
@@ -61,6 +64,8 @@ def browse_catalog(
     state: Optional[str] = Query(None),
     max_year: Optional[int] = Query(None, ge=1776, le=2026),
     q: Optional[str] = Query(None, max_length=100),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
 ):
     if q and q.strip():
         user = _optional_user(request)
@@ -71,14 +76,31 @@ def browse_catalog(
             except CatalogError as e:
                 raise HTTPException(status_code=e.status_code, detail={"error": e.code, **e.extra})
     items = filter_catalog(_items(), kind=kind, era=era, facility=facility, state=state, max_year=max_year, q=q, cc=cc)
-    return {"count": len(items), "items": items}
+    items.sort(key=lambda row: (row.get("year") or 0, row.get("nac_code") or ""))
+    page = items[offset:offset + limit]
+    return {
+        "count": len(items),
+        "limit": limit,
+        "offset": offset,
+        "items": [project_public(row) for row in page],
+    }
+
+
+def _public_hit(item: dict) -> dict:
+    return {
+        "item": project_public(item),
+        "canonical_slug": item.get("seo_slug"),
+        "canonical_nac_code": item.get("nac_code"),
+    }
 
 
 @public_router.get("/resolve")
 def resolve_slug(slug: str = Query(..., max_length=200)):
-    item = find_by_slug(_items(), slug)
+    item = resolve_catalog_query(slug)
     if not item:
         raise HTTPException(status_code=404, detail="CATALOG_ITEM_NOT_FOUND")
+    if catalog_mode() == "bundled":
+        return _public_hit(item)
     return item
 
 
@@ -89,24 +111,31 @@ def download_catalog_image(nac_code: str, request: Request):
         verify_image_download_allowed(user, nac_code)
     except CatalogError as e:
         raise HTTPException(status_code=e.status_code, detail={"error": e.code, **e.extra})
-    for it in _items():
-        if it.get("nac_code") == nac_code or nac_code in (it.get("nac_aliases") or []):
-            try:
-                verify_banknote_ai_download_allowed(it)
-            except CatalogError as e:
-                raise HTTPException(status_code=e.status_code, detail={"error": e.code, **e.extra})
-            return {
-                "nac_code": it["nac_code"],
-                "obverse_image_url": it.get("obverse_image_url"),
-                "reverse_image_url": it.get("reverse_image_url"),
-                "image_license_type": it.get("image_license_type"),
-                "image_source_credit": it.get("image_source_credit"),
-            }
+    it = lookup_catalog_item_for_image(nac_code, db)
+    if it:
+        try:
+            verify_banknote_ai_download_allowed(it)
+        except CatalogError as e:
+            raise HTTPException(status_code=e.status_code, detail={"error": e.code, **e.extra})
+        return {
+            "nac_code": it["nac_code"],
+            "obverse_image_url": it.get("obverse_image_url"),
+            "reverse_image_url": it.get("reverse_image_url"),
+            "image_license_type": it.get("image_license_type"),
+            "image_source_credit": it.get("image_source_credit"),
+        }
     raise HTTPException(status_code=404, detail="CATALOG_ITEM_NOT_FOUND")
 
 
 @public_router.get("/{nac_code}")
 def get_by_nac(nac_code: str):
+    if catalog_mode() == "bundled":
+        row = lookup_catalog_item_for_image(nac_code, db)
+        if row is not None:
+            return _public_hit(row)
+        if not validate_nac1((nac_code or "").strip().upper()):
+            raise HTTPException(status_code=400, detail="INVALID_NAC1_CHECKSUM")
+        raise HTTPException(status_code=404, detail="CATALOG_ITEM_NOT_FOUND")
     if not validate_nac1(nac_code):
         raise HTTPException(status_code=400, detail="INVALID_NAC1_CHECKSUM")
     for it in _items():

@@ -282,6 +282,12 @@ jobs:
             echo "::error::Candidate smoke failed. Live traffic was not changed."
             exit 1
           fi
+          # Catalog smoke stays on the candidate tag. Failure exits before promote,
+          # so live traffic is unchanged and no rollback is required.
+          if ! bash scripts/smoke_catalog_api.sh --base-url "${CANDIDATE_URL}" --expect-sha "${GIT_SHA}"; then
+            echo "::error::Candidate catalog smoke failed. Live traffic was not changed."
+            exit 1
+          fi
           echo "Candidate smoke passed"
 
       - name: Promote candidate to latest
@@ -301,6 +307,34 @@ jobs:
       - name: Verify serving digest
         run: |
           set -euo pipefail
+          # Catalog smoke runs in this step, not as a later step. A failed step
+          # would skip verify_or_rollback.sh, so a smoke failure calls the same
+          # rollback_traffic.sh that verify_or_rollback.sh uses, then exits 1.
+          rollback_catalog_smoke() {
+            echo "::error::Post-promote catalog smoke failed. Rolling back to ${SERVING_REVISION}."
+            if [[ -z "${SERVING_REVISION}" ]]; then
+              echo "::error::No pre-promote revision was recorded. Traffic was not rolled back."
+              exit 1
+            fi
+            if ! bash scripts/rollback_traffic.sh \
+                --service numista-backend \
+                --revision "${SERVING_REVISION}" \
+                --traffic-map "${RUNNER_TEMP}/numista-backend-traffic.json" \
+                --region "${REGION}" \
+                --project "${PROJECT}"; then
+              echo "::error::Rollback to ${SERVING_REVISION} failed."
+              exit 1
+            fi
+            echo "::error::Rollback to ${SERVING_REVISION} completed. The deploy job is still failed."
+            exit 1
+          }
+          LIVE_URL="$(gcloud run services describe numista-backend \
+            --region "${REGION}" \
+            --project "${PROJECT}" \
+            --format='value(status.url)')"
+          if [[ -z "${LIVE_URL}" ]] || ! bash scripts/smoke_catalog_api.sh --base-url "${LIVE_URL}" --expect-sha "${GIT_SHA}"; then
+            rollback_catalog_smoke
+          fi
           bash scripts/verify_or_rollback.sh \
             --rollback-revision "${SERVING_REVISION}" \
             --traffic-map "${RUNNER_TEMP}/numista-backend-traffic.json" \
