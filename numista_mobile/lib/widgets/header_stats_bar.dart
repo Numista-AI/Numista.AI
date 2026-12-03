@@ -405,7 +405,7 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
                     Text(
                       retailCount > 0
                           ? '$retailCount/$totalDocs'
-                          : (estimatedCount > 0 ? '$estimatedCount/$totalDocs' : 'Pending'),
+                          : (estimatedCount > 0 ? '$estimatedCount/$totalDocs' : '—'),
                       style: const TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
@@ -443,7 +443,7 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
                       ? '${intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2).format(retailSum + aiEstimatedSum)} ($retailCount/$totalDocs)${_coinsOnlyAiSuffix(retailSum, aiEstimatedSum)}'
                       : (estimatedCount > 0
                           ? '${intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2).format(retailSum + aiEstimatedSum)} ($estimatedCount/$totalDocs)${_coinsOnlyAiSuffix(retailSum, aiEstimatedSum)}'
-                          : 'Pending ($totalDocs)'),
+                          : '—'),
                   style: const TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w700,

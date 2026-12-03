@@ -111,3 +111,96 @@ bool showsReferenceImageLabel({
 }
 
 const String referenceImageLabel = 'Reference image, not your coin';
+
+/// Tab strings passed to MyCollectionScreen._onTabChanged.
+/// These match MyCollectionSegmentedControl, including "Non-Legal Tender".
+const String kCollectionTabAll = 'All';
+const String kCollectionTabCoins = 'Coins';
+const String kCollectionTabCurrency = 'Currency';
+const String kCollectionTabOther = 'Non-Legal Tender';
+
+String _recordText(dynamic value) {
+  final text = value?.toString().trim() ?? '';
+  if (text.isEmpty || text == 'null' || text.toLowerCase() == 'none' || text == 'nan') {
+    return '';
+  }
+  return text;
+}
+
+String _nameFromImportMetadata(String meta) {
+  const keys = {
+    'name', 'title', 'item name', 'item', 'description',
+    'banknote name', 'note name', 'currency name', 'bill name',
+  };
+  for (final part in meta.split('|')) {
+    final piece = part.trim();
+    final split = piece.indexOf(':');
+    if (split <= 0) continue;
+    final key = piece.substring(0, split).trim().toLowerCase();
+    if (!keys.contains(key)) continue;
+    final value = piece.substring(split + 1).trim();
+    if (value.isNotEmpty) return value;
+  }
+  return '';
+}
+
+/// Title for a banknote, including older docs that never received Description.
+String currencyDisplayTitle(Map<String, dynamic> data) {
+  for (final key in const ['Description', 'name', 'title', 'Original Description from source']) {
+    final text = _recordText(data[key]);
+    if (text.isNotEmpty && text != 'Banknote') return text;
+  }
+  final fromMeta = _nameFromImportMetadata(_recordText(data['import_source_metadata']));
+  if (fromMeta.isNotEmpty) return fromMeta;
+  final built = [
+    _recordText(data['Year']),
+    _recordText(data['Program/Series'] ?? data['Series/Issuer']),
+    _recordText(data['Denomination']),
+  ].where((part) => part.isNotEmpty).join(' ');
+  if (built.isNotEmpty) return built;
+  final notes = _recordText(data['Personal Notes']);
+  if (notes.isNotEmpty) return notes;
+  final description = _recordText(data['Description']);
+  if (description.isNotEmpty) return description;
+  return 'Banknote';
+}
+
+/// Search text for the Currency tab. Includes the fields a typed name can live in.
+String currencySearchText(Map<String, dynamic> data) {
+  return [
+    currencyDisplayTitle(data),
+    data['Description'],
+    data['name'],
+    data['title'],
+    data['Personal Notes'],
+    data['Denomination'],
+    data['Year'],
+    data['Program/Series'],
+    data['Series/Issuer'],
+    data['Condition'],
+    data['import_source_metadata'],
+    data['currency_type'],
+  ].map(_recordText).join(' ').toLowerCase();
+}
+
+/// Sold items and transfers that are still pending stay where they are.
+bool ownerMayDeleteRecord(Map<String, dynamic> data) {
+  final status = (data['status'] ?? 'active').toString();
+  final transfer = (data['transferStatus'] ?? 'none').toString();
+  return status != 'sold' && transfer != 'pending';
+}
+
+/// Which owner subcollection a confirmed delete writes to.
+/// A banknote is never sent at the coins collection.
+String deleteCollectionFor(Map<String, dynamic> data) {
+  final storage = (data['_storage'] ?? '').toString();
+  if (storage == 'currency' || storage == 'coins' || storage == 'world_items') {
+    return storage;
+  }
+  final type = (data['item_type'] ?? data['Item Type'] ?? '').toString().toLowerCase().trim();
+  if (type == 'paper_currency') return 'currency';
+  if (type == 'medal' || type == 'token' || type == 'bar' || type == 'exonumia' || type == 'other') {
+    return 'world_items';
+  }
+  return 'coins';
+}

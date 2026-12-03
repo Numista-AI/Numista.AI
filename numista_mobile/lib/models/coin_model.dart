@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import '../utils/collection_valuation_label.dart';
 import '../utils/mint_helpers.dart';
 import '../utils/text_sanitizer.dart';
 
@@ -321,7 +322,7 @@ class CoinModel {
       personalNotes: resolvePersonalNotes(data),
       personalRef: data['Personal Reference #']?.toString() ?? data['personalRef']?.toString() ?? '',
       originalDescription: TextSanitizer.fixMojibake(data['Original Description from source']?.toString() ?? data['originalDescription']?.toString() ?? ''),
-      aiEstimatedValue: data['ai_estimated_value']?.toString() ?? data['AI Estimated Value']?.toString() ?? 'Pending',
+      aiEstimatedValue: CollectionValuationLabel.firstValidAiRaw(data) ?? '',
       meltValue: data['Melt Value']?.toString() ?? data['meltValue']?.toString() ?? 'N/A',
       // TODO(remove after 2026-09-15 camelCase migration)
       imageUrlObverse: (data['image_url_obverse'] ?? data['imageUrlObverse'] ?? data['imageUrl'] ?? '').toString(),

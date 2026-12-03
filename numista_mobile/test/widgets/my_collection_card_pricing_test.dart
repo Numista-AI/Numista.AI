@@ -106,12 +106,13 @@ void main() {
       expect(find.text('Pending'), findsNothing);
     });
 
-    testWidgets('Case 4 (MF-C2\'): Sentinel AI values ("Pending", "null", "—") fall through to denomination face value + pending chip', (tester) async {
+    testWidgets('Case 4: Sentinel AI values show an em dash, not face value and not Pending', (tester) async {
       for (final sentinel in const ['Pending', 'null', '—', '']) {
         final data = {
           'cpgRetail': 0,
           'AI Estimated Value': sentinel,
           'Denomination': 'Quarter Dollar',
+          'Melt Value': 46.33,
         };
 
         await tester.pumpWidget(
@@ -123,46 +124,43 @@ void main() {
           ),
         );
 
-        expect(find.text('\$0.25'), findsOneWidget, reason: 'Sentinel "$sentinel" must fall through to Quarter face value');
-        expect(find.text('Pending'), findsOneWidget);
+        expect(find.text('—'), findsOneWidget, reason: 'Sentinel "$sentinel"');
+        expect(find.text('\$0.25'), findsNothing);
+        expect(find.text('\$46.33'), findsNothing);
+        expect(find.text('Pending'), findsNothing);
       }
     });
 
-    testWidgets('Case 5 (MF-C3\'): Full canonical and historical denomination face-value table', (tester) async {
-      final expectedTable = <String, String>{
-        'Cent': '\$0.01',
-        'Five Cents': '\$0.05',
-        'Dime': '\$0.10',
-        'Quarter Dollar': '\$0.25',
-        'Half Dollar': '\$0.50',
-        'Dollar': '\$1.00',
-        'Half Dime': '\$0.05',
-        'Three Cent Nickel': '\$0.03',
-        'Set': '—',
-      };
+    testWidgets('Case 5: no CPG and no AI is an em dash for every denomination', (tester) async {
+      const denominations = [
+        'Cent',
+        'Five Cents',
+        'Dime',
+        'Quarter Dollar',
+        'Half Dollar',
+        'Dollar',
+        'Half Dime',
+        'Three Cent Nickel',
+        'Set',
+      ];
 
-      for (final entry in expectedTable.entries) {
-        final data = {
-          'cpgRetail': 0.0,
-          'Denomination': entry.key,
-        };
-
+      for (final denomination in denominations) {
         await tester.pumpWidget(
           MaterialApp(
             theme: ThemeData.dark(),
             home: Scaffold(
-              body: CollectionCardValuationRow(data: data),
+              body: CollectionCardValuationRow(data: {
+                'cpgRetail': 0.0,
+                'Denomination': denomination,
+              }),
             ),
           ),
         );
 
-        expect(
-          find.text(entry.value),
-          findsOneWidget,
-          reason: 'Denomination "${entry.key}" must render "${entry.value}"',
-        );
-        expect(find.text('Pending'), findsOneWidget);
+        expect(find.text('—'), findsOneWidget, reason: denomination);
+        expect(find.text('Pending'), findsNothing);
         expect(find.text('\$0.00'), findsNothing);
+        expect(find.text('\$1.00'), findsNothing);
       }
     });
 
@@ -175,7 +173,7 @@ void main() {
         (ThemeData.light(), const Color(0xFFFFFFFF), 4.5),
         (ThemeData.light(), const Color(0xFFF5F5F0), 4.5),
       ];
-      final sampleData = {'cpgRetail': 0.0, 'Denomination': 'Five Cents'};
+      final sampleData = {'cpgRetail': 0.0, 'AI Estimated Value': '35.00', 'Denomination': 'Five Cents'};
       for (final (theme, surface, min) in cases) {
         await tester.pumpWidget(MaterialApp(
           key: ValueKey('${theme.brightness}-${surface.toARGB32()}'),
@@ -194,12 +192,12 @@ void main() {
         final renderedSurface = (surfaceBox.decoration as BoxDecoration?)?.color ?? surfaceBox.color!;
         expect(renderedSurface.a, 1.0, reason: 'card surface must be opaque for a valid ratio');
 
-        final chipText = tester.widget<Text>(find.text('Pending'));
-        final valText = tester.widget<Text>(find.text('\$0.05'));
+        final chipText = tester.widget<Text>(find.text('AI estimate'));
+        final valText = tester.widget<Text>(find.text('\$35.00'));
         final textColor = chipText.style!.color!;
         expect(valText.style!.color, equals(textColor));
 
-        final chip = tester.widget<Container>(find.byKey(const Key('valuation_pending_chip')));
+        final chip = tester.widget<Container>(find.byKey(const Key('valuation_ai_estimate_chip')));
         final chipFill = (chip.decoration! as BoxDecoration).color!;
         final effectiveChipBg = _over(chipFill, renderedSurface); // composited if translucent
 
@@ -218,7 +216,8 @@ void main() {
       await tester.pumpWidget(MaterialApp(home: Scaffold(body: CollectionCardValuationRow(
         data: {'cpgRetail': 0.0, 'AI Estimated Value': 'about twelve', 'Denomination': 'Quarter Dollar'}))));
       expect(find.text('\$0.00'), findsNothing);
-      expect(find.text('\$about twelve'), findsOneWidget);
+      expect(find.text('—'), findsOneWidget);
+      expect(find.text('Pending'), findsNothing);
     });
 
     testWidgets('Case 8 (v2.3 MF-3): Non-US row with "cent" or blank-country "Centimes" never renders USD face value', (tester) async {

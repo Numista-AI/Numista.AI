@@ -24,6 +24,7 @@ import 'package:firebase_ai/firebase_ai.dart';
 import '../config/ai_config.dart';
 import '../utils/numista_error_helper.dart';
 import '../utils/collection_item_labels.dart';
+import '../utils/collection_valuation_label.dart';
 import '../utils/sell_transfer_access.dart';
 import 'lateral_transfer_screen.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -1986,15 +1987,14 @@ class FinancialsTab extends StatelessWidget {
     );
 
 
-    // ── EST. VALUE: CPG Retail first, then raw AI Estimated Value string ─────
-    // NET-372: GreySheet bid removed from display and fallback. CPG Retail only.
+    // ── EST. VALUE: the same label as cards, the table, and Recent. ─────
+    final estLabel = CollectionValuationLabel.fromMap({
+      'cpgRetail': coin.cpgRetail,
+      'AI Estimated Value': coin.aiEstimatedValue,
+    });
     final gCpg = coin.cpgRetail;
     final greysheetVal = gCpg > 0 ? gCpg : 0.0;
-    final aiDisplay = greysheetVal > 0
-        ? '\$${greysheetVal.toStringAsFixed(2)}'
-        : (CoinDataNormalizer.isZeroOrInvalidAiEstimate(coin.aiEstimatedValue)
-            ? 'Pending'
-            : coin.aiEstimatedValue);
+    final aiDisplay = estLabel.amountText;
 
     // Use the best numeric value for P&L calculation (fee-inclusive per-unit cost)
     final formattedBaseCost = CoinModel.formatDollarString(coin.purchaseCost);
@@ -2090,8 +2090,12 @@ class FinancialsTab extends StatelessWidget {
               subtextKey: const Key('acquisition_cost_fee_breakdown'),
             ),
             SizedBox(width: 8),
-            metricBox('EST. VALUE', aiDisplay,
-                aiDisplay == 'Pending' ? _kSubtext(context) : _kAccent(context)),
+            metricBox(
+              'EST. VALUE',
+              aiDisplay,
+              aiDisplay == '—' ? _kSubtext(context) : _kAccent(context),
+              subtext: estLabel.isAiEstimate ? 'AI estimate' : null,
+            ),
           ]),
           const SizedBox(height: 6),
           // ── Greysheet CPG attribution (per §4.4 & §4.5 of API license) ──
