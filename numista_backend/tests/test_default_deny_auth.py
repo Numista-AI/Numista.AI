@@ -234,6 +234,7 @@ def test_guarded_or_reviewed_routes():
     "/api/mint-releases/upcoming",
     "/api/mint-releases/all",
     "/api/provenance/verify/fake_token",
+    "/api/version",
 ])
 def test_public_paths_not_blocked(client, path):
     """Public allowlist routes must NOT return 401 (they may return 200, 404, 422, etc.)."""
