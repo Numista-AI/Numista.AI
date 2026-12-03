@@ -187,7 +187,8 @@ void main() {
       );
 
       expect(find.text('EST. VALUE'), findsOneWidget);
-      expect(find.text('Pending'), findsOneWidget);
+      expect(find.text('—'), findsOneWidget);
+      expect(find.text('Pending'), findsNothing);
       expect(find.text('(\$0.00)'), findsNothing);
     });
   });

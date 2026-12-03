@@ -772,7 +772,10 @@ LOCAL_HEADER_MAP: dict[str, str] = {
     # Notes / Description (AI-7: map directly to Personal Notes so user notes are never overwritten)
     "personal notes": "Personal Notes", "personal note": "Personal Notes", "my notes": "Personal Notes",
     "notes": "Personal Notes", "personal notes i": "Personal Notes", "comments": "Personal Notes",
-    "description": "Original Description from source",
+    # Description is the display name. Keep the source wording on Original Description too.
+    "description": "Description",
+    "name": "name", "title": "title", "item name": "name", "item": "name",
+    "banknote name": "name", "note name": "name", "currency name": "name", "bill name": "name",
     # Condition / Grade
     "condition": "Condition", "grade": "Condition", "quality": "Condition", "state": "Condition",
     # Program / Series
@@ -841,7 +844,7 @@ def _fast_map_spreadsheet_headers(headers: list[str], is_currency: bool = False)
     try:
         mapping_prompt = f"""Map user spreadsheet headers to standard numismatic schema keys.
 Golden Schema keys: ["Country", "Year", "Mint Mark", "Denomination", "Quantity", "Program/Series",
- "Theme/Subject", "Condition", "Cost", "Purchase Date", "Certification Number", "Personal Notes", "Storage Location", "item_type", "Retailer/Website", "Retailer Invoice #"]
+ "Theme/Subject", "Condition", "Cost", "Purchase Date", "Certification Number", "Personal Notes", "Storage Location", "item_type", "Retailer/Website", "Retailer Invoice #", "Description", "name"]
 Headers to map: {unmapped}
 Output ONLY raw JSON object: {{"user_header": "schema_key"}}"""
 
@@ -1169,8 +1172,90 @@ def _normalize_presidential_theme(theme_raw: str, year_raw: str) -> str:
         else:
             return "Grover Cleveland (First Term)"
 
+def _nonempty_import_text(value) -> str:
+    text = str(value or "").strip()
+    if text.lower() in ("", "none", "null", "nan"):
+        return ""
+    return text
+
+
+def _name_from_import_metadata(meta: str) -> str:
+    """A Name or Title column that was not mapped still sits in import_source_metadata."""
+    name_keys = {
+        "name", "title", "item name", "item", "description",
+        "banknote name", "note name", "currency name", "bill name",
+    }
+    for part in str(meta or "").split("|"):
+        piece = part.strip()
+        if ":" not in piece:
+            continue
+        key, val = piece.split(":", 1)
+        if key.strip().lower() in name_keys:
+            found = _nonempty_import_text(val)
+            if found:
+                return found
+    return ""
+
+
+def _canonical_import_display_name(doc: dict) -> str:
+    """First real name, then Year + Program/Series + Denomination. Never a bare fallback."""
+    for key in ("Description", "name", "title", "Original Description from source"):
+        found = _nonempty_import_text(doc.get(key))
+        if found:
+            return found
+    from_meta = _name_from_import_metadata(str(doc.get("import_source_metadata") or ""))
+    if from_meta:
+        return from_meta
+    parts = [
+        _nonempty_import_text(doc.get("Year")),
+        _nonempty_import_text(doc.get("Program/Series")),
+        _nonempty_import_text(doc.get("Denomination")),
+    ]
+    return " ".join(part for part in parts if part)
+
+
+def _apply_import_display_fields(doc: dict) -> None:
+    """Write one display name to Description, and keep the source description beside it."""
+    description = _nonempty_import_text(doc.get("Description"))
+    original = _nonempty_import_text(doc.get("Original Description from source"))
+    if description and not original:
+        doc["Original Description from source"] = description
+    if original and not description:
+        doc["Description"] = original
+    canonical = _canonical_import_display_name(doc)
+    if canonical:
+        doc["Description"] = canonical
+        if not _nonempty_import_text(doc.get("name")):
+            doc["name"] = canonical
+
+
+def _infer_currency_type(doc: dict) -> str:
+    blob = " ".join([
+        str(doc.get("Description") or ""),
+        str(doc.get("name") or ""),
+        str(doc.get("title") or ""),
+        str(doc.get("Program/Series") or ""),
+        str(doc.get("Personal Notes") or ""),
+        str(doc.get("Original Description from source") or ""),
+        str(doc.get("import_source_metadata") or ""),
+    ]).lower()
+    if "federal reserve" in blob:
+        return "Federal Reserve Note"
+    if "silver certificate" in blob:
+        return "Silver Certificate"
+    if "gold certificate" in blob:
+        return "Gold Certificate"
+    if "national bank" in blob:
+        return "National Bank Note"
+    if "legal tender" in blob or "united states note" in blob:
+        return "Legal Tender"
+    return ""
+
+
 def _classify_item_type(doc: dict) -> str:
-    # If item_type is already explicitly mapped and is one of the valid types, return it
+    # If item_type is already explicitly mapped and is one of the valid types, return it.
+    # A default of "coin" that the worker filled in before mapping must be cleared by the
+    # caller so this scan still sees Name, Title, Description, and notes.
     current_type = str(doc.get("item_type") or "").strip().lower()
     valid_types = {"coin", "paper_currency", "medal", "stamp", "supply", "other"}
     if current_type in valid_types:
@@ -1184,8 +1269,12 @@ def _classify_item_type(doc: dict) -> str:
         str(doc.get("Theme/Subject") or ""),
         str(doc.get("Denomination") or ""),
         str(doc.get("Original Description from source") or ""),
+        str(doc.get("Description") or ""),
+        str(doc.get("name") or ""),
+        str(doc.get("title") or ""),
         str(doc.get("Variety") or ""),
         str(doc.get("Personal Notes") or ""),
+        str(doc.get("import_source_metadata") or ""),
     ]).lower()
 
     if any(w in text_to_scan for w in ("banknote", "note", "bill", "dollar bill", "currency", "silver certificate", "legal tender", "fractional", "gold certificate", "fr.", "friedberg")):
@@ -8081,7 +8170,9 @@ async def import_process(
         if req.user_email.strip().lower() != caller_email and req.user_email.strip() != caller_uid:
             raise HTTPException(status_code=403, detail="Forbidden")
 
-    user_email = req.user_email
+    # Collection writes use the lowercase email. The session document stays under
+    # the email used at upload so an in-flight session is still found.
+    user_email = (req.user_email or "").strip()
     session_id = req.session_id or req.import_id or ""
     mask_pii   = req.mask_pii
 
@@ -8714,9 +8805,11 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
     """
     Worker function executed in background task worker to process all session files.
     """
-    # Currency and Non-Legal Tender rows use the same owner as every other write here.
-    owner_key = user_email
-    session_ref = db.collection("users").document(user_email)\
+    # Session and the uploaded blob stay on the email used at upload.
+    # Currency, world items, and the review queue are written under the lowercase owner.
+    session_email = user_email
+    owner_key = (user_email or "").strip().lower()
+    session_ref = db.collection("users").document(session_email)\
                     .collection("import_sessions").document(session_id)
     try:
         session_snap = session_ref.get()
@@ -8757,7 +8850,7 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
             fname     = file_meta["name"]
             ftype     = file_meta.get("type") or _classify_file(fname)
             safe_name = fname.replace(" ", "_")
-            blob_path = f"{user_email}/imports/{session_id}/raw/{safe_name}"
+            blob_path = f"{session_email}/imports/{session_id}/raw/{safe_name}"
             blob      = bucket.blob(blob_path)
             gcs_path  = f"gs://{IMPORT_BUCKET}/{blob_path}"
 
@@ -8785,7 +8878,7 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                     headers = list(df.columns)
                     mapping = _fast_map_spreadsheet_headers(headers, is_currency)
 
-                    col_ref  = db.collection("users").document(user_email).collection("review_queue")
+                    col_ref  = db.collection("users").document(owner_key).collection("review_queue")
                     batch    = db.batch()
                     count    = 0
                     for _, row in df.iterrows():
@@ -8817,8 +8910,9 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                             "Personal Notes":       "",
                             "Personal Notes I":     "",
                             "Personal Reference #": "",
-                            "item_type":            "coin",
+                            "item_type":            "",
                         }
+                        explicit_item_type = False
                         for uc, sc in mapping.items():
                             try:
                                 if hasattr(row, 'get'):
@@ -8836,6 +8930,8 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                                 val = str(raw_val).strip()
                                 if val:
                                     doc[sc] = val
+                                    if sc == "item_type":
+                                        explicit_item_type = True
 
                         if is_currency:
                             doc['item_type'] = 'paper_currency'
@@ -8899,10 +8995,31 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                         if invoice_val is not None:
                             doc['Retailer Invoice #'] = str(invoice_val).strip()
 
-                        if not is_currency:
-                            doc['item_type'] = _classify_item_type(doc)
+                        _apply_import_display_fields(doc)
+                        if is_currency:
+                            doc["item_type"] = "paper_currency"
+                        elif explicit_item_type:
+                            mapped_type = str(doc.get("item_type") or "").strip().lower()
+                            if mapped_type == "banknote":
+                                doc["item_type"] = "paper_currency"
+                            elif mapped_type in {"coin", "paper_currency", "medal", "stamp", "supply", "other"}:
+                                doc["item_type"] = mapped_type
+                            else:
+                                doc["item_type"] = _classify_item_type({**doc, "item_type": ""})
+                        elif not is_currency:
+                            # The blank default must not skip the Name / Title / Description / notes scan.
+                            doc["item_type"] = _classify_item_type({**doc, "item_type": ""})
 
                         _doc_it = str(doc.get('item_type') or 'coin').strip().lower()
+                        if _doc_it == "paper_currency":
+                            inferred = _infer_currency_type(doc)
+                            if inferred and not _nonempty_import_text(doc.get("currency_type")):
+                                doc["currency_type"] = inferred
+                        elif _doc_it in ("medal", "token", "bar", "exonumia", "other"):
+                            display_name = _nonempty_import_text(doc.get("Description")) or _nonempty_import_text(doc.get("name"))
+                            if display_name:
+                                doc["name"] = display_name
+                                doc["Description"] = display_name
                         if _doc_it == 'paper_currency':
                             _target_ref = db.collection(f"users/{owner_key}/currency")
                         elif _doc_it in ('medal', 'token', 'bar', 'exonumia', 'other'):

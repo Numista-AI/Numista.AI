@@ -246,9 +246,110 @@ def test_three_row_csv_import_keeps_medal_note_and_dollar():
     assert medal["Denomination"] == "Medal"
     assert medal["Personal Notes"] == "stored with the medal"
     assert medal["Personal Notes I"] == "stored with the medal"
+    assert "Columbian Exposition" in medal["name"]
+    assert medal["Description"] == medal["name"]
+    assert medal["name"] != "World Item"
+    assert "Silver Certificate" in banknote["Description"]
+    assert banknote["Description"] != "Banknote"
+    assert banknote["currency_type"] == "Silver Certificate"
 
     # Nothing landed under a different owner, and the medal is not on Coins or Currency.
     owner_paths = [path for path in db.store if path.startswith("users/") and "/import_sessions/" not in path]
     assert owner_paths
     assert all(path.startswith(f"users/{user_email}/") for path in owner_paths)
     assert not any("/coins/" in path for path in owner_paths)
+
+
+def _run_csv(db, gcs, user_email, session_id, filename, csv_text):
+    blob_path = f"{user_email}/imports/{session_id}/raw/{filename}"
+    db.document(f"users/{user_email}/import_sessions/{session_id}").set({
+        "id": session_id,
+        "status": "processing",
+        "per_file": [{"name": filename, "status": "pending", "type": "spreadsheet"}],
+    })
+    gcs.blobs[blob_path] = csv_text.encode("utf-8")
+    with patch.object(main, "db", db), patch.object(main, "gcs_client", gcs):
+        _execute_import_process_worker(user_email, session_id, mask_pii=False)
+
+
+def test_banknote_csv_without_banknote_in_filename_keeps_name_and_does_not_delete_ft_test():
+    """The live miss: filename has none of banknote/currency/bill, and the name is a column."""
+    user_email = "collector@example.com"
+    session_id = "sess_ft_note"
+    filename = "ft_row1.csv"
+    csv_text = "\n".join([
+        "Name,Year,Denomination,Condition,Notes",
+        "FT-TEST $100 Federal Reserve Note,1996,$100,VF,FT-TEST paper note H-B2",
+        "",
+    ])
+    db = _DB()
+    # A note already in the account must survive this import. The worker has no delete.
+    db.document(f"users/{user_email}/currency/stuck-ft-test").set({
+        "Description": "Banknote",
+        "Personal Notes": "FT-TEST paper note H-B2",
+        "item_type": "paper_currency",
+    })
+    gcs = _GCS({})
+    _run_csv(db, gcs, user_email, session_id, filename, csv_text)
+
+    session = db.document(f"users/{user_email}/import_sessions/{session_id}").get().to_dict()
+    assert session["status"] == "done"
+    assert session["per_file"][0]["status"] == "done"
+    assert "error" not in session["per_file"][0]
+
+    currency = _items(db.store, user_email, CURRENCY_TAB)
+    assert "stuck-ft-test" in currency
+    assert currency["stuck-ft-test"]["Personal Notes"] == "FT-TEST paper note H-B2"
+    imported = [row for key, row in currency.items() if key != "stuck-ft-test"]
+    assert len(imported) == 1
+    note = imported[0]
+    assert note["item_type"] == "paper_currency"
+    assert note["Description"] == "FT-TEST $100 Federal Reserve Note"
+    assert note["Description"] != "Banknote"
+    assert note["Personal Notes"] == "FT-TEST paper note H-B2"
+    assert note["Denomination"] == "$100"
+    assert note["currency_type"] == "Federal Reserve Note"
+    assert _items(db.store, user_email, COIN_COLLECTION) == {}
+
+
+def test_mixed_case_email_writes_currency_only_under_lowercase_owner():
+    user_email = "Collector@Example.com"
+    owner = user_email.lower()
+    session_id = "sess_mixed_case"
+    filename = "ft_row1.csv"
+    csv_text = "\n".join([
+        "Name,Year,Denomination,Condition,Notes",
+        "Series 1996 Federal Reserve Note,1996,$100,VF,cabinet two",
+        "",
+    ])
+    db = _DB()
+    gcs = _GCS({})
+    _run_csv(db, gcs, user_email, session_id, filename, csv_text)
+
+    assert _items(db.store, owner, CURRENCY_TAB)
+    assert _items(db.store, user_email, CURRENCY_TAB) == {}
+    note = next(iter(_items(db.store, owner, CURRENCY_TAB).values()))
+    assert note["item_type"] == "paper_currency"
+    assert note["Description"] == "Series 1996 Federal Reserve Note"
+
+
+def test_medal_row_name_is_written_on_world_items():
+    user_email = "collector@example.com"
+    session_id = "sess_medal_name"
+    filename = "rows.csv"
+    csv_text = "\n".join([
+        "Type,Name,Year,Denomination,Notes",
+        "Medal,Columbian Half Dollar Medal,1893,Medal,stored with the medal",
+        "",
+    ])
+    db = _DB()
+    gcs = _GCS({})
+    _run_csv(db, gcs, user_email, session_id, filename, csv_text)
+
+    other = _items(db.store, user_email, NON_LEGAL_TENDER_TAB)
+    assert len(other) == 1
+    medal = next(iter(other.values()))
+    assert medal["item_type"] == "medal"
+    assert medal["name"] == "Columbian Half Dollar Medal"
+    assert medal["Description"] == "Columbian Half Dollar Medal"
+    assert medal["name"] != ""

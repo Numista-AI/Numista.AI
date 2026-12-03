@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -5,6 +7,7 @@ import '../services/auth_service.dart';
 import '../services/guest_seed_service.dart';
 import '../services/currency_image_service.dart';
 import '../services/collection_stats_service.dart';
+import '../utils/collection_item_labels.dart';
 
 /// ─────────────────────────────────────────────────────────────────────────────
 ///  CurrencyCollectionScreen
@@ -14,7 +17,14 @@ import '../services/collection_stats_service.dart';
 
 class CurrencyCollectionScreen extends StatefulWidget {
   final bool showAppBar;
-  const CurrencyCollectionScreen({super.key, this.showAppBar = true});
+  final List<Map<String, dynamic>>? initialNotesForTest;
+  final String? loadErrorForTest;
+  const CurrencyCollectionScreen({
+    super.key,
+    this.showAppBar = true,
+    this.initialNotesForTest,
+    this.loadErrorForTest,
+  });
 
   @override
   State<CurrencyCollectionScreen> createState() =>
@@ -36,9 +46,16 @@ class _CurrencyCollectionScreenState extends State<CurrencyCollectionScreen> {
   // ── state ────────────────────────────────────────────────────────────────
   List<Map<String, dynamic>> _allNotes = [];
   List<Map<String, dynamic>> _filtered = [];
+  List<Map<String, dynamic>> _currencyNotes = [];
+  List<Map<String, dynamic>> _legacyNotes = [];
   bool   _loading = true;
+  bool   _currencySeen = false;
+  bool   _legacySeen = false;
+  String? _loadError;
   String _query   = '';
   String _filterType = 'All';
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _notesSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _legacySub;
 
   final TextEditingController _searchCtrl = TextEditingController();
   final List<String> _typeFilters = [
@@ -54,70 +71,127 @@ class _CurrencyCollectionScreenState extends State<CurrencyCollectionScreen> {
   @override
   void initState() {
     super.initState();
-    _loadNotes();
+    if (widget.loadErrorForTest != null) {
+      _loading = false;
+      _loadError = widget.loadErrorForTest;
+      return;
+    }
+    if (widget.initialNotesForTest != null) {
+      _allNotes = widget.initialNotesForTest!;
+      _loading = false;
+      _applyFilter();
+      return;
+    }
+    _subscribe(fromInit: true);
   }
 
   @override
   void dispose() {
+    _notesSub?.cancel();
+    _legacySub?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
 
   // ── data loading ─────────────────────────────────────────────────────────
-  Future<void> _loadNotes() async {
-    setState(() => _loading = true);
+  void _subscribe({bool fromInit = false}) {
+    _notesSub?.cancel();
+    _legacySub?.cancel();
+    _currencySeen = false;
+    _legacySeen = false;
     try {
-      // Auth-primary gate: a real non-anonymous Firebase user always reads from
-      // Firestore, regardless of the in-memory demo flag. The demo branch is
-      // only reached when there is no authenticated user (Browse Demo path).
-      final authUser = FirebaseAuth.instance.currentUser;
-      final isRealUser = authUser != null && !authUser.isAnonymous;
+    final authUser = FirebaseAuth.instance.currentUser;
+    final isRealUser = authUser != null && !authUser.isAnonymous;
 
-      if (!isRealUser && GuestSeedService.isBrowseDemoMode) {
-        final demoNotes = GuestSeedService.demoCoinCache
-            .where((item) =>
-                item['Is Currency'] == true ||
-                item['Category'] == 'Currency' ||
-                (item['Denomination']?.toString().contains('Bill') ?? false) ||
-                (item['Denomination']?.toString().contains('Note') ?? false))
-            .map((item) => Map<String, dynamic>.from(item))
-            .toList();
-        setState(() {
-          _allNotes = demoNotes;
-          _loading = false;
-          _applyFilter();
-        });
-        return;
-      }
-      final snap = await FirebaseFirestore.instance
-          .collection(AuthService.currencyPath)
-          .get();
-      final notes = snap.docs.map((d) {
-        final data = d.data();
-        return {'id': d.id, ...data};
-      }).toList();
-      try {
-        final coinSnap = await FirebaseFirestore.instance.collection(AuthService.coinsPath).get();
-        final legacy = CollectionStatsService.visibleLegacyDocsForTab(
-          'Currency',
-          coinSnap.docs.map((d) => {'id': d.id, ...d.data()}).toList(),
-        );
-        notes.addAll(legacy);
-      } catch (_) {}
-      // Sort by Personal Ref # as integer (it's stored as a string like '1', '282', etc.)
-      notes.sort((a, b) {
-        final aRef = int.tryParse((a['Personal Ref #'] ?? '').toString()) ?? 9999;
-        final bRef = int.tryParse((b['Personal Ref #'] ?? '').toString()) ?? 9999;
-        return aRef.compareTo(bRef);
-      });
-      setState(() {
-        _allNotes = notes;
+    if (!isRealUser && GuestSeedService.isBrowseDemoMode) {
+      final demoNotes = GuestSeedService.demoCoinCache
+          .where((item) =>
+              item['Is Currency'] == true ||
+              item['Category'] == 'Currency' ||
+              (item['Denomination']?.toString().contains('Bill') ?? false) ||
+              (item['Denomination']?.toString().contains('Note') ?? false))
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+      void applyDemo() {
+        _allNotes = demoNotes;
         _loading = false;
+        _loadError = null;
         _applyFilter();
-      });
-    } catch (e) {
-      setState(() => _loading = false);
+      }
+      if (fromInit) {
+        applyDemo();
+      } else if (mounted) {
+        setState(applyDemo);
+      }
+      return;
     }
+    // Do not query users/unknown while auth is still resolving.
+    if (!isRealUser || AuthService.currencyPath.contains('/unknown/')) {
+      void applyWaiting() {
+        _allNotes = [];
+        _loading = true;
+        _loadError = null;
+      }
+      if (fromInit) {
+        applyWaiting();
+      } else if (mounted) {
+        setState(applyWaiting);
+      }
+      return;
+    }
+      _notesSub = FirebaseFirestore.instance
+          .collection(AuthService.currencyPath)
+          .snapshots()
+          .listen((snap) {
+        _currencyNotes = snap.docs
+            .map((d) => {'id': d.id, '_storage': 'currency', ...d.data()})
+            .toList();
+        _currencySeen = true;
+        _publishNotes();
+      }, onError: (Object _) {
+        if (!mounted) return;
+        setState(() {
+          _loading = false;
+          _loadError = 'Could not load banknotes.';
+        });
+      });
+      _legacySub = FirebaseFirestore.instance
+          .collection(AuthService.coinsPath)
+          .snapshots()
+          .listen((snap) {
+        _legacyNotes = CollectionStatsService.visibleLegacyDocsForTab(
+          'Currency',
+          snap.docs
+              .map((d) => {'id': d.id, '_storage': 'coins', ...d.data()})
+              .toList(),
+        );
+        _legacySeen = true;
+        _publishNotes();
+      }, onError: (Object _) {
+        _legacySeen = true;
+        _publishNotes();
+      });
+    } catch (_) {
+      _loading = false;
+      _loadError = 'Could not load banknotes.';
+      if (!fromInit && mounted) setState(() {});
+    }
+  }
+
+  void _publishNotes() {
+    if (!_currencySeen || !_legacySeen || !mounted) return;
+    final notes = [..._currencyNotes, ..._legacyNotes];
+    notes.sort((a, b) {
+      final aRef = int.tryParse((a['Personal Ref #'] ?? '').toString()) ?? 9999;
+      final bRef = int.tryParse((b['Personal Ref #'] ?? '').toString()) ?? 9999;
+      return aRef.compareTo(bRef);
+    });
+    setState(() {
+      _allNotes = notes;
+      _loading = false;
+      _loadError = null;
+      _applyFilter();
+    });
   }
 
   void _applyFilter() {
@@ -127,20 +201,14 @@ class _CurrencyCollectionScreenState extends State<CurrencyCollectionScreen> {
       final ft = _filterType.toLowerCase();
       list = list.where((n) {
         final ct = (n['currency_type'] ?? '').toString().toLowerCase();
-        final desc = (n['Description'] ?? '').toString().toLowerCase();
+        final desc = currencySearchText(n);
         return ct.contains(ft.split(' ').first) || desc.contains(ft.split(' ').first);
       }).toList();
     }
     // Search
     if (_query.isNotEmpty) {
       final q = _query.toLowerCase();
-      list = list.where((n) {
-        final desc = (n['Description'] ?? '').toString().toLowerCase();
-        final yr   = (n['Year'] ?? '').toString().toLowerCase();
-        final cond = (n['Condition'] ?? '').toString().toLowerCase();
-        final notes = (n['Personal Notes'] ?? '').toString().toLowerCase();
-        return desc.contains(q) || yr.contains(q) || cond.contains(q) || notes.contains(q);
-      }).toList();
+      list = list.where((n) => currencySearchText(n).contains(q)).toList();
     }
     _filtered = list;
   }
@@ -210,9 +278,11 @@ class _CurrencyCollectionScreenState extends State<CurrencyCollectionScreen> {
   // ─── build ────────────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
+    final body = _buildBody();
+    if (!widget.showAppBar) return body;
     return Scaffold(
-      backgroundColor: widget.showAppBar ? _kBg : Colors.transparent,
-      appBar: widget.showAppBar ? AppBar(
+      backgroundColor: _kBg,
+      appBar: AppBar(
         backgroundColor: _kSurface,
         elevation: 0,
         title: Row(
@@ -241,11 +311,16 @@ class _CurrencyCollectionScreenState extends State<CurrencyCollectionScreen> {
           IconButton(
             icon: Icon(Icons.refresh_rounded, color: _kSubtext),
             tooltip: 'Refresh',
-            onPressed: _loadNotes,
+            onPressed: _subscribe,
           ),
         ],
-      ) : null,
-      body: Column(
+      ),
+      body: body,
+    );
+  }
+
+  Widget _buildBody() {
+    return Column(
         children: [
           // ── Search + filter bar ──────────────────────────────────────────
           Container(
@@ -336,6 +411,14 @@ class _CurrencyCollectionScreenState extends State<CurrencyCollectionScreen> {
             child: _loading
                 ? Center(
                     child: CircularProgressIndicator(color: _kAccent))
+                : _loadError != null
+                    ? Center(
+                        child: Text(
+                          _loadError!,
+                          key: const Key('currency_load_error'),
+                          style: TextStyle(color: _kSubtext, fontSize: 14),
+                        ),
+                      )
                 : _filtered.isEmpty
                     ? Center(
                         child: Column(
@@ -378,8 +461,7 @@ class _CurrencyCollectionScreenState extends State<CurrencyCollectionScreen> {
                       ),
           ),
         ],
-      ),
-    );
+      );
   }
 }
 
@@ -408,7 +490,7 @@ class _NoteCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final desc    = (note['Description'] ?? '').toString();
+    final desc    = currencyDisplayTitle(note);
     final yr      = (note['Year'] ?? '').toString();
     final cond    = (note['Condition'] ?? '').toString();
     final cost    = (note['Cost'] ?? '').toString();
@@ -568,6 +650,8 @@ class NoteDetailDialog extends StatelessWidget {
   final Color  typeColor;
   final String denomination;
   final Color kBg, kSurface, kBorder, kText, kSubtext, kAccent, kGreen;
+  /// Confirmed delete. The collection is `currency` or `coins`, never guessed.
+  final void Function(String collection, String id)? onDelete;
 
   const NoteDetailDialog({
     super.key,
@@ -582,11 +666,12 @@ class NoteDetailDialog extends StatelessWidget {
     required this.kSubtext,
     required this.kAccent,
     required this.kGreen,
+    this.onDelete,
   });
 
   @override
   Widget build(BuildContext context) {
-    final desc       = (note['Description'] ?? '').toString();
+    final desc       = currencyDisplayTitle(note);
     final yr         = (note['Year'] ?? '').toString();
     final cond       = (note['Condition'] ?? '').toString();
     final cost       = (note['Cost'] ?? '').toString();
@@ -755,6 +840,17 @@ class NoteDetailDialog extends StatelessWidget {
                     ],
 
                     SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        key: const Key('note_detail_delete'),
+                        onPressed: () => _confirmDelete(context, desc),
+                        icon: const Icon(Icons.delete_outline, size: 18),
+                        label: const Text('Delete'),
+                        style: TextButton.styleFrom(foregroundColor: const Color(0xFFDC2626)),
+                      ),
+                    ),
+                    SizedBox(height: 8),
                     // "No image yet" notice
                     if (imgObv.isEmpty)
                       Container(
@@ -791,6 +887,40 @@ class NoteDetailDialog extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _confirmDelete(BuildContext context, String title) async {
+    if (!ownerMayDeleteRecord(note)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('This item cannot be deleted.')),
+      );
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete banknote'),
+        content: Text('Remove $title from your collection?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(
+            key: const Key('note_detail_delete_confirm'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    final collection = deleteCollectionFor(note);
+    final id = (note['id'] ?? '').toString();
+    if (onDelete != null) {
+      onDelete!(collection, id);
+    } else if (id.isNotEmpty) {
+      final path = collection == 'coins' ? AuthService.coinsPath : AuthService.currencyPath;
+      await FirebaseFirestore.instance.collection(path).doc(id).delete();
+    }
+    if (context.mounted) Navigator.of(context).pop();
   }
 
   String? _deriveCatalogKey(Map<String, dynamic> noteData, String side) {
