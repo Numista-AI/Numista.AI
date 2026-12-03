@@ -27,6 +27,9 @@ on:
   # Allow manual trigger from Actions tab
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   # ── JOB 1: Flutter Web Build ─────────────────────────────────────────────
   flutter-build:
@@ -131,6 +134,8 @@ jobs:
     name: Deploy script checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
