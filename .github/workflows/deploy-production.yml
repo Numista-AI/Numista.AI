@@ -196,6 +196,8 @@ jobs:
       - name: Deploy candidate revision with no traffic
         run: |
           set -euo pipefail
+          deploy_log="${RUNNER_TEMP}/numista-backend-deploy.log"
+          set +e
           gcloud run deploy numista-backend \
             --image "${IMAGE_REPO}@${DIGEST}" \
             --revision-suffix "g${GIT_SHA:0:7}-r${RUN_NUMBER}-a${RUN_ATTEMPT}" \
@@ -206,20 +208,30 @@ jobs:
             --tag candidate \
             --region "${REGION}" \
             --project "${PROJECT}" \
-            --quiet
+            --quiet >"${deploy_log}" 2>&1
+          deploy_rc=$?
+          set -e
+          cat "${deploy_log}"
+          if [[ "${deploy_rc}" -ne 0 ]]; then
+            exit "${deploy_rc}"
+          fi
 
       - name: Smoke candidate revision
         run: |
           set -euo pipefail
-          CANDIDATE_URL="$(gcloud run services describe numista-backend \
+          # numista-backend serves GET / and returns 404 for /health.
+          # Smoke GET /api/version and GET / only.
+          CANDIDATE_URL="$(bash scripts/resolve_candidate_url.sh \
+            --service numista-backend \
             --region "${REGION}" \
             --project "${PROJECT}" \
-            --format='value(status.traffic[tag=candidate].url)')"
+            --deploy-log "${RUNNER_TEMP}/numista-backend-deploy.log" \
+            --attempts 6 \
+            --sleep 5)"
           if [[ -z "${CANDIDATE_URL}" ]]; then
             echo "::error::Candidate URL is empty. Live traffic was not changed."
             exit 1
           fi
-          CANDIDATE_URL="${CANDIDATE_URL%/}"
           echo "Candidate URL: ${CANDIDATE_URL}"
           passed=0
           for _ in 1 2 3 4 5 6; do
@@ -327,6 +339,8 @@ jobs:
       - name: Deploy candidate revision with no traffic
         run: |
           set -euo pipefail
+          deploy_log="${RUNNER_TEMP}/numista-scan-service-deploy.log"
+          set +e
           gcloud run deploy numista-scan-service \
             --image "${IMAGE_REPO}@${DIGEST}" \
             --revision-suffix "g${GIT_SHA:0:7}-r${RUN_NUMBER}-a${RUN_ATTEMPT}" \
@@ -338,21 +352,29 @@ jobs:
             --min-instances 1 \
             --no-traffic \
             --tag candidate \
-            --quiet
+            --quiet >"${deploy_log}" 2>&1
+          deploy_rc=$?
+          set -e
+          cat "${deploy_log}"
+          if [[ "${deploy_rc}" -ne 0 ]]; then
+            exit "${deploy_rc}"
+          fi
 
       - name: Smoke candidate revision
         run: |
           set -euo pipefail
-          # Quote sits after the closing parenthesis. status.traffic[tag=candidate].url
-          CANDIDATE_URL="$(gcloud run services describe numista-scan-service \
+          # Scan service health is GET /health. Do not use that path on numista-backend.
+          CANDIDATE_URL="$(bash scripts/resolve_candidate_url.sh \
+            --service numista-scan-service \
             --region "${REGION}" \
             --project "${PROJECT}" \
-            --format='value(status.traffic[tag=candidate].url)')"
+            --deploy-log "${RUNNER_TEMP}/numista-scan-service-deploy.log" \
+            --attempts 6 \
+            --sleep 5)"
           if [[ -z "${CANDIDATE_URL}" ]]; then
             echo "::error::Candidate URL is empty. Live traffic was not changed."
             exit 1
           fi
-          CANDIDATE_URL="${CANDIDATE_URL%/}"
           echo "Candidate URL: ${CANDIDATE_URL}"
           passed=0
           for _ in 1 2 3 4 5 6; do
