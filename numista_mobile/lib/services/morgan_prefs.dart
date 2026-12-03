@@ -48,11 +48,28 @@ class MorganPrefs {
   }
 
   // ── Show on startup ──────────────────────────────────────────────────────────
-  /// Whether Morgan greets the user on every login. Default: true.
-  /// Users can opt out via Morgan settings ("Don't greet me on startup").
+  /// Whether the legacy greeter flag has been written.
+  ///
+  /// [MorganGreeter.markSeen] stores this as the unscoped `morgan_greeter_seen`
+  /// boolean. It records that the user has already been greeted. It does not
+  /// by itself opt the user back in.
+  static Future<bool> isSeen() async {
+    final p = await SharedPreferences.getInstance();
+    return p.getBool('morgan_greeter_seen') ?? false;
+  }
+
+  /// Whether Morgan greets the user when the app opens.
+  ///
+  /// An explicit settings value always wins: `setShowOnStartup(true)` shows
+  /// Morgan again, and `setShowOnStartup(false)` keeps Morgan hidden. When
+  /// the preference has never been set (`null`), return `!(await isSeen())`
+  /// so a first visit still sees Morgan once and a previous dismiss stays
+  /// dismissed. This replaces the 13 Oct 2026 "every login" default.
   static Future<bool> showOnStartup() async {
     final p = await SharedPreferences.getInstance();
-    return p.getBool(_key('show_on_startup')) ?? true;
+    final explicit = p.getBool(_key('show_on_startup'));
+    if (explicit != null) return explicit;
+    return !(await isSeen());
   }
 
   static Future<void> setShowOnStartup(bool value) async {

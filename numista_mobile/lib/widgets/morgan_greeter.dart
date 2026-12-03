@@ -54,14 +54,20 @@ class MorganGreeter extends StatefulWidget {
 
   static const String _prefKey = 'morgan_greeter_seen';
 
-  /// Show Morgan on startup unless the user has explicitly opted out.
-  /// Default is true — Morgan greets everyone on every login.
+  /// Show Morgan on the first visit, or when settings explicitly opt back in.
+  ///
+  /// Delegates to [MorganPrefs.showOnStartup]: an explicit boolean wins, and
+  /// a null preference shows Morgan only when [MorganGreeter.markSeen] has
+  /// not already written `morgan_greeter_seen`.
   static Future<bool> shouldShow() => MorganPrefs.showOnStartup();
 
-  /// Legacy "mark as seen" — kept for compatibility but no longer hides Morgan.
+  /// Marks the greeter as seen (`morgan_greeter_seen`).
+  ///
+  /// This alone is not the dismiss write. Every path that leaves the greeter
+  /// and enters the app also calls [MorganPrefs.setShowOnStartup] false.
   static Future<void> markSeen() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_prefKey, true); // marks first-visit done only
+    await prefs.setBool(_prefKey, true);
   }
 
   @override
@@ -369,7 +375,7 @@ class _MorganGreeterState extends State<MorganGreeter>
         // ── "Browse on my own" link (SU-9: WCAG AA contrast >= 4.5:1) ──
         TextButton(
           onPressed: () async {
-            await MorganGreeter.markSeen();
+            await _dismissIntoApp();
             widget.onAction(null, null);
           },
           child: Text(
@@ -494,6 +500,13 @@ class _MorganGreeterState extends State<MorganGreeter>
     );
   }
 
+  /// Leaves the greeter and enters the app. Not used for the Add-to-Collection
+  /// submenu, and not used by [PopScope] (that only backs out of the submenu).
+  Future<void> _dismissIntoApp() async {
+    await MorganPrefs.setShowOnStartup(false);
+    await MorganGreeter.markSeen();
+  }
+
   // ── Tile tap handler ──────────────────────────────────────────────────────
   Future<void> _onTileTap(_ActionTile tile) async {
     if (tile.tileId == 'add_collection') {
@@ -504,15 +517,16 @@ class _MorganGreeterState extends State<MorganGreeter>
       return;
     }
 
-    await MorganGreeter.markSeen();
-
-    // Show name setup on very first tile tap
+    // Show name setup on very first tile tap. Dismissing the dialog stays
+    // on the greeter, so it must not opt out of the next startup.
     final setupDone = await MorganPrefs.isSetupDone();
     if (!setupDone && mounted) {
       final confirmed = await showMorganSetup(context);
       await MorganPrefs.markSetupDone();
-      if (!confirmed) return; // user dismissed without confirming
+      if (!confirmed || !mounted) return;
     }
+
+    await _dismissIntoApp();
 
     // Start the matching guide flow
     final guide = MorganGuides.forTileId(tile.tileId);

@@ -38,6 +38,7 @@ import '../models/mint_product_metadata.dart';
 import '../services/mint_product_lookup_service.dart';
 import '../constants.dart';
 import '../services/auth_service.dart';
+import '../services/owner_photo_uploader.dart';
 import '../services/batch_valuation_service.dart';
 import '../services/coin_data_normalizer.dart';
 import '../services/http_auth_client.dart';
@@ -4819,45 +4820,17 @@ class _OwnerPhotoHero extends StatelessWidget {
     }
 
     if (bytes == null) return;
-    Uint8List uploadBytes = bytes;
 
-    // HEIC conversion if needed
-    if (ext == 'heic' || ext == 'heif') {
-      try {
-        final uri = Uri.parse('$kApiBaseUrl/api/convert_heic');
-        final response = await HttpAuthClient.multipartPost(
-          uri,
-          files: [http.MultipartFile.fromBytes('image', uploadBytes, filename: 'photo.$ext')],
-          timeout: const Duration(seconds: 30),
-        );
-        if (response.statusCode == 200 && response.headers['x-converted'] == 'true') {
-          uploadBytes = Uint8List.fromList(await response.stream.toBytes());
-          ext = 'jpg';
-        }
-      } catch (_) {}
-    }
-
-    final photoId = DateTime.now().millisecondsSinceEpoch.toRadixString(36);
     final userEmail = AuthService.userEmail;
 
     try {
-      final refCompressed = FirebaseStorage.instance
-          .ref('users/$userEmail/coins/${coin.id}/owner_photo_$photoId.$ext');
-      await refCompressed.putData(uploadBytes, SettableMetadata(contentType: 'image/$ext'));
-      final compressedUrl = 'gs://${refCompressed.bucket}/${refCompressed.fullPath}';
-
-      final refOriginal = FirebaseStorage.instance
-          .ref('users/$userEmail/coins/${coin.id}/owner_photo_${photoId}_original.$ext');
-      await refOriginal.putData(uploadBytes, SettableMetadata(contentType: 'image/$ext'));
-      final originalUrl = 'gs://${refOriginal.bucket}/${refOriginal.fullPath}';
-
-      final photoMap = {
-        'id': photoId,
-        'url': compressedUrl,
-        'original_url': originalUrl,
-        'caption': '',
-        'uploaded_at': DateTime.now().toIso8601String(),
-      };
+      final uploaded = await OwnerPhotoUploader.instance.upload(
+        userEmail: userEmail,
+        coinId: coin.id,
+        bytes: bytes,
+        fileExtension: ext,
+      );
+      final photoMap = uploaded.toMap();
 
       await FirebaseFirestore.instance.runTransaction((tx) async {
         final docRef = FirebaseFirestore.instance.collection(AuthService.coinsPath).doc(coin.id);
