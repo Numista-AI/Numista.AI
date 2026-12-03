@@ -6,6 +6,7 @@ from google import genai
 from google.genai import types as genai_types
 
 from config import GEMINI_PRO_MODEL, generate_with_fallback
+from services.gemini_spend_guard import GeminiSpendCapExceeded
 PRIMARY_MODEL = GEMINI_PRO_MODEL
 PROJECT_ID = "studio-9101802118-8c9a8"
 
@@ -170,6 +171,8 @@ Return ONLY valid structured JSON conforming to the schema.
                 thinking_config=genai_types.ThinkingConfig(thinking_level="medium"),
             ),
         )
+    except GeminiSpendCapExceeded:
+        raise
     except Exception as e:
         print(f"    ⚠ Gemini grading advisor execution error: {e}")
 

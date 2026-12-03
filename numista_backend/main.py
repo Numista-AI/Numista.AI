@@ -121,6 +121,12 @@ def _cors_headers(request: Request) -> dict:
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
+    if isinstance(exc, GeminiSpendCapExceeded):
+        return JSONResponse(
+            status_code=429,
+            content={"detail": exc.detail},
+            headers=_cors_headers(request),
+        )
     logger.error(f"Unhandled exception on {request.method} {request.url.path}: {exc}", exc_info=True)
     # Do NOT return str(exc) — friendly message only
     return JSONResponse(
@@ -898,6 +904,8 @@ Output ONLY raw JSON object: {{"user_header": "schema_key"}}"""
             for k, v in ai_mapping.items():
                 if k in headers and v:
                     mapping[k] = v
+    except GeminiSpendCapExceeded:
+        raise
     except Exception as e:
         logger.warning(f"AI header mapping skipped or timed out for unmapped headers {unmapped}: {e}")
 
@@ -2366,6 +2374,8 @@ async def process_invoice(
                     logger.info(f"Invoice retry succeeded: {len(items)} item(s) recovered")
                 else:
                     logger.warning("Invoice retry also returned empty -- genuinely nothing found")
+            except GeminiSpendCapExceeded:
+                raise
             except Exception as retry_err:
                 logger.error(f"Invoice retry failed: {retry_err!r}")
 
@@ -3585,6 +3595,8 @@ CRITICAL INSTRUCTIONS FOR ADDING & MANAGING COINS:
         }
 
     except HTTPException:
+        raise
+    except GeminiSpendCapExceeded:
         raise
     except Exception:
         logger.exception("Deep dive error")
@@ -4906,6 +4918,8 @@ async def analyze_binder_scan(
             )
     except HTTPException:
         raise
+    except GeminiSpendCapExceeded:
+        raise
     except Exception as e:
         logger.exception("Binder scan Gemini error")
         raise HTTPException(status_code=500, detail=f"AI analysis failed: {e}")
@@ -5488,6 +5502,8 @@ IMPORTANT:
                     detail=f"AI response was truncated or malformed: {je.msg} at position {je.pos}"
                 )
         except HTTPException:
+            raise
+        except GeminiSpendCapExceeded:
             raise
         except Exception as e:
             logger.exception("Checklist Gemini error")
@@ -6703,6 +6719,10 @@ async def identify_coin_photo(
         if cert_task and not cert_task.done():
             cert_task.cancel()
         raise
+    except GeminiSpendCapExceeded:
+        if cert_task and not cert_task.done():
+            cert_task.cancel()
+        raise
     except Exception as e:
         if cert_task and not cert_task.done():
             cert_task.cancel()
@@ -6754,6 +6774,8 @@ async def identify_coin_photo(
             logger.info(f"Coin ID pass 2: grade={pass2.get('refined_grade')} val={pass2.get('estimated_value_usd')}")
         except asyncio.TimeoutError:
             logger.warning("Coin ID pass 2 timed out (non-fatal)")
+        except GeminiSpendCapExceeded:
+            raise
         except Exception as e:
             # Non-fatal -- continue with Pass 1 results only
             logger.warning(f"Coin ID pass 2 error (non-fatal): {e}")
@@ -7184,6 +7206,8 @@ async def analyze_grade_coin(
             "grading_report": result.dict()
         }
         
+    except GeminiSpendCapExceeded:
+        raise
     except Exception as e:
         logger.exception("Grade API: unexpected error")
         raise HTTPException(
@@ -7453,6 +7477,8 @@ async def estimate_value_text(request: TextValuationRequest, _user: dict = Depen
             "source":          "text_estimator",
             "ai_value_status": "valued",
         }
+    except GeminiSpendCapExceeded:
+        raise
     except Exception as e:
         logger.exception("Estimate value text error")
         raise HTTPException(status_code=500, detail=f"Valuation failed: {e}")
@@ -7539,6 +7565,8 @@ async def estimate_value_general(request: GeneralValuationRequest, _user: dict =
             "needs_photo":     True,
             "source":          "text_estimator",
         }
+    except GeminiSpendCapExceeded:
+        raise
     except Exception as e:
         logger.exception("Estimate value general error")
         raise HTTPException(status_code=500, detail=f"Valuation failed: {e}")
@@ -9153,6 +9181,8 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                                     raw_text = raw_text.split("\n", 1)[1].rsplit("```", 1)[0].strip()
                                 page_data = json.loads(raw_text)
                                 break
+                            except GeminiSpendCapExceeded:
+                                raise
                             except Exception as g_err:
                                 last_gen_err = g_err
                                 time.sleep(1.0 * (2 ** attempt))
@@ -9416,6 +9446,8 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                         if raw2.startswith("```"):
                             raw2 = raw2.split("\n", 1)[1].rsplit("```", 1)[0].strip()
                         pass2 = json.loads(raw2)
+                    except GeminiSpendCapExceeded:
+                        raise
                     except Exception as p2e:
                         logger.warning(f"Bulk import: image pass 2 non-fatal: {p2e}")
 
@@ -11254,6 +11286,8 @@ def search_reference(request: ReferenceSearchRequest):
                     
         return {"matched": False, "source": "none"}
         
+    except GeminiSpendCapExceeded:
+        raise
     except Exception as e:
         logger.exception("Search reference error")
         raise HTTPException(status_code=500, detail=str(e))
@@ -11983,6 +12017,8 @@ No markdown, no explanation -- raw JSON only."""
             )
         )
         scored_items = json.loads(response.text)
+    except GeminiSpendCapExceeded:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Gemini scoring failed: {e}")
 
@@ -14139,6 +14175,8 @@ async def api_normalize_epn_search(req: EpnNormalizeRequest):
         normalized = response.text.strip().replace("\n", " ") if response and response.text else raw_query
         logger.info(f"[EPN Normalize] Gemini match: '{raw_query}' -> '{normalized}'")
         return {"normalized_query": normalized, "source": "ai"}
+    except GeminiSpendCapExceeded:
+        raise
     except Exception as e:
         logger.warning(f"[EPN Normalize] Fallback to raw query due to error: {e}")
         return {"normalized_query": raw_query, "source": "raw_fallback"}

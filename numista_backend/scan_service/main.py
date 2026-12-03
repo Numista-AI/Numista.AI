@@ -49,6 +49,10 @@ from flask_limiter.util import get_remote_address
 from google import genai
 from google.genai import types
 from google.cloud import firestore
+try:
+    import gemini_spend_guard as _spend
+except ImportError:
+    from services import gemini_spend_guard as _spend
 from estate_state_rules import STATE_RULES
 import firebase_admin
 from firebase_admin import auth as fb_auth
@@ -193,6 +197,11 @@ MODEL      = os.getenv("DEFAULT_VISION_MODEL", os.getenv("GEMINI_ACCURACY_MODEL"
 PRO_MODEL  = os.getenv("GEMINI_PRO_MODEL", "gemini-4-neon")
 
 client = genai.Client(vertexai=True, project=PROJECT_ID, location=LOCATION)
+
+
+@app.errorhandler(_spend.GeminiSpendCapExceeded)
+def _gemini_spend_cap(err):
+    return jsonify({"detail": err.detail}), 429
 
 
 def is_gemini4_model(model_id: str) -> bool:
@@ -442,38 +451,30 @@ def scan_checklist():
         coin_list=coin_list,
     )
 
-    # ── Call Gemini Vision (google-genai SDK) ─────────────────────────────────
-    scan_chain = []
-    for candidate in (
-        MODEL,
-        os.getenv("MID_FALLBACK_MODEL", "gemini-4-hydrogen"),
-        os.getenv("GEMINI_LITE_MODEL", "gemini-3.5-flash-lite"),
-    ):
-        if candidate and candidate not in scan_chain:
-            scan_chain.append(candidate)
-    response = None
-    last_scan_err = None
-    for candidate in scan_chain:
-        try:
-            response = client.models.generate_content(
-                model=candidate,
-                contents=[
-                    types.Part.from_text(text=SYSTEM_PROMPT),
-                    types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
-                    types.Part.from_text(text=prompt),
-                ],
-                config=types.GenerateContentConfig(
-                    max_output_tokens=8192,
-                    response_mime_type="application/json",
-                    thinking_config=gemini4_thinking_config(candidate, "low"),
-                ),
-            )
-            break
-        except Exception as scan_err:
-            last_scan_err = scan_err
-            logging.warning("Scan model %s failed: %s", candidate, scan_err)
-    if response is None:
-        raise last_scan_err
+    # ── Call Gemini Vision (Neon, then Hydrogen, then Lite) with the shared meter ─
+    def _scan_config(model_id):
+        return types.GenerateContentConfig(
+            max_output_tokens=8192,
+            response_mime_type="application/json",
+            thinking_config=gemini4_thinking_config(model_id, "low"),
+        )
+
+    response = _spend.run_guarded_chain(
+        client,
+        [
+            MODEL,
+            os.getenv("MID_FALLBACK_MODEL", "gemini-4-hydrogen"),
+            os.getenv("GEMINI_LITE_MODEL", "gemini-3.5-flash-lite"),
+        ],
+        contents=[
+            types.Part.from_text(text=SYSTEM_PROMPT),
+            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+            types.Part.from_text(text=prompt),
+        ],
+        config_for=_scan_config,
+        feature="vision",
+        db_client=db,
+    )
 
     raw    = response.candidates[0].content.parts[0].text
     result = parse_json(raw)
@@ -606,6 +607,8 @@ def generate_estate_report():
     except ValueError as ve:
         log.error(f'[estate] Input validation failure: {ve}')
         return jsonify({'error': str(ve)}), 400
+    except _spend.GeminiSpendCapExceeded:
+        raise
     except Exception as exc:
         log.error('[estate] High-density generation processes encountered a failure state.')
         return jsonify({'error': 'Report generation processing failed.'}), 500

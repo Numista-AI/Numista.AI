@@ -687,6 +687,7 @@ Return ONLY JSON: {{"gsid": <int or null>, "confidence": <0.0-1.0>, "explanation
 Set gsid to null if no candidate is a good match. Do not output markdown."""
             try:
                 from config import generate_with_fallback
+                from services.gemini_spend_guard import GeminiSpendCapExceeded
                 resp = generate_with_fallback(
                     genai_client,
                     [primary_model],
@@ -713,6 +714,8 @@ Set gsid to null if no candidate is a good match. Do not output markdown."""
                         f"[Greysheet AI] Gemini chose GSID {gsid} ('{name}') "
                         f"but validation failed: {reason}. Discarding."
                     )
+            except GeminiSpendCapExceeded:
+                raise
             except Exception as e:
                 logger.error(f"[Greysheet AI] Gemini resolution failed: {e}")
 
