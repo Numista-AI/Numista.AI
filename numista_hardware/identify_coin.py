@@ -12,6 +12,35 @@ from typing import Optional, List
 
 logger = logging.getLogger(__name__)
 
+
+def _generate_identify(client, contents, config):
+    """Neon primary, then Hydrogen, then Lite. API-key auth stays with the caller."""
+    last_error = None
+    chain = []
+    for name in (
+        os.getenv("GEMINI_ACCURACY_MODEL", "gemini-4-neon"),
+        os.getenv("GEMINI_FLASH_MODEL", "gemini-4-hydrogen"),
+        os.getenv("GEMINI_LITE_MODEL", "gemini-3.5-flash-lite"),
+    ):
+        if name and name not in chain:
+            chain.append(name)
+    for model_id in chain:
+        model_config = config
+        if not str(model_id).lower().startswith("gemini-4-") and hasattr(config, "model_copy"):
+            model_config = config.model_copy(update={"thinking_config": None})
+        try:
+            return client.models.generate_content(
+                model=model_id,
+                contents=contents,
+                config=model_config,
+            )
+        except Exception as exc:
+            last_error = exc
+            logger.warning("Identify model %s failed", model_id)
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("Identify model chain was empty")
+
 # --- CONFIGURATION ---
 # Lazy Initialization: never crash at import time when .env is not bundled in .exe
 _HERE = Path(__file__).parent
@@ -403,9 +432,9 @@ Return ONLY a valid JSON object:
 
         from google.genai import types
         contents = [verification_prompt, img_a, img_b] + ref_uploads
-        response = genai_client.models.generate_content(
-            model="gemini-4-hydrogen",
-            contents=contents,
+        response = _generate_identify(
+            genai_client,
+            contents,
             config=types.GenerateContentConfig(
                 response_mime_type='application/json',
                 response_schema=Pass2VerificationData,
@@ -547,9 +576,9 @@ def run_numista_report(img_path_a, img_path_b):
         """
 
         from google.genai import types
-        response = genai_client.models.generate_content(
-            model="gemini-4-hydrogen",
-            contents=[prompt, img_a, img_b],
+        response = _generate_identify(
+            genai_client,
+            [prompt, img_a, img_b],
             config=types.GenerateContentConfig(
                 response_mime_type='application/json',
                 response_schema=Pass1CoinData,

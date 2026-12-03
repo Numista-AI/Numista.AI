@@ -32,7 +32,7 @@ export const estimateCoinValue = async (coin: Coin): Promise<ValuationResult> =>
 
   try {
     const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-4-neon',
       contents: prompt,
       config: {
         tools: [{ googleSearch: {} }],
@@ -100,7 +100,7 @@ export const processImportedData = async (rawData: any[], onProgress?: (current:
     
     try {
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-4-neon',
         contents: prompt,
         config: { 
           responseMimeType: "application/json",
@@ -174,7 +174,7 @@ export const generateCoinAnalysis = async (coin: Coin): Promise<{ text: string }
 
   try {
     const response = await ai.models.generateContent({
-      model: 'gemini-4-argon',
+      model: 'gemini-4-neon',
       contents: prompt,
       config: {
         thinkingConfig: { thinkingLevel: "medium" }
@@ -196,7 +196,7 @@ export const findMissingCoinsForSet = async (setName: string, selectedCoins: Coi
 
   try {
     const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-4-neon',
       contents: prompt,
       config: {
         responseMimeType: "application/json",
@@ -222,7 +222,7 @@ export const getCollectionInsights = async (coins: Coin[], query: string): Promi
   
   try {
     const response = await ai.models.generateContent({ 
-        model: 'gemini-4-hydrogen', 
+        model: 'gemini-4-neon', 
         contents: prompt,
         config: { thinkingConfig: { thinkingLevel: "low" } }
     });

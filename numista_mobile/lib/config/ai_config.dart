@@ -11,7 +11,8 @@ class AiConfig {
   AiConfig._();
 
   static const String defaultFlashModel = 'gemini-4-hydrogen';
-  static const String defaultProModel = 'gemini-4-argon';
+  static const String defaultProModel = 'gemini-4-neon';
+  static const String defaultAccuracyModel = 'gemini-4-neon';
   static const String defaultLiteModel = 'gemini-3.5-flash-lite';
   static const String defaultImageModel = 'gemini-3.1-flash-image';
   static const String defaultImageProModel = 'gemini-3-pro-image';
@@ -20,6 +21,7 @@ class AiConfig {
   static const Map<String, Object> _defaults = <String, Object>{
     'gemini_flash_model': defaultFlashModel,
     'gemini_pro_model': defaultProModel,
+    'gemini_accuracy_model': defaultAccuracyModel,
     'gemini_lite_model': defaultLiteModel,
     'gemini_image_model': defaultImageModel,
     'gemini_image_pro_model': defaultImageProModel,
@@ -58,6 +60,8 @@ class AiConfig {
 
   static String get flashModel => _get('gemini_flash_model', defaultFlashModel);
   static String get proModel => _get('gemini_pro_model', defaultProModel);
+  static String get accuracyModel =>
+      _get('gemini_accuracy_model', defaultAccuracyModel);
   static String get liteModel => _get('gemini_lite_model', defaultLiteModel);
   static String get imageModel => _get('gemini_image_model', defaultImageModel);
   static String get imageProModel =>

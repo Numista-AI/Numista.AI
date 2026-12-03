@@ -260,15 +260,17 @@ def resolve_via_gemini(
 
     try:
         from google.genai import types as genai_types
-        from config import gemini4_thinking_config
+        from config import gemini4_thinking_config, generate_with_fallback
 
         filled_prompt = _LITTLETON_CLASSIFY_PROMPT.format(
             description=description.replace('"', '\\"')
         )
 
-        response = genai_client.models.generate_content(
-            model=model,
+        response = generate_with_fallback(
+            genai_client,
+            [model],
             contents=[genai_types.Part.from_text(text=filled_prompt)],
+            feature="catalog",
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
                 max_output_tokens=512,
@@ -328,7 +330,7 @@ def resolve_sku(
     conn         : sqlite3.Connection to numista.db (caller manages lifecycle).
     db           : google.cloud.firestore.Client from main.py.
     genai_client : google.genai.Client from main.py.
-    model        : Model name constant (e.g. GEMINI_FLASH_MODEL = "gemini-4-hydrogen").
+    model        : Accuracy primary (GEMINI_ACCURACY_MODEL, gemini-4-neon) with Hydrogen then Lite fallback.
 
     Returns
     ───────

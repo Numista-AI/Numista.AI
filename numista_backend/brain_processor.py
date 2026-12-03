@@ -10,12 +10,12 @@ from google.genai import types as genai_types
 from google.cloud import firestore
 import google.auth
 
-from config import GEMINI_FLASH_MODEL, gemini4_thinking_config
+from config import GEMINI_ACCURACY_MODEL, gemini4_thinking_config, generate_with_fallback
 
 # --- CONFIGURATION ---
 PROJECT_ID = "studio-9101802118-8c9a8"
 LOCATION = "global"
-PRIMARY_MODEL = GEMINI_FLASH_MODEL
+PRIMARY_MODEL = GEMINI_ACCURACY_MODEL
 
 # Inbox root — used to compute relative paths stored in Firestore.
 # Absolute local paths (C:\Users\...) are never written to the DB.
@@ -282,8 +282,10 @@ def analyze_document(filename: str, file_bytes: bytes, mime_type: str, user_inte
             logger.warning(f"   Word conversion failed: {conv_err}")
 
     # Raises on any Gemini error — do not catch here.
-    response = genai_client.models.generate_content(
-        model=PRIMARY_MODEL,
+    response = generate_with_fallback(
+        genai_client,
+        [PRIMARY_MODEL],
+        feature="catalog",
         contents=[
             genai_types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
             user_prompt,

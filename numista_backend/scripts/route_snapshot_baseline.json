@@ -2060,6 +2060,17 @@
     ]
   },
   {
+    "path": "/api/valuation/spend_preview",
+    "methods": [
+      "GET"
+    ],
+    "name": "valuation_spend_preview_route",
+    "tags": [],
+    "dependencies": [
+      "get_current_user"
+    ]
+  },
+  {
     "path": "/api/valuation/allowance",
     "methods": [
       "GET"

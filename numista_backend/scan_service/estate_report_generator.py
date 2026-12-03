@@ -631,19 +631,38 @@ or jewelry buyers, and how to track bullion spot prices."
 Return ONLY valid JSON. No markdown, no explanation, no preamble."""
 
     try:
-        response = client.models.generate_content(
-            model=model,
-            contents=[types.Part.from_text(text=prompt)],
-            config=types.GenerateContentConfig(
-                max_output_tokens=2048,
-                response_mime_type='application/json',
-                thinking_config=(
-                    types.ThinkingConfig(thinking_level="medium")
-                    if str(model or "").strip().lower().startswith("gemini-4-")
-                    else None
-                ),
-            ),
-        )
+        import os as _os
+        estate_chain = []
+        for candidate in (
+            model,
+            _os.getenv("MID_FALLBACK_MODEL", "gemini-4-hydrogen"),
+            _os.getenv("GEMINI_LITE_MODEL", "gemini-3.5-flash-lite"),
+        ):
+            if candidate and candidate not in estate_chain:
+                estate_chain.append(candidate)
+        response = None
+        last_estate_err = None
+        for candidate in estate_chain:
+            try:
+                response = client.models.generate_content(
+                    model=candidate,
+                    contents=[types.Part.from_text(text=prompt)],
+                    config=types.GenerateContentConfig(
+                        max_output_tokens=2048,
+                        response_mime_type='application/json',
+                        thinking_config=(
+                            types.ThinkingConfig(thinking_level="medium")
+                            if str(candidate or "").strip().lower().startswith("gemini-4-")
+                            else None
+                        ),
+                    ),
+                )
+                break
+            except Exception as estate_err:
+                last_estate_err = estate_err
+                log.warning("[estate] model %s failed: %s", candidate, estate_err)
+        if response is None:
+            raise last_estate_err
         raw = response.candidates[0].content.parts[0].text.strip()
         # Strip markdown fences if model adds them despite instruction
         raw = re.sub(r'^```(?:json)?\s*', '', raw, flags=re.IGNORECASE)

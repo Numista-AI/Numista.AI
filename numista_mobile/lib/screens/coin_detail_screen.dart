@@ -419,16 +419,18 @@ class _CoinDetailScreenState extends State<CoinDetailScreen>
   }
 
   // ── AI Insight (Gemini 4 Hydrogen — direct via firebase_ai) ───────────────
-  Future<void> _loadAiInsight() async {
+  Future<void> _loadAiInsight({bool allowHydrogenFallback = true}) async {
     if (_aiLoading || _aiLoaded) return;
     setState(() { _aiLoading = true; _aiError = null; _aiInsight = ''; });
 
     try {
-      final flashModel = AiConfig.flashModel;
+      final accuracyModel = allowHydrogenFallback
+          ? AiConfig.accuracyModel
+          : AiConfig.flashModel;
       final model = FirebaseAI.googleAI().generativeModel(
-        model: flashModel,
+        model: accuracyModel,
         generationConfig: AiConfig.buildFlashGenerationConfig(
-          flashModel,
+          accuracyModel,
           level: ThinkingLevel.medium,
         ),
       );
@@ -469,6 +471,15 @@ class _CoinDetailScreenState extends State<CoinDetailScreen>
       if (!mounted) return;
       setState(() { _aiLoaded = true; _aiLoading = false; });
     } catch (e) {
+      if (allowHydrogenFallback) {
+        if (mounted) {
+          setState(() { _aiLoading = false; _aiLoaded = false; });
+        } else {
+          _aiLoading = false;
+          _aiLoaded = false;
+        }
+        return _loadAiInsight(allowHydrogenFallback: false);
+      }
       if (!mounted) return;
       setState(() {
         _aiInsight = _localInsightFallback();

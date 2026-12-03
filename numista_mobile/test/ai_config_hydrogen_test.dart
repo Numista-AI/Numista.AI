@@ -8,6 +8,21 @@ void main() {
       expect(AiConfig.defaultFlashModel, equals('gemini-4-hydrogen'));
     });
 
+    test('pro and accuracy defaults are gemini-4-neon', () {
+      expect(AiConfig.defaultProModel, equals('gemini-4-neon'));
+      expect(AiConfig.defaultAccuracyModel, equals('gemini-4-neon'));
+    });
+
+    test('thinking helper still applies to any gemini-4 model including neon', () {
+      final neonCfg = AiConfig.buildFlashGenerationConfig(
+        'gemini-4-neon',
+        level: ThinkingLevel.low,
+      );
+      final neonJson = neonCfg.toJson();
+      expect(neonJson['thinkingConfig'], isNotNull);
+      expect(neonJson['temperature'], isNull);
+    });
+
     test('buildFlashGenerationConfig sets thinkingLevel on gemini-4-hydrogen with no temperature/topP/topK', () {
       final lowCfg = AiConfig.buildFlashGenerationConfig(
         'gemini-4-hydrogen',

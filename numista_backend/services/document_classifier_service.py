@@ -1,15 +1,16 @@
 """
 Numista.AI Multi-Modal Document Classifier Service
 Classifies uploaded documents (Checklist, Invoice/Receipt, Slab Certificate)
-using Gemini 3.7 Flash and geometric/structural layout analysis.
+using the Neon accuracy primary, then Hydrogen, then Lite.
 """
 
 import json
 import logging
 import re
 from typing import Dict, Any, Tuple
-from config import gemini4_thinking_config
+from config import gemini4_thinking_config, generate_with_fallback
 from config.ingestion_config import CLASSIFIER_MODEL, CLASSIFIER_CONFIDENCE_THRESHOLD
+from services.gemini_spend_guard import GeminiSpendCapExceeded
 
 logger = logging.getLogger("numista_backend.document_classifier")
 
@@ -38,18 +39,20 @@ def classify_document_bytes(
     genai_client: Any
 ) -> Dict[str, Any]:
     """
-    Classifies document bytes using Gemini 4 Hydrogen multimodal analysis.
+    Classifies document bytes using the Neon accuracy primary.
     """
     try:
         from google.genai import types as genai_types
         part = genai_types.Part.from_bytes(data=file_bytes, mime_type=mime_type)
-        response = genai_client.models.generate_content(
-            model=CLASSIFIER_MODEL,
+        response = generate_with_fallback(
+            genai_client,
+            [CLASSIFIER_MODEL],
             contents=[part, genai_types.Part.from_text(text=CLASSIFIER_PROMPT)],
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
                 thinking_config=gemini4_thinking_config(CLASSIFIER_MODEL, "low"),
             ),
+            feature="pro",
         )
         raw_text = response.text or "{}"
         # Strip fences if present
@@ -74,6 +77,8 @@ def classify_document_bytes(
             "requires_confirmation": requires_confirmation,
             "rationale": data.get("rationale", ""),
         }
+    except GeminiSpendCapExceeded:
+        raise
     except Exception as e:
         logger.exception(f"Document classification failed: {e}")
         return {

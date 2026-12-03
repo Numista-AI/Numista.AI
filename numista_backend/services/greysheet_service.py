@@ -359,7 +359,7 @@ class GreysheetService:
         greysheet_name: str,
         coin_data: Dict[str, Any],
         genai_client: Optional[Any] = None,
-        primary_model: str = "gemini-4-argon",
+        primary_model: Optional[str] = None,
     ) -> tuple:  # (is_valid: bool, reason: str)
         """
         Plain-language cross-check: does the Greysheet collectible name make sense
@@ -375,6 +375,10 @@ class GreysheetService:
           4. Gemini semantic check (optional, only when coin_data has a genai_client)
         """
         import re as _re
+
+        if not primary_model:
+            from config import GEMINI_PRO_MODEL
+            primary_model = GEMINI_PRO_MODEL
 
         if not greysheet_name:
             return False, "greysheet_name is empty"
@@ -449,17 +453,23 @@ class GreysheetService:
                 f"Return: {{\"match\": true|false, \"reason\": \"<one sentence>\"}}"
             )
             try:
-                resp = genai_client.models.generate_content(
-                    model=primary_model,
+                from config import generate_with_fallback
+                from services.gemini_spend_guard import GeminiSpendCapExceeded
+                resp = generate_with_fallback(
+                    genai_client,
+                    [primary_model],
                     contents=prompt,
                     config=types.GenerateContentConfig(
                         response_mime_type="application/json",
                         thinking_config=gemini4_thinking_config(primary_model, "low"),
                     ),
+                    feature="pro",
                 )
                 res = json.loads(resp.text)
                 if not res.get("match", True):
                     return False, f"Gemini: {res.get('reason', 'series mismatch')}"
+            except GeminiSpendCapExceeded:
+                raise
             except Exception as e:
                 logger.warning(f"[Greysheet] validate_match Gemini check failed: {e} — skipping AI check")
 
@@ -502,7 +512,7 @@ class GreysheetService:
         self,
         coin_data: Dict[str, Any],
         genai_client: Optional[Any] = None,
-        primary_model: str = "gemini-4-argon",
+        primary_model: Optional[str] = None,
     ) -> Optional[tuple]:  # (gsid: int, collectible_name: str) or None
         """
         Map a coin to a Greysheet GSID via plain-language matching.
@@ -521,6 +531,9 @@ class GreysheetService:
         If validation fails the candidate is discarded and we return None, letting
         the caller decide whether to retry later.
         """
+        if not primary_model:
+            from config import GEMINI_PRO_MODEL
+            primary_model = GEMINI_PRO_MODEL
         # ── Guardrails ────────────────────────────────────────────────────────
         item_type = str(coin_data.get("item_type") or coin_data.get("Item Type") or
                         coin_data.get("Item_Type") or "").lower()
@@ -673,13 +686,16 @@ CANDIDATES:
 Return ONLY JSON: {{"gsid": <int or null>, "confidence": <0.0-1.0>, "explanation": "<one sentence>"}}
 Set gsid to null if no candidate is a good match. Do not output markdown."""
             try:
-                resp = genai_client.models.generate_content(
-                    model=primary_model,
+                from config import generate_with_fallback
+                resp = generate_with_fallback(
+                    genai_client,
+                    [primary_model],
                     contents=prompt,
                     config=types.GenerateContentConfig(
                         response_mime_type="application/json",
                         thinking_config=gemini4_thinking_config(primary_model, "low"),
                     ),
+                    feature="pro",
                 )
                 res_json = json.loads(resp.text)
                 gsid = res_json.get("gsid")
