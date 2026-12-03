@@ -93,6 +93,72 @@ class CoinPicturePicker {
     'photo_reverse',
   ];
 
+  /// Display URI for one side. A `_gcs` object, an `owner_photos` entry, a
+  /// data URI, or a raw JPEG/PNG thumbnail beats a catalog URL. Reference
+  /// library paths are ignored.
+  static String? userDisplayUrl(
+    Map<String, dynamic> data, {
+    required bool isObverse,
+  }) {
+    final gcsKey = isObverse ? 'image_url_obverse_gcs' : 'image_url_reverse_gcs';
+    final gcs = _asUserDisplay(data[gcsKey]);
+    if (gcs != null) return gcs;
+
+    final fromOwner = _ownerCaptionUrl(data, isObverse: isObverse);
+    if (fromOwner != null) return fromOwner;
+
+    final keys = isObverse ? _obverseKeys : _reverseKeys;
+    for (final key in keys) {
+      if (key.endsWith('_gcs')) continue;
+      final shown = _asUserDisplay(data[key]);
+      if (shown != null) return shown;
+    }
+    return null;
+  }
+
+  static String? _ownerCaptionUrl(
+    Map<String, dynamic> data, {
+    required bool isObverse,
+  }) {
+    final photos = data['owner_photos'];
+    if (photos is! List) return null;
+    final want = isObverse ? 'front' : 'back';
+    for (final entry in photos) {
+      if (entry is! Map) continue;
+      final caption = (entry['caption'] ?? '').toString().trim().toLowerCase();
+      if (caption != want) continue;
+      final shown = _asUserDisplay(entry['url']) ?? _asUserDisplay(entry['original_url']);
+      if (shown != null) return shown;
+    }
+    return null;
+  }
+
+  static String? _asUserDisplay(dynamic val) {
+    if (val == null) return null;
+    final raw = val.toString().trim();
+    if (raw.isEmpty) return null;
+    final lower = raw.toLowerCase();
+    if (lower.contains('/reference_images/') || lower.contains('reference_library')) return null;
+    if (lower.startsWith('data:image')) return raw;
+    if (raw.startsWith('/9j/')) return 'data:image/jpeg;base64,$raw';
+    if (raw.startsWith('iVBORw0KGgo')) return 'data:image/png;base64,$raw';
+    if (raw.startsWith('R0lGOD')) return 'data:image/gif;base64,$raw';
+    final ownedPath = lower.contains('/users/') ||
+        lower.contains('users%2f') ||
+        lower.contains('/user_uploads/') ||
+        lower.contains('user_upload') ||
+        lower.contains('/microscope/') ||
+        lower.contains('studio-9101802118-8c9a8-uploads') ||
+        lower.contains('numista-uploads-studio-');
+    if (!ownedPath) return null;
+    if (lower.startsWith('gs://') && isOwnedStorageUrl(raw)) return raw;
+    if ((lower.startsWith('https://') || lower.startsWith('http://') || raw.startsWith('/')) &&
+        isOwnedStorageUrl(raw)) {
+      return raw;
+    }
+    return null;
+  }
+
   /// Extracts a user-supplied URL, admitting both `extractUserPhoto` HTTP(S)
   /// URLs and owned `gs://` storage URIs (validated via `isOwnedStorageUrl`).
   static String extractUserStorageUrl(
@@ -200,6 +266,44 @@ class CoinPicturePicker {
     final rawRev = extractUserStorageUrl(data, isObverse: false);
     final userUploaded = !ignoreUserPhotos &&
         CanonicalMintAssetService.hasUserUploadedPhotos(data);
+
+    // An unowned URL on the distinctive side still fails closed. That check
+    // stays ahead of the user-photo win so a third-party link is not shown.
+    if (!ignoreUserPhotos && userUploaded) {
+      final preferredRaw = prefSide == 'obverse' ? rawObv : rawRev;
+      if (preferredRaw.isNotEmpty && !isOwnedStorageUrl(preferredRaw)) {
+        return CoinPictureSelection(
+          preferredSide: prefSide,
+          isUnownedUserUpload: true,
+          needsReferenceFetch: false,
+        );
+      }
+    }
+
+    // A present user photo wins on that side. The empty side stays empty so
+    // a catalog fill cannot paint a pair-wide reference caption.
+    if (!ignoreUserPhotos) {
+      final userObv = userDisplayUrl(data, isObverse: true);
+      final userRev = userDisplayUrl(data, isObverse: false);
+      if ((userObv != null && userObv.isNotEmpty) || (userRev != null && userRev.isNotEmpty)) {
+        final String? cardUrl;
+        if (prefSide == 'obverse') {
+          cardUrl = (userObv != null && userObv.isNotEmpty) ? userObv : userRev;
+        } else {
+          cardUrl = (userRev != null && userRev.isNotEmpty) ? userRev : userObv;
+        }
+        return CoinPictureSelection(
+          primaryObverseUrl: userObv,
+          primaryReverseUrl: userRev,
+          preferredCardUrl: cardUrl,
+          preferredSide: prefSide,
+          hasUserObverse: userObv != null && userObv.isNotEmpty,
+          hasUserReverse: userRev != null && userRev.isNotEmpty,
+          needsReferenceFetch: false,
+          isUnownedUserUpload: false,
+        );
+      }
+    }
 
     String? userObv;
     String? userRev;

@@ -22,6 +22,7 @@ import 'package:http_parser/http_parser.dart';
 import 'http_auth_client.dart';
 
 import '../constants.dart';
+import '../utils/collection_item_labels.dart';
 import 'auth_service.dart';
 import 'guest_seed_service.dart';
 
@@ -234,6 +235,12 @@ class WorldItem {
   final String storageLocation;
   final String notes;
 
+  // Provenance. Read from import / Photo ID fields. Not written back here.
+  final String source;
+  final String sourceFile;
+  final String importBatch;
+  final DateTime? addedAt;
+
   // Bullion-specific (all null for non-bullion items)
   final double? bullionWeightOz;
   final double? bullionPurity;
@@ -269,6 +276,10 @@ class WorldItem {
     this.estimatedValue,
     this.storageLocation = '',
     this.notes = '',
+    this.source = '',
+    this.sourceFile = '',
+    this.importBatch = '',
+    this.addedAt,
     this.bullionWeightOz,
     this.bullionPurity,
     this.bullionMetal,
@@ -315,60 +326,98 @@ class WorldItem {
   }
 
   factory WorldItem.fromFirestore(DocumentSnapshot<Map<String, dynamic>> doc) {
-    final d = doc.data()!;
-    WorldItemType cat;
-    switch (d['item_type'] as String? ?? 'unknown') {
-      case 'coin':
-        cat = WorldItemType.foreignCoin;
-        break;
-      case 'banknote':
-        cat = WorldItemType.foreignBanknote;
-        break;
-      case 'bullion':
-        cat = WorldItemType.bullion;
-        break;
-      case 'collectible':
-        cat = WorldItemType.specialtyCollectible;
-        break;
-      default:
-        cat = WorldItemType.unknown;
-    }
+    return WorldItem.fromMap(doc.data() ?? const {}, id: doc.id);
+  }
+
+  /// Read-side aliases for coin-shaped import docs. Title Case values are
+  /// coerced with `toString()`, including a numeric Year.
+  factory WorldItem.fromMap(Map<String, dynamic> d, {String? id}) {
     return WorldItem(
-      id:                       doc.id,
-      itemCategory:             cat,
-      aiIdentification:         d['ai_identification'] as String? ?? '',
+      id:                       id,
+      itemCategory:             worldItemCategoryFromType(d['item_type']),
+      aiIdentification:         _worldText(d['ai_identification']),
       aiConfidence:             (d['ai_confidence'] as num?)?.toDouble() ?? 0.0,
-      aiConfidenceFlagged:      d['ai_confidence_flagged'] as bool? ?? false,
-      numistaId:                d['numista_id'] as String?,
-      numistaTitle:             d['numista_title'] as String?,
-      numistaConfirmedByUser:   d['numista_confirmed_by_user'] as bool? ?? false,
-      numistaCatalogueUrl:      d['numista_catalogue_url'] as String?,
+      aiConfidenceFlagged:      d['ai_confidence_flagged'] == true,
+      numistaId:                _worldOptional(d['numista_id']),
+      numistaTitle:             _worldOptional(d['numista_title']),
+      numistaConfirmedByUser:   d['numista_confirmed_by_user'] == true,
+      numistaCatalogueUrl:      _worldOptional(d['numista_catalogue_url']),
       name:                     worldItemDisplayName(d),
-      country:                  d['country'] as String? ?? '',
-      era:                      d['era'] as String? ?? '',
-      denomination:             d['denomination'] as String? ?? '',
-      material:                 d['material'] as String? ?? '',
-      condition:                d['condition'] as String? ?? '',
+      country:                  _worldAlias(d, const ['country', 'Country']),
+      era:                      _worldAlias(d, const ['era', 'Year'], stripDotZero: true),
+      denomination:             _worldAlias(d, const ['denomination', 'Denomination']),
+      material:                 _worldAlias(d, const ['material', 'Material', 'Metal Content']),
+      condition:                _worldAlias(d, const ['condition', 'Condition']),
       purchasePrice:            (d['purchase_price'] as num?)?.toDouble(),
-      datePurchased:            (d['date_purchased'] as Timestamp?)?.toDate(),
-      purchasedFrom:            d['purchased_from'] as String? ?? '',
+      datePurchased:            readRecordDate(d['date_purchased']),
+      purchasedFrom:            _worldText(d['purchased_from']),
       estimatedValue:           (d['estimated_value'] as num?)?.toDouble(),
-      storageLocation:          d['storage_location'] as String? ?? '',
-      notes:                    d['notes'] as String? ?? '',
+      storageLocation:          _worldAlias(d, const ['storage_location', 'Storage Location']),
+      notes:                    _worldAlias(d, const ['notes', 'Notes', 'Personal Notes', 'Personal Notes I']),
+      source:                   _worldText(d['source']),
+      sourceFile:               _worldText(d['source_file']),
+      importBatch:              _worldAlias(d, const ['import_batch', 'import_session_id']),
+      addedAt:                  readRecordDate(d['Added'] ?? d['timestamp']),
       bullionWeightOz:          (d['bullion_weight_oz'] as num?)?.toDouble(),
       bullionPurity:            (d['bullion_purity'] as num?)?.toDouble(),
-      bullionMetal:             d['bullion_metal'] as String?,
+      bullionMetal:             _worldOptional(d['bullion_metal']),
       spotValueAtEntry:         (d['spot_value_at_entry'] as num?)?.toDouble(),
-      imageObverse:             d['image_obverse'] as String?,
-      imageReverse:             d['image_reverse'] as String?,
-      createdAt:                (d['created_at'] as Timestamp?)?.toDate(),
+      imageObverse:             _worldOptional(d['image_obverse']),
+      imageReverse:             _worldOptional(d['image_reverse']),
+      createdAt:                readRecordDate(d['created_at']),
     );
   }
 }
 
+/// Import `item_type` values that belong on Non-Legal Tender.
+WorldItemType worldItemCategoryFromType(dynamic raw) {
+  switch ((raw ?? 'unknown').toString().trim().toLowerCase()) {
+    case 'coin':
+      return WorldItemType.foreignCoin;
+    case 'banknote':
+      return WorldItemType.foreignBanknote;
+    case 'bullion':
+      return WorldItemType.bullion;
+    case 'collectible':
+    case 'medal':
+    case 'token':
+    case 'bar':
+    case 'exonumia':
+    case 'other':
+      return WorldItemType.specialtyCollectible;
+    default:
+      return WorldItemType.unknown;
+  }
+}
+
+String _worldText(dynamic raw) {
+  if (raw == null) return '';
+  final text = raw.toString().trim();
+  if (text.isEmpty || text.toLowerCase() == 'null') return '';
+  return text;
+}
+
+String? _worldOptional(dynamic raw) {
+  final text = _worldText(raw);
+  return text.isEmpty ? null : text;
+}
+
+String _worldAlias(Map<String, dynamic> data, List<String> keys, {bool stripDotZero = false}) {
+  for (final key in keys) {
+    if (!data.containsKey(key)) continue;
+    final raw = data[key];
+    if (raw == null) continue;
+    var text = raw.toString().trim();
+    if (stripDotZero) text = text.replaceFirst(RegExp(r'\.0+$'), '');
+    if (text.isEmpty || text.toLowerCase() == 'null') continue;
+    return text;
+  }
+  return '';
+}
+
 /// Older world-item docs stored the title in Description, not name.
 String worldItemDisplayName(Map<String, dynamic> data) {
-  for (final key in const ['name', 'Description', 'description', 'Program/Series', 'program_series']) {
+  for (final key in const ['name', 'Description', 'description', 'Program/Series', 'program_series', 'Theme/Subject', 'title']) {
     final text = (data[key] ?? '').toString().trim();
     if (text.isNotEmpty) return text;
   }

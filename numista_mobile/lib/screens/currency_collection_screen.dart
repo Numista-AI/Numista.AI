@@ -681,6 +681,14 @@ class NoteDetailDialog extends StatelessWidget {
     final pNotes     = (note['Personal Notes'] ?? '').toString();
     final refNo      = (note['Personal Ref #'] ?? '').toString();
     final sourceFile = (note['source_file'] ?? '').toString();
+    final addedSentence = provenanceAddedSentence(
+      added: readRecordDate(note['Added'] ?? note['timestamp'] ?? note['created_at']),
+      purchaseDate: purchDate,
+      source: (note['source'] ?? '').toString(),
+      sourceFile: sourceFile,
+      importBatch: (note['import_batch'] ?? note['import_session_id'] ?? '').toString(),
+    );
+    final sourceFileName = sourceFile.split(RegExp(r'[/\\]')).last;
     final imgObv     = (note['image_url_obverse'] ?? '').toString();
     final imgRev     = (note['image_url_reverse'] ?? '').toString();
 
@@ -808,7 +816,7 @@ class NoteDetailDialog extends StatelessWidget {
                     ],
 
                     // ── Provenance ───────────────────────────────────────
-                    if (sourceFile.isNotEmpty) ...[
+                    if (addedSentence != null || sourceFileName.isNotEmpty) ...[
                       SizedBox(height: 16),
                       _sectionHeader('Record Source', kSubtext),
                       SizedBox(height: 8),
@@ -820,20 +828,38 @@ class NoteDetailDialog extends StatelessWidget {
                           borderRadius: BorderRadius.circular(8),
                           border: Border.all(color: kAccent.withAlpha(50)),
                         ),
-                        child: Row(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Icon(Icons.insert_drive_file_outlined,
-                                color: kAccent, size: 16),
-                            SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                sourceFile.split('/').last,
+                            if (addedSentence != null)
+                              Text(
+                                addedSentence,
                                 style: TextStyle(
-                                    color: kText,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w500),
+                                  color: kText,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.4,
+                                ),
                               ),
-                            ),
+                            if (sourceFileName.isNotEmpty) ...[
+                              if (addedSentence != null) SizedBox(height: 4),
+                              Row(
+                                children: [
+                                  Icon(Icons.insert_drive_file_outlined,
+                                      color: kAccent, size: 16),
+                                  SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      sourceFileName,
+                                      style: TextStyle(
+                                          color: kText,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w500),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
                           ],
                         ),
                       ),

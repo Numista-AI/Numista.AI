@@ -1,15 +1,9 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import '../utils/collection_item_labels.dart';
 import '../utils/collection_valuation_label.dart';
 import '../utils/mint_helpers.dart';
 import '../utils/text_sanitizer.dart';
-
-DateTime? _readAddedDate(dynamic raw) {
-  if (raw is Timestamp) return raw.toDate();
-  if (raw is DateTime) return raw;
-  if (raw is String) return DateTime.tryParse(raw);
-  return null;
-}
 
 class CoinModel {
   final String id;
@@ -58,6 +52,10 @@ class CoinModel {
   final String meltValue;
   final String imageUrlObverse;
   final String imageUrlReverse;
+  /// Durable Photo ID / manual-add object URI. Empty means "not loaded",
+  /// and [toFirestore] omits the key rather than writing that empty value.
+  final String imageUrlObverseGcs;
+  final String imageUrlReverseGcs;
   final DateTime? timestamp;
 
   // Greysheet Integration
@@ -76,7 +74,8 @@ class CoinModel {
   final String imageVerificationReason;
 
   // Scan origin (Binder Scan coins only)
-  final String source;        // e.g. 'Binder Scan', 'Manual Entry'
+  final String source;        // e.g. 'Binder Scan', 'Manual Entry', 'AI Photo Identifier'
+  final String savePath;      // e.g. 'photo_id_fast_save'
   final String sourceFile;    // scan_uuid — raw scan identifier
   final String binderDocId;   // Firestore binder_scans doc ID
 
@@ -130,6 +129,8 @@ class CoinModel {
     this.meltValue = 'N/A',
     this.imageUrlObverse = '',
     this.imageUrlReverse = '',
+    this.imageUrlObverseGcs = '',
+    this.imageUrlReverseGcs = '',
     this.country = 'USA',
     this.timestamp,
     this.isSet = false,
@@ -140,6 +141,7 @@ class CoinModel {
     this.inOriginalPackaging = false,
     this.ownerPhotos = const [],
     this.source = '',
+    this.savePath = '',
     this.sourceFile = '',
     this.binderDocId = '',
     this.receiptId = '',
@@ -327,9 +329,12 @@ class CoinModel {
       // TODO(remove after 2026-09-15 camelCase migration)
       imageUrlObverse: (data['image_url_obverse'] ?? data['imageUrlObverse'] ?? data['imageUrl'] ?? '').toString(),
       imageUrlReverse: (data['image_url_reverse'] ?? data['imageUrlReverse'] ?? '').toString(),
+      imageUrlObverseGcs: (data['image_url_obverse_gcs'] ?? '').toString(),
+      imageUrlReverseGcs: (data['image_url_reverse_gcs'] ?? '').toString(),
       country: data['Country']?.toString() ?? 'USA',
-      timestamp: _readAddedDate(data['timestamp'] ?? data['Added'] ?? data['created_at']),
+      timestamp: readRecordDate(data['timestamp'] ?? data['Added'] ?? data['created_at']),
       source: data['source']?.toString() ?? '',
+      savePath: data['save_path']?.toString() ?? '',
       sourceFile: data['source_file']?.toString() ?? data['scan_uuid']?.toString() ?? '',
       binderDocId: data['binder_doc_id']?.toString() ?? '',
       receiptId: data['receipt_id']?.toString() ?? '',
@@ -371,7 +376,7 @@ class CoinModel {
   }
 
   Map<String, dynamic> toFirestore() {
-    return {
+    final map = <String, dynamic>{
       'Year': year,
       'mint': mint,
       'mint_mark': mintMark,
@@ -425,6 +430,17 @@ class CoinModel {
       'Country': country,
       'timestamp': timestamp ?? FieldValue.serverTimestamp(),
     };
+    // A full set() of empty strings would wipe a stored Photo ID URI.
+    if (imageUrlObverseGcs.trim().isNotEmpty) {
+      map['image_url_obverse_gcs'] = imageUrlObverseGcs;
+    }
+    if (imageUrlReverseGcs.trim().isNotEmpty) {
+      map['image_url_reverse_gcs'] = imageUrlReverseGcs;
+    }
+    if (savePath.trim().isNotEmpty) {
+      map['save_path'] = savePath;
+    }
+    return map;
   }
 
   /// Resolves the first non-empty trimmed personal note across legacy and current field names.

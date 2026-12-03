@@ -8,6 +8,7 @@ import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
 import '../models/estate_models.dart';
 import '../models/coin_model.dart';
+import '../utils/collection_valuation_label.dart';
 import '../services/estate_profile_service.dart';
 import '../services/estate_data_service.dart';
 import '../services/estate_report_service.dart';
@@ -1016,19 +1017,13 @@ class _CollectionTabState extends State<_CollectionTab> {
     }
   }
 
-  double _parseFmv(CoinModel c) {
-    if (_estateData[c.id]?.fmvOverride != null) {
-      return _estateData[c.id]!.fmvOverride!;
-    }
-    final cpg = c.cpgRetail;
-    if (cpg > 0) return cpg;
-    return _parseValue(c.aiEstimatedValue);
-  }
-
-  double _parseValue(String v) {
-    final cleaned = v.replaceAll(RegExp(r'[^\d.]'), '');
-    return double.tryParse(cleaned) ?? 0.0;
-  }
+  double _parseFmv(CoinModel c) => CollectionValuationLabel.estateCountableFmv(
+        source: c.source,
+        savePath: c.savePath,
+        cpgRetail: c.cpgRetail,
+        aiEstimatedValue: c.aiEstimatedValue,
+        fmvOverride: _estateData[c.id]?.fmvOverride,
+      );
 
   double get _totalFmv =>
       _coins.fold(0.0, (acc, c) => acc + _parseFmv(c));
@@ -1238,19 +1233,13 @@ class _DivisionTabState extends State<_DivisionTab> {
     super.dispose();
   }
 
-  double _parseFmv(CoinModel c) {
-    if (_estateData[c.id]?.fmvOverride != null) {
-      return _estateData[c.id]!.fmvOverride!;
-    }
-    final cpg = c.cpgRetail;
-    if (cpg > 0) return cpg;
-    return _parseValue(c.aiEstimatedValue);
-  }
-
-  double _parseValue(String v) {
-    final cleaned = v.replaceAll(RegExp(r'[^\d.]'), '');
-    return double.tryParse(cleaned) ?? 0.0;
-  }
+  double _parseFmv(CoinModel c) => CollectionValuationLabel.estateCountableFmv(
+        source: c.source,
+        savePath: c.savePath,
+        cpgRetail: c.cpgRetail,
+        aiEstimatedValue: c.aiEstimatedValue,
+        fmvOverride: _estateData[c.id]?.fmvOverride,
+      );
 
   String _formatCompactFmv(double val) {
     if (val >= 1000) {

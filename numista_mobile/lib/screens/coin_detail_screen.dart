@@ -100,6 +100,45 @@ String _fmtDenomination(String raw) {
   return s;
 }
 
+/// Map `_CoinImagePair` hands to [CoinPicturePicker]. Includes `_gcs` and
+/// `owner_photos` from [CoinModel.toFirestore] plus the provenance source.
+@visibleForTesting
+Map<String, dynamic> coinDetailPictureMap(CoinModel coin) {
+  return {
+    ...coin.toFirestore(),
+    'source': coin.source,
+    'Personal Notes': coin.personalNotes,
+  };
+}
+
+/// Pair-wide caption is off while either tile is showing the owner's photo.
+/// A catalog fill on the empty side must not label the user's photo.
+@visibleForTesting
+bool pairShowsReferenceCaption({
+  required bool hasUserObverse,
+  required bool hasUserReverse,
+  required bool userObverseFailed,
+  required bool userReverseFailed,
+  required String obverseUrl,
+  required String reverseUrl,
+  required String referenceObverseUrl,
+  required String referenceReverseUrl,
+}) {
+  final userPhotoSelected =
+      (hasUserObverse && !userObverseFailed) || (hasUserReverse && !userReverseFailed);
+  if (userPhotoSelected) return false;
+  return showsReferenceImageLabel(
+        hasUserPhoto: hasUserObverse && !userObverseFailed,
+        visibleUrl: obverseUrl,
+        referenceUrl: referenceObverseUrl,
+      ) ||
+      showsReferenceImageLabel(
+        hasUserPhoto: hasUserReverse && !userReverseFailed,
+        visibleUrl: reverseUrl,
+        referenceUrl: referenceReverseUrl,
+      );
+}
+
 /// Delete confirmation copy. A blank year and denomination becomes "this item".
 String collectionDeletePrompt({required String year, required String denomination}) {
   final label = '${year.trim()} ${denomination.trim()}'.replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -1299,19 +1338,14 @@ class _CoinImagePairState extends State<_CoinImagePair> {
   @override
   void initState() {
     super.initState();
-    final coinMap = <String, dynamic>{
-      ...widget.coin.toFirestore(),
-      'source': widget.coin.source,
-      'Personal Notes': widget.coin.personalNotes,
-    };
-    final sel = CoinPicturePicker.select(coinMap);
+    final sel = CoinPicturePicker.select(coinDetailPictureMap(widget.coin));
     _obvUrl = sel.primaryObverseUrl ?? '';
     _revUrl = sel.primaryReverseUrl ?? '';
     _hasUserObv = sel.hasUserObverse;
     _hasUserRev = sel.hasUserReverse;
     _attribution = sel.attribution;
-    // Fetch reference images for any missing side OR as fallback for user photos
-    if (_obvUrl.isEmpty || _revUrl.isEmpty || _hasUserObv || _hasUserRev) {
+    // A user photo on either side suppresses catalog fill on the empty side.
+    if (!_hasUserObv && !_hasUserRev && (_obvUrl.isEmpty || _revUrl.isEmpty)) {
       _fetchReferenceImages();
     }
   }
@@ -1332,8 +1366,10 @@ class _CoinImagePairState extends State<_CoinImagePair> {
           _refObvUrl = result.obverseUrl ?? '';
           _refRevUrl = result.reverseUrl ?? '';
           // Fill in sides that don't have a personal photo (or already failed)
-          if (_obvUrl.isEmpty || _userObvFailed) _obvUrl = _refObvUrl;
-          if (_revUrl.isEmpty || _userRevFailed) _revUrl = _refRevUrl;
+          final keepUserObv = _hasUserObv && !_userObvFailed;
+          final keepUserRev = _hasUserRev && !_userRevFailed;
+          if (!keepUserObv && (_obvUrl.isEmpty || _userObvFailed)) _obvUrl = _refObvUrl;
+          if (!keepUserRev && (_revUrl.isEmpty || _userRevFailed)) _revUrl = _refRevUrl;
           _attribution ??= result.attribution;
         });
       }
@@ -1508,16 +1544,16 @@ class _CoinImagePairState extends State<_CoinImagePair> {
   Widget build(BuildContext context) {
     final showFlag = AuthService.isBetaTester;
     final isSet = widget.coin.isSet;
-    final referenceVisible = showsReferenceImageLabel(
-          hasUserPhoto: _hasUserObv && !_userObvFailed,
-          visibleUrl: _obvUrl,
-          referenceUrl: _refObvUrl,
-        ) ||
-        showsReferenceImageLabel(
-          hasUserPhoto: _hasUserRev && !_userRevFailed,
-          visibleUrl: _revUrl,
-          referenceUrl: _refRevUrl,
-        );
+    final referenceVisible = pairShowsReferenceCaption(
+      hasUserObverse: _hasUserObv,
+      hasUserReverse: _hasUserRev,
+      userObverseFailed: _userObvFailed,
+      userReverseFailed: _userRevFailed,
+      obverseUrl: _obvUrl,
+      reverseUrl: _revUrl,
+      referenceObverseUrl: _refObvUrl,
+      referenceReverseUrl: _refRevUrl,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -1989,12 +2025,13 @@ class FinancialsTab extends StatelessWidget {
 
 
     // ── EST. VALUE: the same label as cards, the table, and Recent. ─────
-    final estLabel = CollectionValuationLabel.fromMap({
+    final valueMap = {
       'cpgRetail': coin.cpgRetail,
       'AI Estimated Value': coin.aiEstimatedValue,
-    });
-    final gCpg = coin.cpgRetail;
-    final greysheetVal = gCpg > 0 ? gCpg : 0.0;
+      'source': coin.source,
+      'save_path': coin.savePath,
+    };
+    final estLabel = CollectionValuationLabel.fromMap(valueMap);
     final aiDisplay = estLabel.amountText;
 
     // Use the best numeric value for P&L calculation (fee-inclusive per-unit cost)
@@ -2004,7 +2041,7 @@ class FinancialsTab extends StatelessWidget {
     final purchaseAmt = isUkn
         ? 0.0
         : (hasFee ? coin.feeInclusiveUnitCost : coin.unitCostNumeric);
-    final estAmt      = greysheetVal > 0 ? greysheetVal : _parseAiValue(coin.aiEstimatedValue);
+    final estAmt = CollectionValuationLabel.countableAmount(valueMap);
     final profit      = estAmt - purchaseAmt;
     final profitPct   = purchaseAmt > 0 ? (profit / purchaseAmt * 100) : null;
 
@@ -2253,26 +2290,6 @@ class FinancialsTab extends StatelessWidget {
         ],
       ),
     );
-  }
-
-  double _parseAiValue(String raw) {
-    if (raw.isEmpty || raw == 'Pending') return 0;
-    // Normalise all dash variants and strip commas
-    final norm = raw
-        .replaceAll(',', '')
-        .replaceAll('\u2013', '-')   // en-dash
-        .replaceAll('\u2014', '-')   // em-dash
-        .replaceAll('\u2012', '-');  // figure dash
-    // Match any range: "$15-$25", "$15 - $25", "15-25", etc. allowing optional leading $ or non-digits on second part
-    final rangeMatch = RegExp(r'(\d+\.?\d*)\s*-\s*[^0-9]*(\d+\.?\d*)').firstMatch(norm);
-    if (rangeMatch != null) {
-      final a = double.tryParse(rangeMatch.group(1)!) ?? 0.0;
-      final b = double.tryParse(rangeMatch.group(2)!) ?? 0.0;
-      final mid = (a + b) / 2;
-      return mid > 100000 ? 0.0 : mid;   // sanity cap
-    }
-    final v = double.tryParse(norm.replaceAll(RegExp(r'[^\d.]'), '')) ?? 0.0;
-    return v > 100000 ? 0.0 : v;          // sanity cap
   }
 }
 

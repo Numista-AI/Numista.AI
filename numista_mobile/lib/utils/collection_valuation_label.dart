@@ -29,10 +29,51 @@ class CollectionValuationLabel {
   static final intl.NumberFormat _fmt =
       intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2);
 
+  /// Photo ID identify/save. Only a positive CPG retail amount is countable.
+  static bool isPhotoIdRecord(Map<String, dynamic> data) {
+    final source = (data['source'] ?? '').toString().trim();
+    final savePath = (data['save_path'] ?? data['savePath'] ?? '').toString().trim();
+    return source == 'AI Photo Identifier' || savePath == 'photo_id_fast_save';
+  }
+
+  /// Dollars added to Home, All, the coin header, Estate, Morgan, and stats.
+  /// An em dash, a range, or a phrase adds zero. Unconfirmed Photo ID adds
+  /// zero unless `cpgRetail` / `cpg_retail` is above zero. Greysheet, cost,
+  /// face, and melt are never used.
+  static double countableAmount(Map<String, dynamic> data) {
+    final cpg = _parseNumber(data['cpg_retail'] ?? data['cpgRetail']);
+    if (cpg > 0) return cpg;
+    if (isPhotoIdRecord(data)) return 0;
+    return _singleCountedAi(data);
+  }
+
+  /// Whole-string amount. A range or a phrase is zero, never concatenated.
+  static double strictAmount(dynamic val) => _parseNumber(val);
+
+  /// Estate line value. A user-entered FMV override wins, including on Photo ID.
+  static double estateCountableFmv({
+    required String source,
+    required String savePath,
+    required double cpgRetail,
+    required String aiEstimatedValue,
+    double? fmvOverride,
+  }) {
+    if (fmvOverride != null) return fmvOverride;
+    return countableAmount({
+      'source': source,
+      'save_path': savePath,
+      'cpgRetail': cpgRetail,
+      'AI Estimated Value': aiEstimatedValue,
+    });
+  }
+
   static CollectionValuationLabel fromMap(Map<String, dynamic> data) {
     final cpg = _parseNumber(data['cpg_retail'] ?? data['cpgRetail']);
     if (cpg > 0) {
       return CollectionValuationLabel(amountText: _fmt.format(cpg), isAiEstimate: false);
+    }
+    if (isPhotoIdRecord(data)) {
+      return const CollectionValuationLabel(amountText: '—', isAiEstimate: false);
     }
     final ai = _firstValidAi(data);
     if (ai != null) {
@@ -62,6 +103,23 @@ class CollectionValuationLabel {
       return _fmt.format(amount);
     }
     return null;
+  }
+
+  /// A single labeled amount. Ranges and phrases are skipped so a total
+  /// cannot midpoint them or glue the two ends into one number.
+  static double _singleCountedAi(Map<String, dynamic> data) {
+    for (final key in aiKeys) {
+      if (!data.containsKey(key) || data[key] == null) continue;
+      final raw = data[key].toString().trim();
+      if (raw.isEmpty || CoinDataNormalizer.isZeroOrInvalidAiEstimate(raw)) continue;
+      final range = RegExp(r'^\$?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*[-–—]\s*\$?\s*(\d+(?:,\d{3})*(?:\.\d+)?)')
+          .firstMatch(raw);
+      if (range != null) continue;
+      final amount = _parseNumber(raw);
+      if (amount <= 0) continue;
+      return amount;
+    }
+    return 0;
   }
 
   static double _parseNumber(dynamic val) {

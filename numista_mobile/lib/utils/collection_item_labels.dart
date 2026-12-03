@@ -1,3 +1,5 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+
 /// Plain-language grade line for the local AI Insights fallback.
 String gradeDescription(String grade) {
   final g = grade.trim().toUpperCase();
@@ -49,6 +51,22 @@ String? _methodFromProvenanceText(String raw) {
   if (s.contains('invoice') || s.contains('import') || s.contains('csv') || s.contains('spreadsheet')) {
     return 'invoice import';
   }
+  // Photo ID writes source "AI Photo Identifier" and save_path "photo_id_fast_save".
+  if (s == 'ai photo identifier' ||
+      s.contains('photo_id') ||
+      s.contains('photo id') ||
+      s == 'photo') {
+    return 'photo';
+  }
+  return null;
+}
+
+/// Added / timestamp / created_at as stored on a coin, note, or world item.
+DateTime? readRecordDate(dynamic raw) {
+  if (raw == null) return null;
+  if (raw is Timestamp) return raw.toDate();
+  if (raw is DateTime) return raw;
+  if (raw is String) return DateTime.tryParse(raw);
   return null;
 }
 
