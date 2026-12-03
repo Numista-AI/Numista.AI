@@ -20,5 +20,10 @@ RUN pip install --upgrade pip
 # Install production dependencies.
 RUN pip install --no-cache-dir --upgrade-strategy eager -r requirements.txt
 
+# Fallback identity for GET /api/version. Cloud Run deploy overrides this with
+# --update-env-vars GIT_SHA=... (never --set-env-vars, which would wipe the service env).
+ARG GIT_SHA=unknown
+ENV GIT_SHA=${GIT_SHA}
+
 # Run the web service on container startup using Uvicorn.
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080"]
