@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import '../constants/denomination_canon.dart';
 import '../services/coin_data_normalizer.dart';
 import '../utils/mint_helpers.dart';
@@ -56,6 +57,10 @@ class _AddCoinManualFormState extends State<AddCoinManualForm> {
   late final FocusNode _certFocus;
 
   String _gradingService = 'None';
+  Uint8List? _frontBytes;
+  Uint8List? _backBytes;
+  String? _frontName;
+  String? _backName;
 
   static const _accent = Color(0xFF3B82F6);
   Color get _border => Theme.of(context).brightness == Brightness.dark
@@ -152,6 +157,22 @@ class _AddCoinManualFormState extends State<AddCoinManualForm> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          _sectionHeader('Photos', Icons.photo_camera_outlined),
+          const SizedBox(height: 8),
+          const Text(
+            'Optional. A front or back photo can be added now or later.',
+            style: TextStyle(color: Color(0xFF64748B), fontSize: 14),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _manualPhotoSlot(front: true),
+              const SizedBox(width: 12),
+              _manualPhotoSlot(front: false),
+            ],
+          ),
+          const SizedBox(height: 8),
           // ── Section: Identity ─────────────────────────────────────────────
           _sectionHeader('Identity', Icons.tag),
           const SizedBox(height: 12),
@@ -390,6 +411,14 @@ class _AddCoinManualFormState extends State<AddCoinManualForm> {
 
 
       final normalized = CoinDataNormalizer.normalizeCoinMap(formData);
+      if (_frontBytes != null) {
+        normalized['_manual_front_bytes'] = _frontBytes;
+        normalized['_manual_front_name'] = _frontName ?? 'front.jpg';
+      }
+      if (_backBytes != null) {
+        normalized['_manual_back_bytes'] = _backBytes;
+        normalized['_manual_back_name'] = _backName ?? 'back.jpg';
+      }
       widget.onSubmit(normalized);
       _resetForm();
     }
@@ -412,7 +441,95 @@ class _AddCoinManualFormState extends State<AddCoinManualForm> {
     _notesCtrl.clear();
     _certCtrl.clear();
     _formData.clear();
+    _frontBytes = null;
+    _backBytes = null;
+    _frontName = null;
+    _backName = null;
     if (mounted) setState(() => _gradingService = 'None');
+  }
+
+  /// Slot tap opens the gallery in this gesture. Take Photo stays on the button.
+  Future<void> _pickManualPhoto(bool front, ImageSource source) async {
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: source,
+        maxWidth: 1920,
+        maxHeight: 1920,
+        imageQuality: 80,
+      );
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (!mounted) return;
+      setState(() {
+        if (front) {
+          _frontBytes = bytes;
+          _frontName = picked.name;
+        } else {
+          _backBytes = bytes;
+          _backName = picked.name;
+        }
+      });
+    } catch (_) {}
+  }
+
+  Widget _manualPhotoSlot({required bool front}) {
+    final bytes = front ? _frontBytes : _backBytes;
+    final label = front ? 'Front' : 'Back';
+    return Expanded(
+      child: Column(
+        children: [
+          GestureDetector(
+            key: Key(front ? 'manual_slot_front' : 'manual_slot_back'),
+            onTap: () => _pickManualPhoto(front, ImageSource.gallery),
+            child: Container(
+              height: 120,
+              width: double.infinity,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: const Color(0xFFF1F5F9),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: bytes != null ? const Color(0xFF10B981) : const Color(0xFFCBD5E1),
+                  width: bytes != null ? 3 : 2,
+                ),
+              ),
+              child: bytes != null
+                  ? Image.memory(
+                      bytes,
+                      key: Key(front ? 'manual_front_image' : 'manual_back_image'),
+                      fit: BoxFit.contain,
+                    )
+                  : Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.add_a_photo_outlined, color: Color(0xFF64748B)),
+                        const SizedBox(height: 6),
+                        Text(label, style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF334155))),
+                        const Text('Optional', style: TextStyle(color: Color(0xFF64748B), fontSize: 12)),
+                      ],
+                    ),
+            ),
+          ),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 4,
+            children: [
+              TextButton.icon(
+                onPressed: () => _pickManualPhoto(front, ImageSource.camera),
+                icon: const Icon(Icons.photo_camera, size: 16, color: Color(0xFF4C8CDA)),
+                label: const Text('Take Photo', style: TextStyle(fontSize: 13, color: Color(0xFF4C8CDA))),
+              ),
+              TextButton.icon(
+                key: Key(front ? 'manual_upload_front' : 'manual_upload_back'),
+                onPressed: () => _pickManualPhoto(front, ImageSource.gallery),
+                icon: const Icon(Icons.upload, size: 16, color: Color(0xFF64748B)),
+                label: const Text('Upload', style: TextStyle(fontSize: 13, color: Color(0xFF64748B))),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
 

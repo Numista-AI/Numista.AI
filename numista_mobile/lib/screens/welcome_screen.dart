@@ -27,11 +27,13 @@ class WelcomeScreen extends StatefulWidget {
     this.initialShowSubMenu,
   });
 
-  /// Returns true whenever Morgan should greet the user on startup.
+  /// Returns true when Morgan should greet the user on this startup.
   ///
-  /// Default: true for every user on every login.
-  /// Users can opt out via Morgan settings → "Don't greet me on startup".
-  /// This replaces the old "only show on first visit / empty collection" logic.
+  /// First visit (no explicit preference and not yet seen): true.
+  /// A previous dismiss writes `show_on_startup` false and stays hidden.
+  /// Settings → "Greet me when I log in" (`setShowOnStartup(true)`) wins
+  /// even after the user has been seen. This replaces the 13 Oct 2026
+  /// "every login" default.
   static Future<bool> shouldShow() async {
     if (pendingShowChooser) return true;
     if (pendingRoute != null) return false;
