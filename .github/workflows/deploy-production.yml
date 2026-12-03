@@ -10,12 +10,17 @@ on:
       - '!**.md'
       - '!**/docs/**'
   workflow_dispatch:
+  schedule:
+    # Weekly read-only backend digest drift check (Monday 15:17 UTC).
+    # Deploy jobs do not run on this event. The check does not use GITHUB_SHA.
+    - cron: '17 15 * * 1'
 
 
 jobs:
   # ── JOB 1: Deploy Flutter web to Firebase Hosting ──────────────────────
   deploy-web:
     name: Build & Deploy Flutter Web
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -78,6 +83,7 @@ jobs:
   # ── JOB 2: Deploy Firestore rules & indexes ────────────────────────────
   deploy-firestore:
     name: Deploy Firestore Rules & Indexes
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -112,10 +118,24 @@ jobs:
         run: firebase deploy --only firestore:indexes --project studio-9101802118-8c9a8 --force
 
   # ── JOB 3: Deploy Python backend to Cloud Run ──────────────────────────
+  # Digest deploy, candidate tag, then --to-latest. No --set-env-vars.
   deploy-backend:
     name: Build & Deploy Backend (Cloud Run)
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    concurrency:
+      group: deploy-backend
+      cancel-in-progress: false
+    outputs:
+      image_digest: ${{ steps.record-digest.outputs.digest }}
+    env:
+      IMAGE_REPO: us-central1-docker.pkg.dev/studio-9101802118-8c9a8/cloud-run-source-deploy/numista-backend
+      GIT_SHA: ${{ github.sha }}
+      RUN_NUMBER: ${{ github.run_number }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
+      REGION: us-central1
+      PROJECT: studio-9101802118-8c9a8
 
     steps:
       - name: Checkout repository
@@ -135,49 +155,143 @@ jobs:
       - name: Authenticate Docker to Artifact Registry
         run: gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
 
+      - name: Pre-deploy state check
+        run: bash scripts/predeploy_state_check.sh --service numista-backend --region "${REGION}" --project "${PROJECT}"
+
       - name: Build Docker image
         working-directory: numista_backend
         run: |
+          set -euo pipefail
           docker build \
-            -t us-central1-docker.pkg.dev/studio-9101802118-8c9a8/cloud-run-source-deploy/numista-backend:latest \
+            --build-arg "GIT_SHA=${GIT_SHA}" \
+            -t "${IMAGE_REPO}:latest" \
+            -t "${IMAGE_REPO}:${GIT_SHA}" \
             .
 
       - name: Push image to Artifact Registry
         run: |
-          docker push \
-            us-central1-docker.pkg.dev/studio-9101802118-8c9a8/cloud-run-source-deploy/numista-backend:latest
+          set -euo pipefail
+          docker push "${IMAGE_REPO}:${GIT_SHA}"
+          docker push "${IMAGE_REPO}:latest"
 
-      - name: Deploy to Cloud Run
+      - name: Read pushed image digest
+        id: record-digest
         run: |
+          set -euo pipefail
+          DIGEST="$(READ_DIGEST_ATTEMPTS=5 READ_DIGEST_SLEEP=3 bash scripts/read_pushed_digest.sh "${IMAGE_REPO}:${GIT_SHA}")"
+          echo "DIGEST=${DIGEST}" >> "${GITHUB_ENV}"
+          echo "digest=${DIGEST}" >> "${GITHUB_OUTPUT}"
+          mkdir -p "${RUNNER_TEMP}/backend-image-digest"
+          printf '%s\n' "${DIGEST}" > "${RUNNER_TEMP}/backend-image-digest/digest.txt"
+          echo "Pushed digest ${DIGEST}"
+
+      - name: Record digest for drift check
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-image-digest
+          path: ${{ runner.temp }}/backend-image-digest/digest.txt
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Deploy candidate revision with no traffic
+        run: |
+          set -euo pipefail
+          deploy_log="${RUNNER_TEMP}/numista-backend-deploy.log"
+          set +e
           gcloud run deploy numista-backend \
-            --image us-central1-docker.pkg.dev/studio-9101802118-8c9a8/cloud-run-source-deploy/numista-backend:latest \
-            --region us-central1 \
-            --project studio-9101802118-8c9a8 \
+            --image "${IMAGE_REPO}@${DIGEST}" \
+            --revision-suffix "g${GIT_SHA:0:7}-r${RUN_NUMBER}-a${RUN_ATTEMPT}" \
+            --update-env-vars "GIT_SHA=${GIT_SHA}" \
             --update-secrets=EBAY_CERT_ID=EBAY_CERT_ID:latest \
             --min-instances 1 \
-            --quiet
+            --no-traffic \
+            --tag candidate \
+            --region "${REGION}" \
+            --project "${PROJECT}" \
+            --quiet >"${deploy_log}" 2>&1
+          deploy_rc=$?
+          set -e
+          cat "${deploy_log}"
+          if [[ "${deploy_rc}" -ne 0 ]]; then
+            exit "${deploy_rc}"
+          fi
 
-      - name: Verify backend health
+      - name: Smoke candidate revision
         run: |
-          URL=$(gcloud run services describe numista-backend \
-            --region us-central1 \
-            --project studio-9101802118-8c9a8 \
-            --format="value(status.url)")
-          echo "Backend URL: $URL"
-          sleep 10
-          STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$URL/")
-          echo "Backend health: HTTP $STATUS"
-          if [ "$STATUS" != "200" ]; then
-            echo "::error::Backend health check failed (HTTP $STATUS)"
+          set -euo pipefail
+          # numista-backend serves GET / and returns 404 for /health.
+          # Smoke GET /api/version and GET / only.
+          CANDIDATE_URL="$(bash scripts/resolve_candidate_url.sh \
+            --service numista-backend \
+            --region "${REGION}" \
+            --project "${PROJECT}" \
+            --deploy-log "${RUNNER_TEMP}/numista-backend-deploy.log" \
+            --attempts 6 \
+            --sleep 5)"
+          if [[ -z "${CANDIDATE_URL}" ]]; then
+            echo "::error::Candidate URL is empty. Live traffic was not changed."
             exit 1
           fi
-          echo "Backend is live and healthy"
+          echo "Candidate URL: ${CANDIDATE_URL}"
+          passed=0
+          for _ in 1 2 3 4 5 6; do
+            version_body="$(curl -sS --max-time 20 "${CANDIDATE_URL}/api/version" || true)"
+            root_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "${CANDIDATE_URL}/" || true)"
+            version_ok=0
+            if printf '%s' "${version_body}" | python3 -c 'import json,os,sys; data=json.load(sys.stdin); raise SystemExit(0 if data.get("git_sha")==os.environ.get("GIT_SHA") else 1)'; then
+              version_ok=1
+            fi
+            if [[ "${root_code}" == "200" && "${version_ok}" == "1" ]]; then
+              passed=1
+              break
+            fi
+            sleep 5
+          done
+          if [[ "${passed}" != "1" ]]; then
+            echo "::error::Candidate smoke failed. Live traffic was not changed."
+            exit 1
+          fi
+          echo "Candidate smoke passed"
 
-  # ── JOB 3: Deploy scan service to Cloud Run ──────────────────────────
+      - name: Promote candidate to latest
+        run: |
+          set -euo pipefail
+          gcloud run services update-traffic numista-backend \
+            --to-latest \
+            --remove-tags candidate \
+            --region "${REGION}" \
+            --project "${PROJECT}"
+
+      - name: Verify serving digest
+        run: |
+          set -euo pipefail
+          bash scripts/verify_serving_digest.sh \
+            --service numista-backend \
+            --digest "${DIGEST}" \
+            --expect-sha "${GIT_SHA}" \
+            --region "${REGION}" \
+            --project "${PROJECT}" \
+            --attempts 6 \
+            --sleep 5
+
+  # ── JOB 4: Deploy scan service to Cloud Run ──────────────────────────
+  # Same digest / candidate / promote path. Keeps this service's flags.
+  # No secrets, no GIT_SHA, no /api/version. Health path is GET /health.
   deploy-scan-service:
     name: Build & Deploy Scan Service (Cloud Run)
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    concurrency:
+      group: deploy-scan-service
+      cancel-in-progress: false
+    env:
+      IMAGE_REPO: us-central1-docker.pkg.dev/studio-9101802118-8c9a8/cloud-run-source-deploy/numista-scan-service
+      GIT_SHA: ${{ github.sha }}
+      RUN_NUMBER: ${{ github.run_number }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
+      REGION: us-central1
+      PROJECT: studio-9101802118-8c9a8
 
     steps:
       - name: Checkout repository
@@ -197,42 +311,145 @@ jobs:
       - name: Authenticate Docker to Artifact Registry
         run: gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
 
+      - name: Pre-deploy state check
+        run: bash scripts/predeploy_state_check.sh --service numista-scan-service --region "${REGION}" --project "${PROJECT}"
+
       - name: Build Docker image
         working-directory: numista_backend/scan_service
         run: |
+          set -euo pipefail
           docker build \
-            -t us-central1-docker.pkg.dev/studio-9101802118-8c9a8/cloud-run-source-deploy/numista-scan-service:latest \
+            -t "${IMAGE_REPO}:latest" \
+            -t "${IMAGE_REPO}:${GIT_SHA}" \
             .
 
       - name: Push image to Artifact Registry
         run: |
-          docker push \
-            us-central1-docker.pkg.dev/studio-9101802118-8c9a8/cloud-run-source-deploy/numista-scan-service:latest
+          set -euo pipefail
+          docker push "${IMAGE_REPO}:${GIT_SHA}"
+          docker push "${IMAGE_REPO}:latest"
 
-      - name: Deploy to Cloud Run
+      - name: Read pushed image digest
         run: |
+          set -euo pipefail
+          DIGEST="$(READ_DIGEST_ATTEMPTS=5 READ_DIGEST_SLEEP=3 bash scripts/read_pushed_digest.sh "${IMAGE_REPO}:${GIT_SHA}")"
+          echo "DIGEST=${DIGEST}" >> "${GITHUB_ENV}"
+          echo "Pushed digest ${DIGEST}"
+
+      - name: Deploy candidate revision with no traffic
+        run: |
+          set -euo pipefail
+          deploy_log="${RUNNER_TEMP}/numista-scan-service-deploy.log"
+          set +e
           gcloud run deploy numista-scan-service \
-            --image us-central1-docker.pkg.dev/studio-9101802118-8c9a8/cloud-run-source-deploy/numista-scan-service:latest \
-            --region us-central1 \
-            --project studio-9101802118-8c9a8 \
+            --image "${IMAGE_REPO}@${DIGEST}" \
+            --revision-suffix "g${GIT_SHA:0:7}-r${RUN_NUMBER}-a${RUN_ATTEMPT}" \
+            --region "${REGION}" \
+            --project "${PROJECT}" \
             --allow-unauthenticated \
             --memory 2Gi \
             --timeout 320 \
             --min-instances 1 \
-            --quiet
+            --no-traffic \
+            --tag candidate \
+            --quiet >"${deploy_log}" 2>&1
+          deploy_rc=$?
+          set -e
+          cat "${deploy_log}"
+          if [[ "${deploy_rc}" -ne 0 ]]; then
+            exit "${deploy_rc}"
+          fi
 
-      - name: Verify scan service health
+      - name: Smoke candidate revision
         run: |
-          URL=$(gcloud run services describe numista-scan-service \
-            --region us-central1 \
-            --project studio-9101802118-8c9a8 \
-            --format="value(status.url)")
-          echo "Scan Service URL: $URL"
-          sleep 10
-          STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$URL/health")
-          echo "Scan service health: HTTP $STATUS"
-          if [ "$STATUS" != "200" ]; then
-            echo "::error::Scan service health check failed (HTTP $STATUS)"
+          set -euo pipefail
+          # Scan service health is GET /health. Do not use that path on numista-backend.
+          CANDIDATE_URL="$(bash scripts/resolve_candidate_url.sh \
+            --service numista-scan-service \
+            --region "${REGION}" \
+            --project "${PROJECT}" \
+            --deploy-log "${RUNNER_TEMP}/numista-scan-service-deploy.log" \
+            --attempts 6 \
+            --sleep 5)"
+          if [[ -z "${CANDIDATE_URL}" ]]; then
+            echo "::error::Candidate URL is empty. Live traffic was not changed."
             exit 1
           fi
-          echo "Scan service is live and healthy"
+          echo "Candidate URL: ${CANDIDATE_URL}"
+          passed=0
+          for _ in 1 2 3 4 5 6; do
+            health_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "${CANDIDATE_URL}/health" || true)"
+            if [[ "${health_code}" == "200" ]]; then
+              passed=1
+              break
+            fi
+            sleep 5
+          done
+          if [[ "${passed}" != "1" ]]; then
+            echo "::error::Candidate GET /health was not 200. Live traffic was not changed."
+            exit 1
+          fi
+          echo "Candidate health check passed"
+
+      - name: Promote candidate to latest
+        run: |
+          set -euo pipefail
+          gcloud run services update-traffic numista-scan-service \
+            --to-latest \
+            --remove-tags candidate \
+            --region "${REGION}" \
+            --project "${PROJECT}"
+
+      - name: Verify serving digest
+        run: |
+          set -euo pipefail
+          bash scripts/verify_serving_digest.sh \
+            --service numista-scan-service \
+            --digest "${DIGEST}" \
+            --region "${REGION}" \
+            --project "${PROJECT}" \
+            --attempts 6 \
+            --sleep 5
+
+  # ── Weekly read-only drift check. Does not deploy. ─────────────────────
+  drift-check-backend:
+    name: Weekly backend digest drift check
+    if: ${{ github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v3.0.1
+        with:
+          project_id: studio-9101802118-8c9a8
+
+      - name: Compare serving digest to last deploy or latest tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_REPO: us-central1-docker.pkg.dev/studio-9101802118-8c9a8/cloud-run-source-deploy/numista-backend
+        run: |
+          set -euo pipefail
+          DIGEST="$(READ_DIGEST_ATTEMPTS=3 READ_DIGEST_SLEEP=3 bash scripts/resolve_expected_digest.sh \
+            --workflow deploy-production.yml \
+            --job-name "Build & Deploy Backend (Cloud Run)" \
+            --artifact backend-image-digest \
+            --image "${IMAGE_REPO}:latest")"
+          bash scripts/verify_serving_digest.sh \
+            --service numista-backend \
+            --digest "${DIGEST}" \
+            --region us-central1 \
+            --project studio-9101802118-8c9a8 \
+            --attempts 3 \
+            --sleep 5
