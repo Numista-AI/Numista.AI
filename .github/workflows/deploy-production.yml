@@ -303,6 +303,7 @@ jobs:
           set -euo pipefail
           bash scripts/verify_or_rollback.sh \
             --rollback-revision "${SERVING_REVISION}" \
+            --traffic-map "${RUNNER_TEMP}/numista-backend-traffic.json" \
             --service numista-backend \
             --region "${REGION}" \
             --project "${PROJECT}" \
@@ -310,7 +311,6 @@ jobs:
             --service numista-backend \
             --digest "${DIGEST}" \
             --manifest-json "${RUNNER_TEMP}/numista-backend-manifest.json" \
-            --image-ref "${IMAGE_REPO}@${DIGEST}" \
             --expect-sha "${GIT_SHA}" \
             --region "${REGION}" \
             --project "${PROJECT}" \
@@ -484,6 +484,7 @@ jobs:
           set -euo pipefail
           bash scripts/verify_or_rollback.sh \
             --rollback-revision "${SERVING_REVISION}" \
+            --traffic-map "${RUNNER_TEMP}/numista-scan-service-traffic.json" \
             --service numista-scan-service \
             --region "${REGION}" \
             --project "${PROJECT}" \
@@ -491,7 +492,6 @@ jobs:
             --service numista-scan-service \
             --digest "${DIGEST}" \
             --manifest-json "${RUNNER_TEMP}/numista-scan-service-manifest.json" \
-            --image-ref "${IMAGE_REPO}@${DIGEST}" \
             --region "${REGION}" \
             --project "${PROJECT}" \
             --attempts 6 \

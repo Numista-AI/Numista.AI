@@ -13,7 +13,8 @@
 #
 # A pushed manifest list digest does not equal the linux/amd64 image digest
 # Cloud Run reports. Serving may equal the pushed digest OR any child digest
-# of that list (--child-digest, --manifest-json, or --image-ref). Any other
+# of that list (--child-digest, --manifest-json, or --image-ref when no
+# manifest file was captured). Any other
 # digest still fails.
 #
 # --expect-sha, when set, GETs $LIVE_URL/api/version (status.url, the
@@ -38,8 +39,8 @@ REGION="us-central1"
 PROJECT="studio-9101802118-8c9a8"
 ATTEMPTS=1
 SLEEP_SECONDS=5
-IMAGE_REF=""
 MANIFEST_JSON=""
+IMAGE_REF=""
 CHILD_DIGESTS=()
 
 while [[ $# -gt 0 ]]; do
@@ -143,8 +144,7 @@ if [[ -n "$MANIFEST_JSON" && -f "$MANIFEST_JSON" ]]; then
   while IFS= read -r child; do
     add_child "$child"
   done < <(bash "${SCRIPT_DIR}/manifest_list_digests.sh" --json-file "$MANIFEST_JSON" || true)
-fi
-if [[ -n "$IMAGE_REF" ]]; then
+elif [[ -n "$IMAGE_REF" ]]; then
   while IFS= read -r child; do
     add_child "$child"
   done < <(bash "${SCRIPT_DIR}/manifest_list_digests.sh" "$IMAGE_REF" || true)

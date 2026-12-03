@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# Log the Cloud Run traffic map and print the revision that has 100%.
-# The JSON written by --out contains only status.traffic (no container env).
+# Record the full Cloud Run traffic map and print one rollback target.
+# The file from --out contains only revision, percent, tag, and latestRevision.
+# It never contains container env values.
+#
+# The target is the untagged revision at 100%, or, if traffic is split, the
+# untagged revision with the largest share. A tie, or no untagged revision
+# with traffic, is a closed failure after the map has been written.
 #
 # Usage: record_serving_traffic.sh --service NAME [--region R] [--project P] [--out FILE]
 set -euo pipefail
@@ -45,44 +50,71 @@ json="$(gcloud run services describe "$SERVICE" \
   --project "$PROJECT" \
   --format='json(status.traffic)')"
 
-if [[ -n "$OUT" ]]; then
-  printf '%s\n' "$json" > "$OUT"
-fi
-
-revision="$(printf '%s' "$json" | python3 -c 'import json, sys
+set +e
+revision="$(printf '%s' "$json" | TRAFFIC_OUT="$OUT" python3 -c 'import json, os, sys
+out_path = os.environ.get("TRAFFIC_OUT", "")
 try:
     doc = json.loads(sys.stdin.read())
 except Exception:
     sys.stderr.write("error: traffic describe was not JSON\n")
     sys.exit(1)
-traffic = []
-if isinstance(doc, dict):
-    status = doc.get("status")
+
+def read_traffic(value):
+    if not isinstance(value, dict):
+        return []
+    status = value.get("status")
     if isinstance(status, dict) and isinstance(status.get("traffic"), list):
-        traffic = status["traffic"]
-    elif isinstance(doc.get("traffic"), list):
-        traffic = doc["traffic"]
-full = []
-for entry in traffic:
+        return status["traffic"]
+    if isinstance(value.get("traffic"), list):
+        return value["traffic"]
+    return []
+
+sanitized = []
+for entry in read_traffic(doc):
     if not isinstance(entry, dict):
         continue
     try:
         percent = int(entry.get("percent") or 0)
     except (TypeError, ValueError):
         percent = 0
-    name = str(entry.get("revisionName") or "").replace("\n", "").replace("\t", "")
-    latest = "true" if entry.get("latestRevision") else "false"
-    tag = str(entry.get("tag") or "-").replace("\n", "").replace("\t", "")
+    name = str(entry.get("revisionName") or "").replace("\n", "").replace("\t", "").strip()
+    tag = str(entry.get("tag") or "").replace("\n", "").replace("\t", "").strip()
+    latest = bool(entry.get("latestRevision"))
+    sanitized.append({
+        "revisionName": name,
+        "percent": percent,
+        "tag": tag,
+        "latestRevision": latest,
+    })
+    shown_tag = tag or "-"
     sys.stderr.write(
-        "pre-promote traffic: %s=%s latestRevision=%s tag=%s\n" % (name or "(unnamed)", percent, latest, tag)
+        "pre-promote traffic: %s=%s latestRevision=%s tag=%s\n"
+        % (name or "(unnamed)", percent, "true" if latest else "false", shown_tag)
     )
-    if percent == 100 and name:
-        full.append(name)
-if len(full) != 1:
-    sys.stderr.write("error: expected exactly one revision at 100% traffic\n")
+
+if out_path:
+    with open(out_path, "w", encoding="utf-8") as handle:
+        json.dump({"status": {"traffic": sanitized}}, handle)
+        handle.write("\n")
+
+untagged = [item for item in sanitized if item["revisionName"] and not item["tag"] and item["percent"] > 0]
+hundred = [item for item in untagged if item["percent"] == 100]
+pool = hundred or untagged
+if not pool:
+    sys.stderr.write("error: no untagged revision with traffic to roll back to\n")
     sys.exit(1)
-sys.stdout.write(full[0] + "\n")
+best = max(item["percent"] for item in pool)
+winners = [item for item in pool if item["percent"] == best]
+if len(winners) != 1:
+    sys.stderr.write("error: rollback target is ambiguous\n")
+    sys.exit(1)
+sys.stdout.write(winners[0]["revisionName"] + "\n")
 ')"
+record_rc=$?
+set -e
+if [[ "$record_rc" -ne 0 ]]; then
+  exit "$record_rc"
+fi
 
 if [[ ! "$revision" =~ ^[a-z0-9-]+$ ]]; then
   echo "error: refusing unexpected revision name" >&2

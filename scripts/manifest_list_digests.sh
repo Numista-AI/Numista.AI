@@ -64,25 +64,28 @@ for item in manifests:
     if not isinstance(annotations, dict):
         annotations = {}
     if annotations.get("vnd.docker.reference.type") == "attestation-manifest":
-        if wanted:
-            continue
+        continue
     platform = item.get("platform") or {}
     if not isinstance(platform, dict):
         platform = {}
     os_name = str(platform.get("os") or "")
     arch = str(platform.get("architecture") or "")
-    if wanted:
-        os_want, _, arch_want = wanted.partition("/")
-        if os_name != os_want or arch != arch_want:
-            continue
-        if arch == "unknown" or os_name == "unknown":
-            continue
-    found.append(digest)
+    if os_name == "unknown" or arch == "unknown":
+        continue
+    found.append((digest, os_name, arch))
 if wanted:
-    if found:
-        sys.stdout.write(found[0] + "\n")
+    os_want, _, arch_want = wanted.partition("/")
+    chosen = ""
+    for digest, os_name, arch in found:
+        if os_name == os_want and arch == arch_want:
+            chosen = digest
+            break
+    if not chosen and found:
+        chosen = found[0][0]
+    if chosen:
+        sys.stdout.write(chosen + "\n")
     sys.exit(0)
-for digest in found:
+for digest, _os_name, _arch in found:
     sys.stdout.write(digest + "\n")
 '
 }

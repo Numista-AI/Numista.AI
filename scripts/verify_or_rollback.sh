@@ -3,12 +3,13 @@
 # pre-promote revision and exit 1. A passing verify does not change traffic.
 #
 # Usage:
-#   verify_or_rollback.sh --rollback-revision REV --service NAME \
-#     [--region R] [--project P] -- <verify_serving_digest.sh args>
+#   verify_or_rollback.sh --rollback-revision REV --traffic-map FILE \
+#     --service NAME [--region R] [--project P] -- <verify_serving_digest.sh args>
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROLLBACK_REVISION=""
+TRAFFIC_MAP=""
 SERVICE=""
 REGION="us-central1"
 PROJECT="studio-9101802118-8c9a8"
@@ -17,6 +18,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --rollback-revision)
       ROLLBACK_REVISION="${2:-}"
+      shift 2
+      ;;
+    --traffic-map)
+      TRAFFIC_MAP="${2:-}"
       shift 2
       ;;
     --service)
@@ -65,6 +70,7 @@ echo "::error::Rolling back ${SERVICE} to ${ROLLBACK_REVISION}." >&2
 if ! bash "${SCRIPT_DIR}/rollback_traffic.sh" \
     --service "$SERVICE" \
     --revision "$ROLLBACK_REVISION" \
+    --traffic-map "$TRAFFIC_MAP" \
     --region "$REGION" \
     --project "$PROJECT"; then
   echo "::error::Rollback to ${ROLLBACK_REVISION} failed." >&2
