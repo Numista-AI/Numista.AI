@@ -343,7 +343,7 @@ class WorldItem {
       numistaTitle:             d['numista_title'] as String?,
       numistaConfirmedByUser:   d['numista_confirmed_by_user'] as bool? ?? false,
       numistaCatalogueUrl:      d['numista_catalogue_url'] as String?,
-      name:                     d['name'] as String? ?? '',
+      name:                     worldItemDisplayName(d),
       country:                  d['country'] as String? ?? '',
       era:                      d['era'] as String? ?? '',
       denomination:             d['denomination'] as String? ?? '',
@@ -364,6 +364,15 @@ class WorldItem {
       createdAt:                (d['created_at'] as Timestamp?)?.toDate(),
     );
   }
+}
+
+/// Older world-item docs stored the title in Description, not name.
+String worldItemDisplayName(Map<String, dynamic> data) {
+  for (final key in const ['name', 'Description', 'description', 'Program/Series', 'program_series']) {
+    final text = (data[key] ?? '').toString().trim();
+    if (text.isNotEmpty) return text;
+  }
+  return '';
 }
 
 // ── Service ───────────────────────────────────────────────────────────────────

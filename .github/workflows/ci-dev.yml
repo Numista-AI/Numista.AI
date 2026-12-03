@@ -27,6 +27,9 @@ on:
   # Allow manual trigger from Actions tab
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   # ── JOB 1: Flutter Web Build ─────────────────────────────────────────────
   flutter-build:
@@ -60,12 +63,12 @@ jobs:
       - name: Post build summary
         if: always()
         run: |
-          echo "## Flutter Web Build" >> $GITHUB_STEP_SUMMARY
+          echo "## Flutter Web Build" >> "$GITHUB_STEP_SUMMARY"
           if [ -d "numista_mobile/build/web" ]; then
-            SIZE=$(du -sh numista_mobile/build/web | cut -f1)
-            echo "✅ Build succeeded — output size: $SIZE" >> $GITHUB_STEP_SUMMARY
+            SIZE="$(du -sh numista_mobile/build/web | cut -f1)"
+            echo "✅ Build succeeded — output size: ${SIZE}" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "❌ Build output directory not found" >> $GITHUB_STEP_SUMMARY
+            echo "❌ Build output directory not found" >> "$GITHUB_STEP_SUMMARY"
           fi
 
   # ── JOB 2: Python Lint & Import Check ───────────────────────────────────
@@ -123,5 +126,52 @@ jobs:
       - name: Post lint summary
         if: always()
         run: |
-          echo "## Python Lint Results" >> $GITHUB_STEP_SUMMARY
-          echo "Ruff, syntax, and FastAPI route parity checks completed. See step logs for details." >> $GITHUB_STEP_SUMMARY
+          echo "## Python Lint Results" >> "$GITHUB_STEP_SUMMARY"
+          echo "Ruff, syntax, and FastAPI route parity checks completed. See step logs for details." >> "$GITHUB_STEP_SUMMARY"
+
+  # ── JOB 3: Deploy script checks ─────────────────────────────────────────
+  deploy-script-checks:
+    name: Deploy script checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install shellcheck and actionlint
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          curl -fsSL -o /tmp/download-actionlint.bash \
+            https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash
+          bash /tmp/download-actionlint.bash 1.7.12
+          sudo mv actionlint /usr/local/bin/actionlint
+          shellcheck --version
+          actionlint -version
+
+      - name: bash -n
+        run: |
+          set -euo pipefail
+          for script in scripts/*.sh; do
+            bash -n "$script"
+          done
+
+      - name: shellcheck
+        run: shellcheck scripts/*.sh
+
+      - name: actionlint
+        run: |
+          actionlint .github/workflows/deploy-production.yml
+          actionlint .github/workflows/ci-dev.yml
+
+      - name: Stubbed gcloud tests
+        run: |
+          set -euo pipefail
+          for test_script in scripts/test_*.sh; do
+            echo "== $test_script"
+            bash "$test_script"
+          done

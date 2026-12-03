@@ -98,6 +98,18 @@ class _HomeDashboardState extends State<HomeDashboard> {
     // which bypasses Firebase auth entirely. They fall through to Firestore.
     final authUser = FirebaseAuth.instance.currentUser;
     final isRealUser = authUser != null && !authUser.isAnonymous;
+    final demo = GuestSeedService.isBrowseDemoMode;
+    // No query, and no zero emit, until a real user or the browse-demo path exists.
+    if ((!isRealUser && !demo) || (isRealUser && !AuthService.ownerPathIsResolvable)) {
+      return controller.stream;
+    }
+
+    var coinsSeen = false;
+    var currencySeen = demo;
+    var worldSeen = demo;
+    void emitWhenComplete() {
+      if (coinsSeen && currencySeen && worldSeen) emit();
+    }
 
     final coinsStream = isRealUser
         ? FirebaseFirestore.instance.collection(AuthService.coinsPath).snapshots()
@@ -106,27 +118,26 @@ class _HomeDashboardState extends State<HomeDashboard> {
             : FirebaseFirestore.instance.collection(AuthService.coinsPath).snapshots();
     subCoins = coinsStream.listen((snap) {
       coins = snap.docs.where((d) => !isSoldItem(d.data())).map((d) => {'id': d.id, ...d.data()}).toList();
-      emit();
+      coinsSeen = true;
+      emitWhenComplete();
     }, onError: (e) => controller.addError(e));
 
     final currencyStream = isRealUser
         ? FirebaseFirestore.instance.collection(AuthService.currencyPath).snapshots()
-        : GuestSeedService.isBrowseDemoMode
-            ? const Stream<QuerySnapshot<Map<String, dynamic>>>.empty()
-            : FirebaseFirestore.instance.collection(AuthService.currencyPath).snapshots();
+        : const Stream<QuerySnapshot<Map<String, dynamic>>>.empty();
     subCurrency = currencyStream.listen((snap) {
       currency = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
-      emit();
+      currencySeen = true;
+      emitWhenComplete();
     }, onError: (e) => controller.addError(e));
 
     final worldItemsStream = isRealUser
         ? FirebaseFirestore.instance.collection(AuthService.coinsPath.replaceAll('/coins', '/world_items')).snapshots()
-        : GuestSeedService.isBrowseDemoMode
-            ? const Stream<QuerySnapshot<Map<String, dynamic>>>.empty()
-            : FirebaseFirestore.instance.collection(AuthService.coinsPath.replaceAll('/coins', '/world_items')).snapshots();
+        : const Stream<QuerySnapshot<Map<String, dynamic>>>.empty();
     subWorldItems = worldItemsStream.listen((snap) {
       worldItems = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
-      emit();
+      worldSeen = true;
+      emitWhenComplete();
     }, onError: (e) => controller.addError(e));
 
     controller.onCancel = () {

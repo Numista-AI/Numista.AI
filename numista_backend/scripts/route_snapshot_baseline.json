@@ -2082,6 +2082,15 @@
     ]
   },
   {
+    "path": "/api/version",
+    "methods": [
+      "GET"
+    ],
+    "name": "api_version",
+    "tags": [],
+    "dependencies": []
+  },
+  {
     "path": "/api/wishlist/create-share",
     "methods": [
       "POST"

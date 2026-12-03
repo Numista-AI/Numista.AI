@@ -87,8 +87,13 @@ class AuthService {
         : userEmail.split('@').first;
   }
 
+  /// False while there is no signed-in user. Callers must not query that path.
+  static bool get ownerPathIsResolvable => !coinsPath.contains('/unknown/');
+
   /// Firestore path for this user's coin collection.
   /// Anonymous users get a UID-based path so each guest session is isolated.
+  /// A null user still returns `users/unknown/...` so existing callers keep a
+  /// string, but [ownerPathIsResolvable] is false and that path must not be read.
   static String get coinsPath {
     final user = _auth.currentUser;
     if (user == null) return 'users/unknown/coins';

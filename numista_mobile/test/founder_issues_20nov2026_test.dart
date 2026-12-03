@@ -388,9 +388,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text(r'$0.00'), findsNothing);
-      // 1958 90% Silver quarter melt at $60/oz = 0.18084 * 60 = $10.85 (> $0.25 face)
-      expect(find.text(r'$10.85'), findsOneWidget);
-      expect(find.text('Pending'), findsOneWidget);
+      expect(find.text(r'$10.85'), findsNothing);
+      expect(find.text('—'), findsOneWidget);
+      expect(find.text('Pending'), findsNothing);
       expect(find.text('Raw'), findsOneWidget);
       expect(find.text('Unspecified / Raw'), findsNothing);
     });

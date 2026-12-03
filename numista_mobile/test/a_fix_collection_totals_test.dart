@@ -132,7 +132,8 @@ void main() {
 
       expect(find.text(r'$18.00'), findsOneWidget);
       expect(find.text('AI estimate'), findsOneWidget);
-      expect(find.text('Pending'), findsOneWidget);
+      expect(find.text('—'), findsOneWidget);
+      expect(find.text('Pending'), findsNothing);
     });
   });
 

@@ -42,6 +42,8 @@ import '../services/morgan_screen_state_registry.dart';
 import '../widgets/header_stats_bar.dart';
 import '../services/set_expansion_helper.dart';
 import '../services/collection_stats_service.dart';
+import '../utils/collection_item_labels.dart';
+import '../utils/collection_valuation_label.dart';
 import '../services/morgan_chat_context.dart';
 import '../services/set_grouping_service.dart';
 import '../models/collection_row.dart';
@@ -127,6 +129,8 @@ class MyCollectionScreen extends StatefulWidget {
   final Function(String)? onTabChanged;
   @visibleForTesting
   final List<QueryDocumentSnapshot<Map<String, dynamic>>>? initialDocsForTest;
+  /// Keeps the All-tab counts on the loading skeleton. Widget tests only.
+  final bool holdCountsForTest;
   @visibleForTesting
   final bool initialIsCardViewForTest;
 
@@ -137,6 +141,7 @@ class MyCollectionScreen extends StatefulWidget {
     this.onNavigateWithQuery,
     this.onTabChanged,
     this.initialDocsForTest,
+    this.holdCountsForTest = false,
     this.initialIsCardViewForTest = true,
   });
   @override
@@ -1409,7 +1414,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
     final isNarrow = MediaQuery.sizeOf(context).width < 600;
     return Scaffold(
       backgroundColor: _bg,
-      body: SingleChildScrollView(
+      body: Padding(
         padding: EdgeInsets.symmetric(
           horizontal: isNarrow ? 12 : 24,
           vertical: 10,
@@ -1507,9 +1512,9 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
             const SizedBox(height: 6),
             _buildBatchValuationBanner(),
 
-            // Tab View Dispatcher
-            _buildTabContent(email),
-            const SizedBox(height: 8),
+            // Each tab scrolls inside a bounded height. Currency must not sit
+            // in an outer scroll view, because its list uses Expanded.
+            Expanded(child: _buildTabContent(email)),
           ],
         ),
       ),
@@ -1518,7 +1523,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
 
   Widget _buildTabContent(String email) {
     switch (_currentTab) {
-      case 'Coins':
+      case kCollectionTabCoins:
         if (_isLoadingCoins && _cachedCoinsDocs.isEmpty && _coinsError == null) {
           return Center(child: CircularProgressIndicator(color: _accent));
         }
@@ -1546,17 +1551,19 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
           future: ValuationModeService.isAdvancedMode(),
           builder: (context, modeSnap) {
             final advanced = modeSnap.data ?? false;
-            return _buildCoinsTab(rows, allRows, advanced: advanced);
+            return SingleChildScrollView(
+              child: _buildCoinsTab(rows, allRows, advanced: advanced),
+            );
           },
         );
-      case 'Currency':
-        return CurrencyCollectionScreen(showAppBar: false);
-      case 'Non-Legal Tender':
+      case kCollectionTabCurrency:
+        return const CurrencyCollectionScreen(showAppBar: false);
+      case kCollectionTabOther:
       case 'World & Specialty':
         return _buildWorldItemsTab();
-      case 'All':
+      case kCollectionTabAll:
       default:
-        return _buildUnifiedDashboard(email);
+        return SingleChildScrollView(child: _buildUnifiedDashboard(email));
     }
   }
 
@@ -1738,14 +1745,32 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                         final advanced = modeSnap.data ?? false;
                         // Use _cachedCoinsDocs (same data source as Coins tab)
                         // falling back to coinsSnap which resolves stream data
+                        final usingTestDocs = widget.initialDocsForTest != null;
                         final coinsDocs = _cachedCoinsDocs.isNotEmpty ? _cachedCoinsDocs : (coinsSnap.data?.docs ?? []);
                         final currencyDocs = currencySnap.data?.docs ?? [];
                         final worldDocs = worldSnap.data ?? [];
-
-                        final statsData = statsSnap.data?.data() ?? {};
-                        final stats = statsData.containsKey('coin_count')
-                            ? statsData
-                            : (statsData['collection_stats'] as Map<String, dynamic>? ?? {});
+                        final countsReady = collectionCountsReady(
+                          authResolved: usingTestDocs ||
+                              GuestSeedService.isBrowseDemoMode ||
+                              (email.isNotEmpty && !AuthService.coinsPath.contains('/unknown/')),
+                          coinsReady: usingTestDocs ||
+                              _cachedCoinsDocs.isNotEmpty ||
+                              coinsSnap.hasData ||
+                              coinsSnap.connectionState == ConnectionState.done,
+                          currencyReady: collectionStreamReady(
+                            subscribed: !isUnauthOrDemo && email.isNotEmpty,
+                            hasData: currencySnap.hasData,
+                            finished: currencySnap.connectionState == ConnectionState.done,
+                          ),
+                          worldReady: collectionStreamReady(
+                            subscribed: email.isNotEmpty || GuestSeedService.isBrowseDemoMode,
+                            hasData: worldSnap.hasData,
+                            finished: worldSnap.connectionState == ConnectionState.done,
+                          ),
+                        );
+                        if (!countsReady || widget.holdCountsForTest) {
+                          return const _CollectionLoadingSkeleton();
+                        }
 
                         final portfolioTotals = CollectionStatsService.computeTotals(
                           coinsDocs: coinsDocs.map((d) => d.data()).toList(),
@@ -1753,19 +1778,10 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                           worldItems: worldDocs.map((item) => item.toFirestore()).toList(),
                         );
 
-                        final coinsCount = coinsDocs.isNotEmpty
-                            ? portfolioTotals.coins.itemCount
-                            : ((stats['coin_count'] as num?)?.toInt() ?? 0);
-
+                        final coinsCount = portfolioTotals.coins.itemCount;
                         final currencyCount = portfolioTotals.currency.itemCount;
-                        final otherItemsCount = coinsDocs.isNotEmpty
-                            ? portfolioTotals.other.itemCount
-                            : worldDocs.length;
-
-                        final hasLiveDocs = coinsDocs.isNotEmpty || currencyDocs.isNotEmpty || worldDocs.isNotEmpty;
-                        final grandTotalValue = hasLiveDocs
-                            ? portfolioTotals.portfolioValue
-                            : ((stats['est_value'] as num?)?.toDouble() ?? 0.0);
+                        final otherItemsCount = portfolioTotals.other.itemCount;
+                        final grandTotalValue = portfolioTotals.portfolioValue;
 
                         // Recent additions use the same owned set as the tiles.
                         // Sold, supply, and transferred records are the extras the
@@ -1800,14 +1816,14 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                           if (CollectionStatsService.isExcludedFromOwnedTotals(data)) continue;
                           final price = CollectionStatsService.ownedItemPrice(data);
                           currencyItems.add(UnifiedCollectionItem(
-                            title: data['Description']?.toString() ?? 'Banknote',
+                            title: currencyDisplayTitle(data),
                             category: 'Currency',
                             emoji: '💵',
                             country: data['Country']?.toString() ?? 'US',
                             dateAdded: readAdded(data),
                             value: price.amount,
                             valueIsAiEstimate: price.usedAiEstimate,
-                            rawData: {'id': doc.id, ...data},
+                            rawData: {'id': doc.id, '_storage': 'currency', ...data},
                           ));
                         }
 
@@ -1882,6 +1898,8 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                                   bucketLine(portfolioTotals.coins),
                                   Icons.monetization_on_rounded,
                                   Colors.amber,
+                                  tabId: kCollectionTabCoins,
+                                  cardKey: const Key('dashboard_card_coins'),
                                 ),
                                 _buildDashboardCard(
                                   'Currency',
@@ -1890,6 +1908,8 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                                   bucketLine(portfolioTotals.currency),
                                   Icons.money_rounded,
                                   Colors.green,
+                                  tabId: kCollectionTabCurrency,
+                                  cardKey: const Key('dashboard_card_currency'),
                                 ),
                                 _buildDashboardCard(
                                   'Non-Legal Tender',
@@ -1898,6 +1918,8 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                                   bucketLine(portfolioTotals.other),
                                   Icons.language_rounded,
                                   Colors.teal,
+                                  tabId: kCollectionTabOther,
+                                  cardKey: const Key('dashboard_card_other'),
                                 ),
                                 _buildCompletionCard(),
                               ],
@@ -1955,7 +1977,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                               ),
                             ),
                             TextButton(
-                              onPressed: () => _onTabChanged('Coins'),
+                              onPressed: () => _onTabChanged(kCollectionTabCoins),
                               child: const Text('View all coins'),
                             ),
                           ],
@@ -2027,27 +2049,42 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                                     trailing: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Text(
-                                          item.value > 0
-                                              ? allTabCurrencyFmt.format(item.value)
-                                              : 'Pending',
-                                          style: TextStyle(
-                                            color: item.value > 0 ? Colors.green : const Color(0xFFD97706),
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 13,
-                                          ),
-                                        ),
-                                        if (item.valueIsAiEstimate) ...[
-                                          const SizedBox(width: 4),
-                                          Text(
-                                            'AI estimate',
-                                            style: TextStyle(
-                                              color: const Color(0xFFD97706),
-                                              fontWeight: FontWeight.w700,
-                                              fontSize: 11,
-                                            ),
-                                          ),
-                                        ],
+                                        Builder(builder: (context) {
+                                          final recentMap = item.rawData ??
+                                              <String, dynamic>{
+                                                if (item.valueIsAiEstimate)
+                                                  'ai_estimated_value': item.value,
+                                                if (!item.valueIsAiEstimate && item.value > 0)
+                                                  'cpgRetail': item.value,
+                                              };
+                                          final recentLabel = CollectionValuationLabel.fromMap(recentMap);
+                                          return Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Text(
+                                                recentLabel.amountText,
+                                                style: TextStyle(
+                                                  color: recentLabel.amountText == '—'
+                                                      ? const Color(0xFFD97706)
+                                                      : Colors.green,
+                                                  fontWeight: FontWeight.bold,
+                                                  fontSize: 13,
+                                                ),
+                                              ),
+                                              if (recentLabel.isAiEstimate) ...[
+                                                const SizedBox(width: 4),
+                                                const Text(
+                                                  'AI estimate',
+                                                  style: TextStyle(
+                                                    color: Color(0xFFD97706),
+                                                    fontWeight: FontWeight.w700,
+                                                    fontSize: 11,
+                                                  ),
+                                                ),
+                                              ],
+                                            ],
+                                          );
+                                        }),
                                         if (isTappable) ...[
                                           SizedBox(width: 4),
                                           Icon(Icons.chevron_right_rounded, color: _subtext, size: 18),
@@ -2073,8 +2110,17 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
 );
 }
 
-  Widget _buildDashboardCard(String title, String subtitle, String value, String description, IconData icon, Color color) {
-    return Card(
+  Widget _buildDashboardCard(
+    String title,
+    String subtitle,
+    String value,
+    String description,
+    IconData icon,
+    Color color, {
+    String? tabId,
+    Key? cardKey,
+  }) {
+    final card = Card(
       color: _surface,
       elevation: 2,
       shape: RoundedRectangleBorder(
@@ -2125,6 +2171,14 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
           ],
         ),
       ),
+    );
+    if (tabId == null) return card;
+    // tabId is one of the segmented-control values: Coins, Currency, Non-Legal Tender.
+    return InkWell(
+      key: cardKey,
+      onTap: () => _onTabChanged(tabId),
+      borderRadius: BorderRadius.circular(12),
+      child: card,
     );
   }
 
@@ -2392,6 +2446,9 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
               ],
             ),
             SizedBox(height: 16),
+            Expanded(
+              child: ListView(
+                children: [
             if (legacyOther.isNotEmpty)
               ...legacyOther.map((doc) => Padding(
                     padding: const EdgeInsets.only(bottom: 8),
@@ -2402,7 +2459,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                   )),
             GridView.builder(
               shrinkWrap: true,
-              physics: NeverScrollableScrollPhysics(),
+              physics: const NeverScrollableScrollPhysics(),
               gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
                 maxCrossAxisExtent: 280,
                 crossAxisSpacing: 16,
@@ -2510,6 +2567,9 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                 );
               },
             ),
+                ],
+              ),
+            ),
           ],
         );
       },
@@ -2597,7 +2657,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
     }
     showDialog(
       context: context,
-      builder: (ctx) => _WorldItemDetailDialog(item: wi),
+      builder: (ctx) => WorldItemDetailDialog(item: wi),
     );
   }
 
@@ -3633,23 +3693,10 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
         final n = double.tryParse(rawC.replaceAll(RegExp(r'[^\d.]'), ''));
         return n != null ? _currencyFmt.format(n) : rawC;
       case _F.aiValue:
-        final coinCpg = _parseNumber(m['cpgRetail']);
-        // NET-372: CPG Retail only, bid removed from display
-        final gVal = coinCpg;
-        if (gVal > 0) {
-          return _currencyFmt.format(gVal);
-        }
-        final av = (m[_F.aiValue] ?? m['ai_estimated_value'] ?? m['estValue'] ?? m['ai_est_value'])?.toString().trim() ?? '';
-        if (av == 'Pending' || av == 'null' || av.isEmpty) return '';
-        final rangeMatch = RegExp(r'^(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)$').firstMatch(av);
-        if (rangeMatch != null) {
-          final v1 = double.tryParse(rangeMatch.group(1)!);
-          final v2 = double.tryParse(rangeMatch.group(2)!);
-          if (v1 != null && v2 != null) {
-            return '\$${v1.toStringAsFixed(2)} - \$${v2.toStringAsFixed(2)}';
-          }
-        }
-        return av.startsWith('\$') ? av : '\$$av';
+        final cellLabel = CollectionValuationLabel.fromMap(m);
+        if (cellLabel.amountText == '—') return '—';
+        if (cellLabel.isAiEstimate) return '${cellLabel.amountText} · AI estimate';
+        return cellLabel.amountText;
       case _F.themeSubject:
         final v = m['theme_subject']?.toString().trim() ??
                   m[_F.themeSubject]?.toString().trim() ?? '';
@@ -4059,6 +4106,12 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
   }
 
   void _onDelete(String id, Map<String, dynamic> data) {
+    if (!ownerMayDeleteRecord(data)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('This item cannot be deleted.')),
+      );
+      return;
+    }
     final ym = _yearMint(data).trim();
     final denom = (data[_F.denomination] ?? '').toString().trim();
     final theme = (data[_F.themeSubject] ?? data['theme_subject'] ?? '').toString().trim();
@@ -5030,6 +5083,32 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
 
 }
 
+class _CollectionLoadingSkeleton extends StatelessWidget {
+  const _CollectionLoadingSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Padding(
+      padding: EdgeInsets.symmetric(vertical: 48),
+      child: Center(
+        key: Key('collection_counts_loading'),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 28,
+              height: 28,
+              child: CircularProgressIndicator(strokeWidth: 3),
+            ),
+            SizedBox(height: 12),
+            Text('Loading your collection'),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 // ── Segmented Tab Selection Control ──────────────────────────────────────────
 class MyCollectionSegmentedControl extends StatelessWidget {
   final String selectedTab;
@@ -5049,7 +5128,12 @@ class MyCollectionSegmentedControl extends StatelessWidget {
     final textColor = isDark ? Colors.white70 : Color(0xFF475569);
     final activeTextColor = isDark ? Colors.white : Color(0xFF0F172A);
 
-    final tabs = ['All', 'Coins', 'Currency', 'Non-Legal Tender'];
+    final tabs = [
+      kCollectionTabAll,
+      kCollectionTabCoins,
+      kCollectionTabCurrency,
+      kCollectionTabOther,
+    ];
 
     return Container(
       padding: EdgeInsets.all(4),
@@ -5130,9 +5214,40 @@ class UnifiedCollectionItem {
 /// Shown when the user taps a World & Specialty card in the All-view recent
 /// additions feed. Data comes from the [WorldItem] already cached in the live
 /// stream — no extra Firestore read required.
-class _WorldItemDetailDialog extends StatelessWidget {
+class WorldItemDetailDialog extends StatelessWidget {
   final WorldItem item;
-  const _WorldItemDetailDialog({required this.item});
+  final void Function(String id)? onDelete;
+  const WorldItemDetailDialog({super.key, required this.item, this.onDelete});
+
+  Future<void> _confirmWorldDelete(BuildContext context) async {
+    final title = item.name.isNotEmpty
+        ? item.name
+        : (item.denomination.isNotEmpty ? item.denomination : 'this item');
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete item'),
+        content: Text('Remove $title from your collection?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(
+            key: const Key('world_item_delete_confirm'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    final id = item.id ?? '';
+    if (id.isEmpty) return;
+    if (onDelete != null) {
+      onDelete!(id);
+    } else {
+      await WorldItemService.delete(id);
+    }
+    if (context.mounted) Navigator.of(context).pop();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -5244,7 +5359,7 @@ class _WorldItemDetailDialog extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      item.name.isNotEmpty ? item.name : 'World Item',
+                      item.name.isNotEmpty ? item.name : (item.denomination.isNotEmpty ? item.denomination : 'World Item'),
                       style: TextStyle(color: kText, fontSize: 16, fontWeight: FontWeight.w700, height: 1.3),
                     ),
                     if (item.era.isNotEmpty) ...[
@@ -5320,20 +5435,28 @@ class _WorldItemDetailDialog extends StatelessWidget {
             // ── Footer ──────────────────────────────────────────────────────
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: SizedBox(
-                width: double.infinity,
-                child: TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  style: TextButton.styleFrom(
-                    foregroundColor: kAccent,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      side: BorderSide(color: kBorder),
-                    ),
-                    padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Row(
+                children: [
+                  TextButton(
+                    key: const Key('world_item_delete'),
+                    onPressed: () => _confirmWorldDelete(context),
+                    style: TextButton.styleFrom(foregroundColor: const Color(0xFFDC2626)),
+                    child: const Text('Delete'),
                   ),
-                  child: const Text('Close'),
-                ),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    style: TextButton.styleFrom(
+                      foregroundColor: kAccent,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        side: BorderSide(color: kBorder),
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 20),
+                    ),
+                    child: const Text('Close'),
+                  ),
+                ],
               ),
             ),
           ],
