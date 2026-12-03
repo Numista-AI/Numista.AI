@@ -20,7 +20,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
 from google.cloud import firestore
 
-from config import gemini4_thinking_config
+from config import DEFAULT_CHAT_MODEL, gemini4_thinking_config, generate_with_fallback
 from routes.deps import (
     db,
     get_current_user,
@@ -580,12 +580,14 @@ def execute_morgan_web_lookup(
         f"Answer this numismatic research question concisely using web search results.{ctx_str}\n\n"
         f"Query: {clean_query[:500]}"
     )
-    resp = genai_client.models.generate_content(
-        model=MODEL_FLASH,
+    resp = generate_with_fallback(
+        genai_client,
+        [DEFAULT_CHAT_MODEL],
         contents=[genai_types.Part.from_text(text=prompt)],
+        feature="chat",
         config=genai_types.GenerateContentConfig(
             tools=[genai_types.Tool(google_search=genai_types.GoogleSearch())],
-            thinking_config=gemini4_thinking_config(MODEL_FLASH, "low"),
+            thinking_config=gemini4_thinking_config(DEFAULT_CHAT_MODEL, "low"),
         ),
     )
     return {
@@ -675,13 +677,11 @@ def _safe_doc_float(snap, field_name: str) -> float:
 
 
 def _estimate_copilot_cost_usd(
-    input_tokens: int, output_tokens: int, thoughts_tokens: int = 0
+    input_tokens: int, output_tokens: int, thoughts_tokens: int = 0, model_id: str = "gemini-4-hydrogen"
 ) -> float:
-    # Gemini 4 Hydrogen Global pricing estimate ($1.50 / 1M input, $7.50 / 1M output + thinking).
-    return round(
-        (input_tokens * 0.0000015) + ((output_tokens + thoughts_tokens) * 0.0000075),
-        6,
-    )
+    """List-price estimate. The two-argument form stays on Hydrogen rates."""
+    from services.gemini_spend_guard import price_usd
+    return price_usd(model_id, input_tokens, output_tokens, thoughts_tokens)
 
 
 def _record_copilot_telemetry(
@@ -926,7 +926,7 @@ async def api_morgan_copilot(
                 "I can help guide you step by step—let me know which screen or coin you'd like to work on."
             )
         else:
-            model_used = MODEL_FLASH
+            model_used = DEFAULT_CHAT_MODEL
             safe_ctx = wrap_user_data(payload.collection_context or "")
             system_instruction = (
                 "You are Morgan, a patient, plain-English numismatic Co-Pilot inside Numista.AI. "
@@ -955,11 +955,13 @@ async def api_morgan_copilot(
                     tier_used = 1
                     use_vision = False
 
-            resp = genai_client.models.generate_content(
-                model=MODEL_FLASH,
+            resp = generate_with_fallback(
+                genai_client,
+                [DEFAULT_CHAT_MODEL],
                 contents=contents,
+                feature="chat",
                 config=genai_types.GenerateContentConfig(
-                    thinking_config=gemini4_thinking_config(MODEL_FLASH, "low"),
+                    thinking_config=gemini4_thinking_config(DEFAULT_CHAT_MODEL, "low"),
                 ),
             )
             usage = getattr(resp, "usage_metadata", None)
@@ -997,7 +999,9 @@ async def api_morgan_copilot(
             else:
                 reply_text = raw_text or "How can I help with your collection next?"
 
-    cost_usd = _estimate_copilot_cost_usd(input_tokens, output_tokens, thoughts_tokens)
+    cost_usd = _estimate_copilot_cost_usd(
+        input_tokens, output_tokens, thoughts_tokens, model_id=DEFAULT_CHAT_MODEL
+    )
     latency_ms = int((time.perf_counter() - t0) * 1000)
 
     _record_copilot_telemetry(

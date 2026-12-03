@@ -147,7 +147,7 @@ let report = `# ${statusEmoji} Numista.AI Multi-Layer Automated Audit Report
 - **Target Release**: Beta (1 AUG 26) / Launch (1 NOV 26) Desktop Readiness
 - **Viewport**: 1920x1080 (Desktop Browser Enforced)
 - **Test Account Isolation**: \`grokbot@numista.ai\` / Demo Suite (Zero Production Data Mutation)
-- **Model Binding Check**: gemini-4-hydrogen / gemini-4-argon (Gemini 4 Stack — 100% 2026 Production Compliance)
+- **Model Binding Check**: gemini-4-neon accuracy/pro, gemini-4-hydrogen mid-fallback (Gemini 4 Stack — 100% 2026 Production Compliance)
 - **Cold-Start Site Warm-Up**: Completed prior to E2E execution
 
 ---

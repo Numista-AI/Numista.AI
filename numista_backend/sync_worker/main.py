@@ -785,20 +785,38 @@ Extract the following fields and return as a JSON object:
 Ensure the output is valid JSON. Do not wrap in markdown blocks.
 """
         try:
-            sync_model = os.getenv("GEMINI_FLASH_MODEL", "gemini-4-hydrogen")
-            sync_thinking = (
-                genai_types.ThinkingConfig(thinking_level="low")
-                if str(sync_model).strip().lower().startswith("gemini-4-")
-                else None
-            )
-            response = genai_client.models.generate_content(
-                model=sync_model,
-                contents=[genai_types.Part.from_text(text=prompt)],
-                config=genai_types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    thinking_config=sync_thinking,
+            sync_model = os.getenv("GEMINI_ACCURACY_MODEL", "gemini-4-neon")
+            sync_chain = []
+            for candidate in (
+                sync_model,
+                os.getenv("MID_FALLBACK_MODEL", os.getenv("GEMINI_FLASH_MODEL", "gemini-4-hydrogen")),
+                os.getenv("GEMINI_LITE_MODEL", "gemini-3.5-flash-lite"),
+            ):
+                if candidate and candidate not in sync_chain:
+                    sync_chain.append(candidate)
+            response = None
+            last_sync_err = None
+            for candidate in sync_chain:
+                sync_thinking = (
+                    genai_types.ThinkingConfig(thinking_level="low")
+                    if str(candidate).strip().lower().startswith("gemini-4-")
+                    else None
                 )
-            )
+                try:
+                    response = genai_client.models.generate_content(
+                        model=candidate,
+                        contents=[genai_types.Part.from_text(text=prompt)],
+                        config=genai_types.GenerateContentConfig(
+                            response_mime_type="application/json",
+                            thinking_config=sync_thinking,
+                        )
+                    )
+                    break
+                except Exception as sync_err:
+                    last_sync_err = sync_err
+                    log.warning("Sync model %s failed: %s", candidate, sync_err)
+            if response is None:
+                raise last_sync_err
             raw_text = response.text.strip()
             item = json.loads(raw_text)
             

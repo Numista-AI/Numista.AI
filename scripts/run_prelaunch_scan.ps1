@@ -125,7 +125,7 @@ $Results.Add((Invoke-ScanGate -GateId 'Gate 1' -Title 'Gemini 4 Model Governance
 import re, subprocess, sys
 from pathlib import Path
 
-banned = re.compile(r'gemini-(?:1\.5|2\.0|2\.5|3\.0|3\.1-pro|3\.6|3\.7|3\.8)[\w-]*|gemini-3\.5-flash(?!-lite)', re.I)
+banned = re.compile(r'gemini-(?:1\.5|2\.0|2\.5|3\.0|3\.1-pro|3\.6|3\.7|3\.8)[\w-]*|gemini-3\.5-flash(?!-lite)|gemini-4-argon', re.I)
 tracked = subprocess.run(['git', 'ls-files', 'numista_backend', 'numista_mobile/lib', 'numista_hardware', 'numista_ai'],
                          capture_output=True, text=True, check=True).stdout.splitlines()
 skip_parts = {'tests', '_archive', 'scratch', 'database', '.venv', 'node_modules', '_scripts'}

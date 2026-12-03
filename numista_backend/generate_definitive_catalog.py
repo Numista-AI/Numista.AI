@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 # Configuration
 PROJECT_ID = "studio-9101802118-8c9a8"
 GEMINI_LOCATION = os.environ.get("GEMINI_LOCATION", "global")
-PRIMARY_MODEL = os.getenv("GEMINI_FLASH_MODEL", "gemini-4-hydrogen")
+PRIMARY_MODEL = os.getenv("GEMINI_ACCURACY_MODEL", "gemini-4-neon")
 DB_PATH = os.path.join("database", "numista_coins.db")
 MASTER_JSON_PATH = "master_coin_programs.json"
 OUTPUT_JSON_PATH = "definitive_catalog_full.json"
@@ -231,9 +231,12 @@ Do not include any other fields. Ensure absolute historical accuracy. Do not wra
 
     batch_entries = []
     try:
-        response = genai_client.models.generate_content(
-            model=PRIMARY_MODEL,
+        from config import generate_with_fallback
+        response = generate_with_fallback(
+            genai_client,
+            [PRIMARY_MODEL],
             contents=[genai_types.Part.from_text(text=prompt)],
+            feature="catalog",
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
                 thinking_config=(
@@ -241,7 +244,7 @@ Do not include any other fields. Ensure absolute historical accuracy. Do not wra
                     if str(PRIMARY_MODEL).strip().lower().startswith("gemini-4-")
                     else None
                 ),
-            )
+            ),
         )
         
         raw_text = response.text.strip()
