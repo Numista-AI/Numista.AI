@@ -156,13 +156,32 @@ jobs:
         run: gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
 
       - name: Pre-deploy state check
-        run: bash scripts/predeploy_state_check.sh --service numista-backend --region "${REGION}" --project "${PROJECT}"
+        run: |
+          set -euo pipefail
+          bash scripts/predeploy_state_check.sh --service numista-backend --region "${REGION}" --project "${PROJECT}"
+          rev="$(bash scripts/record_serving_traffic.sh \
+            --service numista-backend \
+            --region "${REGION}" \
+            --project "${PROJECT}" \
+            --out "${RUNNER_TEMP}/numista-backend-traffic.json")"
+          echo "SERVING_REVISION=${rev}" >> "${GITHUB_ENV}"
+          echo "pre-promote serving revision: ${rev}"
+
+      - name: Record pre-promote traffic map
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-pre-promote-traffic
+          path: ${{ runner.temp }}/numista-backend-traffic.json
+          retention-days: 30
+          if-no-files-found: error
 
       - name: Build Docker image
         working-directory: numista_backend
         run: |
           set -euo pipefail
           docker build \
+            --provenance=false \
+            --sbom=false \
             --build-arg "GIT_SHA=${GIT_SHA}" \
             -t "${IMAGE_REPO}:latest" \
             -t "${IMAGE_REPO}:${GIT_SHA}" \
@@ -183,7 +202,19 @@ jobs:
           echo "digest=${DIGEST}" >> "${GITHUB_OUTPUT}"
           mkdir -p "${RUNNER_TEMP}/backend-image-digest"
           printf '%s\n' "${DIGEST}" > "${RUNNER_TEMP}/backend-image-digest/digest.txt"
+          manifest="${RUNNER_TEMP}/numista-backend-manifest.json"
+          if ! docker buildx imagetools inspect --raw "${IMAGE_REPO}@${DIGEST}" >"${manifest}" 2>/dev/null; then
+            if ! docker manifest inspect "${IMAGE_REPO}@${DIGEST}" >"${manifest}" 2>/dev/null; then
+              : >"${manifest}"
+            fi
+          fi
+          PLATFORM="$(bash scripts/manifest_list_digests.sh --platform linux/amd64 --json-file "${manifest}" || true)"
+          if [[ -z "${PLATFORM}" ]]; then
+            PLATFORM="${DIGEST}"
+          fi
+          echo "PLATFORM_DIGEST=${PLATFORM}" >> "${GITHUB_ENV}"
           echo "Pushed digest ${DIGEST}"
+          echo "Platform digest ${PLATFORM}"
 
       - name: Record digest for drift check
         uses: actions/upload-artifact@v4
@@ -199,7 +230,7 @@ jobs:
           deploy_log="${RUNNER_TEMP}/numista-backend-deploy.log"
           set +e
           gcloud run deploy numista-backend \
-            --image "${IMAGE_REPO}@${DIGEST}" \
+            --image "${IMAGE_REPO}@${PLATFORM_DIGEST}" \
             --revision-suffix "g${GIT_SHA:0:7}-r${RUN_NUMBER}-a${RUN_ATTEMPT}" \
             --update-env-vars "GIT_SHA=${GIT_SHA}" \
             --update-secrets=EBAY_CERT_ID=EBAY_CERT_ID:latest \
@@ -256,6 +287,11 @@ jobs:
       - name: Promote candidate to latest
         run: |
           set -euo pipefail
+          echo "pre-promote serving revision: ${SERVING_REVISION}"
+          if [[ -f "${RUNNER_TEMP}/numista-backend-traffic.json" ]]; then
+            echo "pre-promote traffic map:"
+            cat "${RUNNER_TEMP}/numista-backend-traffic.json"
+          fi
           gcloud run services update-traffic numista-backend \
             --to-latest \
             --remove-tags candidate \
@@ -265,9 +301,16 @@ jobs:
       - name: Verify serving digest
         run: |
           set -euo pipefail
-          bash scripts/verify_serving_digest.sh \
+          bash scripts/verify_or_rollback.sh \
+            --rollback-revision "${SERVING_REVISION}" \
+            --traffic-map "${RUNNER_TEMP}/numista-backend-traffic.json" \
+            --service numista-backend \
+            --region "${REGION}" \
+            --project "${PROJECT}" \
+            -- \
             --service numista-backend \
             --digest "${DIGEST}" \
+            --manifest-json "${RUNNER_TEMP}/numista-backend-manifest.json" \
             --expect-sha "${GIT_SHA}" \
             --region "${REGION}" \
             --project "${PROJECT}" \
@@ -312,13 +355,32 @@ jobs:
         run: gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
 
       - name: Pre-deploy state check
-        run: bash scripts/predeploy_state_check.sh --service numista-scan-service --region "${REGION}" --project "${PROJECT}"
+        run: |
+          set -euo pipefail
+          bash scripts/predeploy_state_check.sh --service numista-scan-service --region "${REGION}" --project "${PROJECT}"
+          rev="$(bash scripts/record_serving_traffic.sh \
+            --service numista-scan-service \
+            --region "${REGION}" \
+            --project "${PROJECT}" \
+            --out "${RUNNER_TEMP}/numista-scan-service-traffic.json")"
+          echo "SERVING_REVISION=${rev}" >> "${GITHUB_ENV}"
+          echo "pre-promote serving revision: ${rev}"
+
+      - name: Record pre-promote traffic map
+        uses: actions/upload-artifact@v4
+        with:
+          name: scan-pre-promote-traffic
+          path: ${{ runner.temp }}/numista-scan-service-traffic.json
+          retention-days: 30
+          if-no-files-found: error
 
       - name: Build Docker image
         working-directory: numista_backend/scan_service
         run: |
           set -euo pipefail
           docker build \
+            --provenance=false \
+            --sbom=false \
             -t "${IMAGE_REPO}:latest" \
             -t "${IMAGE_REPO}:${GIT_SHA}" \
             .
@@ -334,7 +396,19 @@ jobs:
           set -euo pipefail
           DIGEST="$(READ_DIGEST_ATTEMPTS=5 READ_DIGEST_SLEEP=3 bash scripts/read_pushed_digest.sh "${IMAGE_REPO}:${GIT_SHA}")"
           echo "DIGEST=${DIGEST}" >> "${GITHUB_ENV}"
+          manifest="${RUNNER_TEMP}/numista-scan-service-manifest.json"
+          if ! docker buildx imagetools inspect --raw "${IMAGE_REPO}@${DIGEST}" >"${manifest}" 2>/dev/null; then
+            if ! docker manifest inspect "${IMAGE_REPO}@${DIGEST}" >"${manifest}" 2>/dev/null; then
+              : >"${manifest}"
+            fi
+          fi
+          PLATFORM="$(bash scripts/manifest_list_digests.sh --platform linux/amd64 --json-file "${manifest}" || true)"
+          if [[ -z "${PLATFORM}" ]]; then
+            PLATFORM="${DIGEST}"
+          fi
+          echo "PLATFORM_DIGEST=${PLATFORM}" >> "${GITHUB_ENV}"
           echo "Pushed digest ${DIGEST}"
+          echo "Platform digest ${PLATFORM}"
 
       - name: Deploy candidate revision with no traffic
         run: |
@@ -342,7 +416,7 @@ jobs:
           deploy_log="${RUNNER_TEMP}/numista-scan-service-deploy.log"
           set +e
           gcloud run deploy numista-scan-service \
-            --image "${IMAGE_REPO}@${DIGEST}" \
+            --image "${IMAGE_REPO}@${PLATFORM_DIGEST}" \
             --revision-suffix "g${GIT_SHA:0:7}-r${RUN_NUMBER}-a${RUN_ATTEMPT}" \
             --region "${REGION}" \
             --project "${PROJECT}" \
@@ -394,6 +468,11 @@ jobs:
       - name: Promote candidate to latest
         run: |
           set -euo pipefail
+          echo "pre-promote serving revision: ${SERVING_REVISION}"
+          if [[ -f "${RUNNER_TEMP}/numista-scan-service-traffic.json" ]]; then
+            echo "pre-promote traffic map:"
+            cat "${RUNNER_TEMP}/numista-scan-service-traffic.json"
+          fi
           gcloud run services update-traffic numista-scan-service \
             --to-latest \
             --remove-tags candidate \
@@ -403,9 +482,16 @@ jobs:
       - name: Verify serving digest
         run: |
           set -euo pipefail
-          bash scripts/verify_serving_digest.sh \
+          bash scripts/verify_or_rollback.sh \
+            --rollback-revision "${SERVING_REVISION}" \
+            --traffic-map "${RUNNER_TEMP}/numista-scan-service-traffic.json" \
+            --service numista-scan-service \
+            --region "${REGION}" \
+            --project "${PROJECT}" \
+            -- \
             --service numista-scan-service \
             --digest "${DIGEST}" \
+            --manifest-json "${RUNNER_TEMP}/numista-scan-service-manifest.json" \
             --region "${REGION}" \
             --project "${PROJECT}" \
             --attempts 6 \
@@ -449,6 +535,7 @@ jobs:
           bash scripts/verify_serving_digest.sh \
             --service numista-backend \
             --digest "${DIGEST}" \
+            --image-ref "${IMAGE_REPO}@${DIGEST}" \
             --region us-central1 \
             --project studio-9101802118-8c9a8 \
             --attempts 3 \

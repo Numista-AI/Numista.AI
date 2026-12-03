@@ -11,6 +11,12 @@
 # ${X##*@} before compare, so <repo>/<image>@sha256:<hex> equals sha256:<hex>.
 # A raw string compare of those two gcloud formats is not used.
 #
+# A pushed manifest list digest does not equal the linux/amd64 image digest
+# Cloud Run reports. Serving may equal the pushed digest OR any child digest
+# of that list (--child-digest, --manifest-json, or --image-ref when no
+# manifest file was captured). Any other
+# digest still fails.
+#
 # --expect-sha, when set, GETs $LIVE_URL/api/version (status.url, the
 # *.run.app URL) and requires git_sha to match. Omit it for services with
 # no /api/version route (numista-scan-service) and for the weekly drift check.
@@ -25,6 +31,7 @@ usage() {
   exit 2
 }
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SERVICE=""
 DIGEST=""
 EXPECT_SHA=""
@@ -32,6 +39,9 @@ REGION="us-central1"
 PROJECT="studio-9101802118-8c9a8"
 ATTEMPTS=1
 SLEEP_SECONDS=5
+MANIFEST_JSON=""
+IMAGE_REF=""
+CHILD_DIGESTS=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -65,6 +75,18 @@ while [[ $# -gt 0 ]]; do
       ;;
     --sleep)
       SLEEP_SECONDS="${2:-}"
+      shift 2
+      ;;
+    --child-digest)
+      CHILD_DIGESTS+=("${2:-}")
+      shift 2
+      ;;
+    --manifest-json)
+      MANIFEST_JSON="${2:-}"
+      shift 2
+      ;;
+    --image-ref)
+      IMAGE_REF="${2:-}"
       shift 2
       ;;
     -h|--help)
@@ -107,7 +129,43 @@ if [[ ! "$PUSHED" =~ ^sha256:[0-9a-f]{64}$ ]]; then
   exit 1
 fi
 
+NORMALIZED_CHILDREN=()
+add_child() {
+  local child
+  child="$(normalize "$1")"
+  if [[ "$child" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    NORMALIZED_CHILDREN+=("$child")
+  fi
+}
+for child in "${CHILD_DIGESTS[@]}"; do
+  add_child "$child"
+done
+if [[ -n "$MANIFEST_JSON" && -f "$MANIFEST_JSON" ]]; then
+  while IFS= read -r child; do
+    add_child "$child"
+  done < <(bash "${SCRIPT_DIR}/manifest_list_digests.sh" --json-file "$MANIFEST_JSON" || true)
+elif [[ -n "$IMAGE_REF" ]]; then
+  while IFS= read -r child; do
+    add_child "$child"
+  done < <(bash "${SCRIPT_DIR}/manifest_list_digests.sh" "$IMAGE_REF" || true)
+fi
+
+serving_is_acceptable() {
+  local candidate="$1"
+  local child
+  if [[ "$candidate" == "$PUSHED" ]]; then
+    return 0
+  fi
+  for child in "${NORMALIZED_CHILDREN[@]}"; do
+    if [[ "$candidate" == "$child" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 LAST_ERROR=""
+MATCHED_SERVING=""
 
 verify_once() {
   local err_file json parsed kind rest rev live raw_serving serving body_file http_code got
@@ -212,10 +270,14 @@ sys.stdout.write("ok\t%s\t%s\n" % (rev, live))
     LAST_ERROR="error: serving image digest is empty (revision ${rev})"
     return 1
   fi
-  if [[ "$serving" != "$PUSHED" ]]; then
+  if ! serving_is_acceptable "$serving"; then
     LAST_ERROR="error: serving digest ${serving} != pushed digest ${PUSHED}"
+    if [[ ${#NORMALIZED_CHILDREN[@]} -gt 0 ]]; then
+      LAST_ERROR="${LAST_ERROR} and is not a manifest-list child (${NORMALIZED_CHILDREN[*]})"
+    fi
     return 1
   fi
+  MATCHED_SERVING="$serving"
 
   if [[ -n "$EXPECT_SHA" ]]; then
     body_file="$(mktemp)"
@@ -248,7 +310,7 @@ sys.stdout.write("" if value is None else str(value))
 attempt=1
 while [[ "$attempt" -le "$ATTEMPTS" ]]; do
   if verify_once; then
-    echo "ok: serving digest ${PUSHED} matches pushed digest"
+    echo "ok: serving digest ${MATCHED_SERVING:-$PUSHED} accepted for pushed digest ${PUSHED}"
     if [[ -n "$EXPECT_SHA" ]]; then
       echo "ok: live /api/version matches ${EXPECT_SHA}"
     fi
