@@ -14,7 +14,8 @@ from fastapi import APIRouter, HTTPException, File, UploadFile, Form, Depends, R
 from pydantic import BaseModel, Field
 from google.cloud import firestore
 
-from config import DEFAULT_VISION_MODEL
+from config import DEFAULT_VISION_MODEL, gemini4_thinking_config, generate_with_fallback
+from services.gemini_spend_guard import GeminiSpendCapExceeded
 from config.ingestion_config import (
     CLASSIFIER_MODEL,
     EXTRACTION_MODEL,
@@ -55,6 +56,21 @@ class BulkConditionRequest(BaseModel):
 
 
 # ── Helper Functions ──────────────────────────────────────────────────────────
+
+def generate_scan_vision(contents, *, feature: str = "vision"):
+    """Scan-route vision: Neon, then Hydrogen, then Lite, on the shared spend meter."""
+    return generate_with_fallback(
+        genai_client,
+        [DEFAULT_VISION_MODEL],
+        contents=contents,
+        feature=feature,
+        thinking_level="low",
+        config=genai_types.GenerateContentConfig(
+            response_mime_type="application/json",
+            thinking_config=gemini4_thinking_config(DEFAULT_VISION_MODEL, "low"),
+        ),
+    )
+
 
 def enforce_review_queue_fifo_cap(uid: str, max_items: int = 500) -> int:
     """
@@ -141,7 +157,8 @@ async def upload_document(
     classification = classify_document_bytes(
         file_bytes=contents,
         mime_type=mime_type,
-        genai_client=genai_client
+        genai_client=genai_client,
+        vision_generate=generate_scan_vision,
     )
 
     doc_type = classification.get("document_type", "checklist")
