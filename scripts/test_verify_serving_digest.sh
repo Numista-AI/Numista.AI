@@ -58,6 +58,7 @@ export STUB_IMAGE_DIGEST="$REPO_A"
 run_expect 0 bash "$SCRIPT" --service numista-backend --digest "sha256:${HEX_A}"
 if ! grep -q "sha256:${HEX_A}" "${TMP}/out"; then
   echo "FAIL: match did not report the normalized digest" >&2
+  echo "stdout: $(cat "${TMP}/out")" >&2
   exit 1
 fi
 echo "PASS match (repo@sha256 vs sha256)"
