@@ -89,10 +89,9 @@ class _HeaderStatsBarState extends State<HeaderStatsBar> {
       final qtyRaw = _parseNumber(m['Quantity'] ?? m['qty']).toInt();
       final qty = qtyRaw > 0 ? qtyRaw : 1;
 
-      // Retail (CPG)
-      final rawCpg = m['cpgRetail'] ?? m['cpg_retail'];
-      final cpgVal = _parseNumber(rawCpg);
-      if (rawCpg != null && cpgVal > 0) {
+      // Retail (CPG). A zero sibling does not hide a positive amount.
+      final cpgVal = CollectionValuationLabel.positiveCpg(m);
+      if (cpgVal > 0) {
         retailGuideCount++;
       }
 

@@ -111,6 +111,7 @@ def expand_collection_inventory(docs_iter, include_financial: bool = False):
             if include_financial:
                 parent_row["ai_estimated_value"] = _get_field(d, "AI Estimated Value", "ai_estimated_value", default="$0.00")
                 parent_row["cost"] = _get_field(d, "Cost", "cost", "purchase_cost", default="$0.00")
+            _copy_valuation_identity(parent_row, d)
             inventory.append(parent_row)
 
             parent_year = _get_field(d, "Year", "year")
@@ -164,6 +165,7 @@ def expand_collection_inventory(docs_iter, include_financial: bool = False):
                 if include_financial:
                     child_row["ai_estimated_value"] = _get_field(coin, "AI Estimated Value", "ai_estimated_value", default="$0.00")
                     child_row["cost"] = _get_field(coin, "Cost", "cost", "purchase_cost", default="$0.00")
+                _copy_valuation_identity(child_row, coin)
                 inventory.append(child_row)
                 expanded_count += 1
         else:
@@ -185,6 +187,7 @@ def expand_collection_inventory(docs_iter, include_financial: bool = False):
             if include_financial:
                 regular_row["ai_estimated_value"] = _get_field(d, "AI Estimated Value", "ai_estimated_value", default="$0.00")
                 regular_row["cost"] = _get_field(d, "Cost", "cost", "purchase_cost", default="$0.00")
+            _copy_valuation_identity(regular_row, d)
             inventory.append(regular_row)
 
     stats = {
@@ -200,6 +203,20 @@ def expand_collection_inventory(docs_iter, include_financial: bool = False):
 # ---------------------------------------------------------------------------
 # Counting Rules — single source of truth
 # ---------------------------------------------------------------------------
+
+def _copy_valuation_identity(row: dict, source: dict) -> None:
+    """Keep Photo ID identity and both CPG keys through inventory expansion.
+
+    A zero ``cpg_retail`` must still be present so a positive ``cpgRetail``
+    sibling is not the only field the estate FMV helper can see, and the
+    reverse. Missing keys stay missing.
+    """
+    if not isinstance(source, dict):
+        return
+    for key in ("source", "save_path", "cpgRetail", "cpg_retail"):
+        if key in source:
+            row[key] = source[key]
+
 
 def is_set_parent(row: dict) -> bool:
     """True if this row is a set parent (after expansion).

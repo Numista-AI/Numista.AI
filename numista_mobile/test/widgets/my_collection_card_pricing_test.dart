@@ -211,7 +211,7 @@ void main() {
       for (final raw in ['12.00 - 15.00', '\$12.00 - \$15.00']) {
         await tester.pumpWidget(MaterialApp(home: Scaffold(body: CollectionCardValuationRow(
           data: {'cpgRetail': 0.0, 'AI Estimated Value': raw, 'Denomination': 'Quarter Dollar'}))));
-        expect(find.text('\$12.00 - \$15.00'), findsOneWidget, reason: 'input "$raw"');
+        expect(find.text('\$12.00–\$15.00'), findsOneWidget, reason: 'input "$raw"');
       }
       await tester.pumpWidget(MaterialApp(home: Scaffold(body: CollectionCardValuationRow(
         data: {'cpgRetail': 0.0, 'AI Estimated Value': 'about twelve', 'Denomination': 'Quarter Dollar'}))));

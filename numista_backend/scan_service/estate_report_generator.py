@@ -118,19 +118,29 @@ def is_unconfirmed_photo_id(coin: dict) -> bool:
     return source == _PHOTO_ID_SOURCE or save_path == _PHOTO_ID_SAVE_PATH
 
 
+def _strict_positive_number(raw: Any) -> float | None:
+    """A positive int, float, or plain numeric string. Zero, blanks, and junk are skipped."""
+    if raw is None or raw == '' or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        value = float(raw)
+        return value if value > 0 else None
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip().replace('$', '').replace(',', '').strip()
+    if not re.fullmatch(r'\d+(?:\.\d+)?', text):
+        return None
+    value = float(text)
+    return value if value > 0 else None
+
+
 def _positive_cpg(coin: dict) -> float | None:
     for key in ('cpgRetail', 'cpg_retail'):
-        raw = coin.get(key)
-        if raw is None or raw == '' or isinstance(raw, bool):
+        if key not in coin:
             continue
-        if isinstance(raw, (int, float)):
-            value = float(raw)
-            if value > 0:
-                return value
-            continue
-        parsed = parse_fmv(raw)
-        if parsed is not None and parsed > 0:
-            return parsed
+        value = _strict_positive_number(coin.get(key))
+        if value is not None:
+            return value
     return None
 
 

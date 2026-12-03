@@ -2633,10 +2633,11 @@ class _ProvenanceTabState extends State<ProvenanceTab> {
     final hasImportSource = !hasScanOrigin &&
         (coin.sourceFile.isNotEmpty || batchLabel.isNotEmpty);
     final hasPaperTrail  = coin.receiptId.isNotEmpty;
+    final provenanceSource = coin.source.trim().isNotEmpty ? coin.source : coin.savePath;
     final addedSentence = provenanceAddedSentence(
       added: coin.timestamp,
       purchaseDate: coin.purchaseDate,
-      source: coin.source,
+      source: provenanceSource,
       sourceFile: coin.sourceFile,
       importBatch: coin.importBatch,
     );

@@ -155,6 +155,45 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('note-b'), findsOneWidget);
     });
+
+    testWidgets('a legacy other card opens detail', (tester) async {
+      tester.view.physicalSize = const Size(1440, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final prev = FlutterError.onError;
+      FlutterError.onError = (details) {
+        final text = details.exceptionAsString();
+        if (text.contains('A RenderFlex overflowed') || text.contains('Firebase')) return;
+        prev?.call(details);
+      };
+      addTearDown(() => FlutterError.onError = prev);
+      SharedPreferences.setMockInitialValues({});
+
+      await tester.pumpWidget(MaterialApp(
+        home: SizedBox(
+          width: 1440,
+          height: 1600,
+          child: MyCollectionScreen(
+            initialTab: kCollectionTabOther,
+            initialWorldItemsForTest: const [],
+            initialDocsForTest: [
+              DemoDocumentSnapshot('medal-legacy', {
+                'id': 'medal-legacy',
+                'item_type': 'medal',
+                'Notes': 'FT-TEST legacy medal',
+                'Year': 1999,
+                'Theme/Subject': 'Legacy Medal',
+              }),
+            ],
+          ),
+        ),
+      ));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('legacy_other_card_medal-legacy')));
+      await tester.pumpAndSettle();
+      expect(find.text('FT-TEST legacy medal'), findsOneWidget);
+    });
   });
 
   group('imported medal fields and provenance', () {
@@ -177,6 +216,22 @@ void main() {
       expect(item.material, 'Bronze');
       expect(item.storageLocation, 'Box A');
       expect(item.itemCategory, WorldItemType.specialtyCollectible);
+    });
+
+    test('numeric strings become doubles and junk stays null', () {
+      final item = WorldItem.fromMap({
+        'item_type': 'medal',
+        'purchase_price': '12.50',
+        'estimated_value': '40',
+        'bullion_weight_oz': '1.25',
+        'bullion_purity': '0.999',
+        'spot_value_at_entry': 'not-a-number',
+      }, id: 'medal-numbers');
+      expect(item.purchasePrice, 12.50);
+      expect(item.estimatedValue, 40);
+      expect(item.bullionWeightOz, 1.25);
+      expect(item.bullionPurity, 0.999);
+      expect(item.spotValueAtEntry, isNull);
     });
 
     testWidgets('medal detail shows the note, chips, and invoice sentence', (tester) async {
@@ -238,10 +293,56 @@ void main() {
         home: Scaffold(body: ProvenanceTab(coin: coin, skipFirestoreRefresh: true)),
       ));
       expect(find.text('Added on $_added via photo'), findsOneWidget);
+
+      final fastSave = CoinModel.fromMap({
+        'save_path': 'photo_id_fast_save',
+        'Added': _addedOn,
+        'Year': '1793',
+        'Denomination': 'Cent',
+      }, 'photo-fast');
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: ProvenanceTab(coin: fastSave, skipFirestoreRefresh: true)),
+      ));
+      expect(find.text('Added on $_added via photo'), findsOneWidget);
     });
   });
 
   group('user photo precedence', () {
+    test('a data uri plus gcs shows the user photo, and a thumbnail alone does too', () {
+      const dataUri = 'data:image/jpeg;base64,/9j/thumb';
+      final both = {
+        'Year': '1793',
+        'Denomination': 'Cent',
+        'image_url_obverse': dataUri,
+        'image_url_obverse_gcs': _userObv,
+      };
+      final selected = CoinPicturePicker.select(both, referenceResult: _catalog);
+      expect(selected.hasUserObverse, isTrue);
+      expect(selected.primaryObverseUrl, _userObv);
+      expect(selected.isUnownedUserUpload, isFalse);
+
+      final thumbOnly = {
+        'Year': '1793',
+        'Denomination': 'Cent',
+        'image_url_obverse': '/9j/rawthumb',
+      };
+      final thumb = CoinPicturePicker.select(thumbOnly, referenceResult: _catalog);
+      expect(thumb.hasUserObverse, isTrue);
+      expect(thumb.primaryObverseUrl, startsWith('data:image/jpeg;base64,'));
+      expect(thumb.isUnownedUserUpload, isFalse);
+    });
+
+    test('an unowned https url with no gcs still fails closed', () {
+      final sel = CoinPicturePicker.select({
+        'Year': '1964',
+        'Denomination': 'Half Dollar',
+        'image_url_reverse': 'https://evil.example/users/rev.jpg',
+      });
+      expect(sel.isUnownedUserUpload, isTrue);
+      expect(sel.primaryObverseUrl, anyOf(isNull, isEmpty));
+      expect(sel.primaryReverseUrl, anyOf(isNull, isEmpty));
+    });
+
     test('photo id gcs beats a catalog pair, including front-only', () {
       final photo = {
         'Year': '1793',
@@ -469,23 +570,82 @@ void main() {
       }
     });
 
-    test('a non-photo range is a dash and does not concatenate', () {
+    test('a non-photo range shows both ends and counts the low end', () {
       final coin = {
         'item_type': 'coin',
         'AI Estimated Value': r'$12,000 - $18,000',
         'greysheetBid': 50,
       };
-      expect(CollectionValuationLabel.fromMap(coin).amountText, '—');
-      expect(CollectionValuationLabel.countableAmount(coin), 0);
-      expect(totalsOf([coin]).portfolioValue, 0);
+      final label = CollectionValuationLabel.fromMap(coin);
+      expect(label.amountText, r'$12,000.00–$18,000.00');
+      expect(label.isAiEstimate, isTrue);
+      expect(CollectionValuationLabel.countableAmount(coin), 12000);
+      expect(totalsOf([coin]).portfolioValue, 12000);
+      expect(totalsOf([coin]).portfolioValue, isNot(1200018000));
       final estate = CollectionValuationLabel.estateCountableFmv(
         source: '',
         savePath: '',
         cpgRetail: 0,
         aiEstimatedValue: r'$12,000 - $18,000',
       );
-      expect(estate, 0);
+      expect(estate, 12000);
       expect(estate, isNot(1200018000));
+    });
+
+    test('cpgRetail 250 counts when cpg_retail is zero', () {
+      final coin = {
+        'item_type': 'coin',
+        'cpg_retail': 0,
+        'cpgRetail': 250,
+        'AI Estimated Value': r'$15,000',
+      };
+      expect(CollectionValuationLabel.positiveCpg(coin), 250);
+      expect(CollectionValuationLabel.fromMap(coin).amountText, r'$250.00');
+      expect(CollectionValuationLabel.countableAmount(coin), 250);
+      expect(CoinModel.fromMap(coin, 'cpg-sibling').cpgRetail, 250);
+    });
+
+    test('one resolver: range, photo id, sibling key, junk, and the cap', () {
+      final range = {
+        'AI Estimated Value': r'$15 - $25',
+      };
+      final rangeLabel = CollectionValuationLabel.fromMap(range);
+      expect(rangeLabel.amountText, r'$15.00–$25.00');
+      expect(rangeLabel.isAiEstimate, isTrue);
+      expect(CollectionValuationLabel.countableAmount(range), 15);
+
+      final photoRange = {
+        'source': 'AI Photo Identifier',
+        'AI Estimated Value': r'$15 - $25',
+      };
+      expect(CollectionValuationLabel.fromMap(photoRange).amountText, '—');
+      expect(CollectionValuationLabel.countableAmount(photoRange), 0);
+
+      final siblings = {
+        'AI Estimated Value': 'Pending',
+        'ai_value': r'$20',
+        'estimated_value': r'$99',
+      };
+      final siblingLabel = CollectionValuationLabel.fromMap(siblings);
+      expect(siblingLabel.amountText, r'$20.00');
+      expect(siblingLabel.isAiEstimate, isTrue);
+      expect(CollectionValuationLabel.countableAmount(siblings), 20);
+      expect(CollectionValuationLabel.firstValidAiRaw(siblings), siblingLabel.amountText);
+
+      final about = {'AI Estimated Value': r'about $50'};
+      expect(CollectionValuationLabel.fromMap(about).amountText, r'~$50.00');
+      expect(CollectionValuationLabel.countableAmount(about), 50);
+      final tilde = {'AI Estimated Value': r'~$50'};
+      expect(CollectionValuationLabel.fromMap(tilde).amountText, r'~$50.00');
+      expect(CollectionValuationLabel.countableAmount(tilde), 50);
+
+      final junk = {'AI Estimated Value': r'Approximately $15,000'};
+      expect(CollectionValuationLabel.fromMap(junk).amountText, '—');
+      expect(CollectionValuationLabel.countableAmount(junk), 0);
+
+      final capped = {'AI Estimated Value': r'$150,000'};
+      expect(CollectionValuationLabel.fromMap(capped).amountText, '—');
+      expect(CollectionValuationLabel.countableAmount(capped), 0);
     });
 
     test('a clean non-photo estimate still displays and adds', () {

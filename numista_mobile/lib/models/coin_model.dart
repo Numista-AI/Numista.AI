@@ -350,7 +350,7 @@ class CoinModel {
       greysheetGsid: data['greysheetGsid']?.toString() ?? data['greysheet_gsid']?.toString() ?? '',
       greysheetBid: _parseDouble(data['greysheet_bid'] ?? data['greysheetBid']),
       greysheetAsk: _parseDouble(data['greysheet_ask'] ?? data['greysheetAsk']),
-      cpgRetail: _parseDouble(data['cpg_retail'] ?? data['cpgRetail']),
+      cpgRetail: CollectionValuationLabel.positiveCpg(data),
       pcgsValue: _parseDouble(data['pcgs_value'] ?? data['pcgsVal']),
       ngcValue: _parseDouble(data['ngc_value'] ?? data['ngcVal']),
       blueBookValue: _parseDouble(data['blue_book_value'] ?? data['blueBookVal']),

@@ -348,20 +348,20 @@ class WorldItem {
       denomination:             _worldAlias(d, const ['denomination', 'Denomination']),
       material:                 _worldAlias(d, const ['material', 'Material', 'Metal Content']),
       condition:                _worldAlias(d, const ['condition', 'Condition']),
-      purchasePrice:            (d['purchase_price'] as num?)?.toDouble(),
+      purchasePrice:            _worldDouble(d['purchase_price']),
       datePurchased:            readRecordDate(d['date_purchased']),
       purchasedFrom:            _worldText(d['purchased_from']),
-      estimatedValue:           (d['estimated_value'] as num?)?.toDouble(),
+      estimatedValue:           _worldDouble(d['estimated_value']),
       storageLocation:          _worldAlias(d, const ['storage_location', 'Storage Location']),
       notes:                    _worldAlias(d, const ['notes', 'Notes', 'Personal Notes', 'Personal Notes I']),
       source:                   _worldText(d['source']),
       sourceFile:               _worldText(d['source_file']),
       importBatch:              _worldAlias(d, const ['import_batch', 'import_session_id']),
       addedAt:                  readRecordDate(d['Added'] ?? d['timestamp']),
-      bullionWeightOz:          (d['bullion_weight_oz'] as num?)?.toDouble(),
-      bullionPurity:            (d['bullion_purity'] as num?)?.toDouble(),
+      bullionWeightOz:          _worldDouble(d['bullion_weight_oz']),
+      bullionPurity:            _worldDouble(d['bullion_purity']),
       bullionMetal:             _worldOptional(d['bullion_metal']),
-      spotValueAtEntry:         (d['spot_value_at_entry'] as num?)?.toDouble(),
+      spotValueAtEntry:         _worldDouble(d['spot_value_at_entry']),
       imageObverse:             _worldOptional(d['image_obverse']),
       imageReverse:             _worldOptional(d['image_reverse']),
       createdAt:                readRecordDate(d['created_at']),
@@ -400,6 +400,17 @@ String _worldText(dynamic raw) {
 String? _worldOptional(dynamic raw) {
   final text = _worldText(raw);
   return text.isEmpty ? null : text;
+}
+
+/// A number, a numeric string, or null. A non-numeric string does not throw.
+double? _worldDouble(dynamic raw) {
+  if (raw == null || raw is bool) return null;
+  if (raw is num) return raw.toDouble();
+  final text = raw.toString().trim();
+  if (text.isEmpty) return null;
+  final match = RegExp(r'^\$?\s*(-?\d+(?:,\d{3})*(?:\.\d+)?)$').firstMatch(text);
+  if (match == null) return null;
+  return double.tryParse(match.group(1)!.replaceAll(',', ''));
 }
 
 String _worldAlias(Map<String, dynamic> data, List<String> keys, {bool stripDotZero = false}) {

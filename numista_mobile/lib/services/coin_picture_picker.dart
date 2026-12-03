@@ -266,25 +266,30 @@ class CoinPicturePicker {
     final rawRev = extractUserStorageUrl(data, isObverse: false);
     final userUploaded = !ignoreUserPhotos &&
         CanonicalMintAssetService.hasUserUploadedPhotos(data);
+    final userObv = ignoreUserPhotos ? null : userDisplayUrl(data, isObverse: true);
+    final userRev = ignoreUserPhotos ? null : userDisplayUrl(data, isObverse: false);
 
-    // An unowned URL on the distinctive side still fails closed. That check
-    // stays ahead of the user-photo win so a third-party link is not shown.
+    // Fail closed only when the distinctive side has no user photo and the
+    // URL sitting there is an unowned https link. A data URI or `_gcs` on
+    // that side is the user photo and is shown.
     if (!ignoreUserPhotos && userUploaded) {
-      final preferredRaw = prefSide == 'obverse' ? rawObv : rawRev;
-      if (preferredRaw.isNotEmpty && !isOwnedStorageUrl(preferredRaw)) {
-        return CoinPictureSelection(
-          preferredSide: prefSide,
-          isUnownedUserUpload: true,
-          needsReferenceFetch: false,
-        );
+      final preferredUser = prefSide == 'obverse' ? userObv : userRev;
+      final preferredHasUser = preferredUser != null && preferredUser.isNotEmpty;
+      if (!preferredHasUser) {
+        final preferredRaw = prefSide == 'obverse' ? rawObv : rawRev;
+        if (preferredRaw.isNotEmpty && !isOwnedStorageUrl(preferredRaw)) {
+          return CoinPictureSelection(
+            preferredSide: prefSide,
+            isUnownedUserUpload: true,
+            needsReferenceFetch: false,
+          );
+        }
       }
     }
 
     // A present user photo wins on that side. The empty side stays empty so
     // a catalog fill cannot paint a pair-wide reference caption.
     if (!ignoreUserPhotos) {
-      final userObv = userDisplayUrl(data, isObverse: true);
-      final userRev = userDisplayUrl(data, isObverse: false);
       if ((userObv != null && userObv.isNotEmpty) || (userRev != null && userRev.isNotEmpty)) {
         final String? cardUrl;
         if (prefSide == 'obverse') {
@@ -305,13 +310,15 @@ class CoinPicturePicker {
       }
     }
 
-    String? userObv;
-    String? userRev;
+    String? legacyObv;
+    String? legacyRev;
     bool isUnownedUser = false;
 
     if (userUploaded) {
       final preferredRaw = prefSide == 'obverse' ? rawObv : rawRev;
-      if (preferredRaw.isNotEmpty && !isOwnedStorageUrl(preferredRaw)) {
+      final preferredUser = prefSide == 'obverse' ? userObv : userRev;
+      final preferredHasUser = preferredUser != null && preferredUser.isNotEmpty;
+      if (!preferredHasUser && preferredRaw.isNotEmpty && !isOwnedStorageUrl(preferredRaw)) {
         return CoinPictureSelection(
           preferredSide: prefSide,
           isUnownedUserUpload: true,
@@ -320,19 +327,19 @@ class CoinPicturePicker {
       }
       if (rawObv.isNotEmpty) {
         if (isOwnedStorageUrl(rawObv)) {
-          userObv = rawObv;
+          legacyObv = rawObv;
         } else {
           isUnownedUser = true;
         }
       }
       if (rawRev.isNotEmpty) {
         if (isOwnedStorageUrl(rawRev)) {
-          userRev = rawRev;
+          legacyRev = rawRev;
         } else {
           isUnownedUser = true;
         }
       }
-      if (isUnownedUser && userObv == null && userRev == null) {
+      if (isUnownedUser && legacyObv == null && legacyRev == null && userObv == null && userRev == null) {
         return CoinPictureSelection(
           preferredSide: prefSide,
           isUnownedUserUpload: true,
@@ -370,8 +377,10 @@ class CoinPicturePicker {
         ? referenceResult.reverseUrl
         : null;
 
-    final finalObv = userObv ?? canonObv ?? directObv ?? refObv;
-    final finalRev = userRev ?? canonRev ?? directRev ?? refRev;
+    final chosenObv = userObv ?? legacyObv;
+    final chosenRev = userRev ?? legacyRev;
+    final finalObv = chosenObv ?? canonObv ?? directObv ?? refObv;
+    final finalRev = chosenRev ?? canonRev ?? directRev ?? refRev;
 
     // Card URL based on distinctiveSide — no subject guard blocking obverse!
     String? cardUrl;
@@ -382,7 +391,7 @@ class CoinPicturePicker {
     }
 
     final needsRef = (finalObv == null || finalRev == null) &&
-        !(userObv != null && userRev != null) &&
+        !(chosenObv != null && chosenRev != null) &&
         !(canonObv != null && canonRev != null);
 
     return CoinPictureSelection(
@@ -390,8 +399,8 @@ class CoinPicturePicker {
       primaryReverseUrl: finalRev,
       preferredCardUrl: cardUrl,
       preferredSide: prefSide,
-      hasUserObverse: userObv != null,
-      hasUserReverse: userRev != null,
+      hasUserObverse: chosenObv != null,
+      hasUserReverse: chosenRev != null,
       needsReferenceFetch: needsRef,
       isUnownedUserUpload: false,
       referenceObverseUrl: refObv ?? canonObv,
