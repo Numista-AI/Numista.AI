@@ -336,7 +336,7 @@ class WorldItem {
       id:                       id,
       itemCategory:             worldItemCategoryFromType(d['item_type']),
       aiIdentification:         _worldText(d['ai_identification']),
-      aiConfidence:             (d['ai_confidence'] as num?)?.toDouble() ?? 0.0,
+      aiConfidence:             _worldDouble(d['ai_confidence']) ?? 0.0,
       aiConfidenceFlagged:      d['ai_confidence_flagged'] == true,
       numistaId:                _worldOptional(d['numista_id']),
       numistaTitle:             _worldOptional(d['numista_title']),

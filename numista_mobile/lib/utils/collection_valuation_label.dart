@@ -1,7 +1,6 @@
 import 'package:intl/intl.dart' as intl;
 
 import '../services/coin_data_normalizer.dart';
-import 'collection_item_labels.dart';
 
 /// One collection-value label for every surface.
 ///
@@ -30,14 +29,12 @@ class CollectionValuationLabel {
   static final intl.NumberFormat _fmt =
       intl.NumberFormat.currency(symbol: r'$', decimalDigits: 2);
 
-  /// Photo ID identify/save. Only a positive CPG retail amount is countable.
-  /// A source whose provenance method is `photo` counts, including
-  /// `AI Photo Identifier`, `photo_id`, and `photo`.
+  /// Photo ID identify/save. Same set as the Estate PDF helper:
+  /// source exactly `AI Photo Identifier`, or save_path `photo_id_fast_save`.
   static bool isPhotoIdRecord(Map<String, dynamic> data) {
     final source = (data['source'] ?? '').toString().trim();
     final savePath = (data['save_path'] ?? data['savePath'] ?? '').toString().trim();
-    if (savePath == 'photo_id_fast_save') return true;
-    return provenanceMethodLabel(source) == 'photo';
+    return source == 'AI Photo Identifier' || savePath == 'photo_id_fast_save';
   }
 
   /// First CPG field above zero. `cpgRetail: 250` still counts when
@@ -125,6 +122,7 @@ class CollectionValuationLabel {
     if (raw == null) return null;
     var text = raw.toString().trim();
     if (text.isEmpty || CoinDataNormalizer.isZeroOrInvalidAiEstimate(text)) return null;
+    text = text.replaceFirst(RegExp(r'\s+USD$', caseSensitive: false), '').trim();
 
     var tilde = false;
     final about = RegExp(r'^about\s+', caseSensitive: false).firstMatch(text);

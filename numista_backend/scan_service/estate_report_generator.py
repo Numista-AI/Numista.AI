@@ -63,6 +63,10 @@ def parse_fmv(value_str: Any) -> float | None:
     if s in ('Pending', 'N/A', '', 'None', 'none', 'null', 'TBD', 'tbd', '—'):
         return None
 
+    # Same trailing-USD allowance as the Flutter AI resolver. The amount itself
+    # stays a strict parse below; this only removes a currency-code suffix.
+    s = re.sub(r'\s+USD$', '', s, flags=re.IGNORECASE).strip()
+
     # Strip currency symbols, commas, and whitespace
     cleaned = s.replace('$', '').replace(',', '').strip()
 

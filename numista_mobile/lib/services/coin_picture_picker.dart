@@ -315,16 +315,6 @@ class CoinPicturePicker {
     bool isUnownedUser = false;
 
     if (userUploaded) {
-      final preferredRaw = prefSide == 'obverse' ? rawObv : rawRev;
-      final preferredUser = prefSide == 'obverse' ? userObv : userRev;
-      final preferredHasUser = preferredUser != null && preferredUser.isNotEmpty;
-      if (!preferredHasUser && preferredRaw.isNotEmpty && !isOwnedStorageUrl(preferredRaw)) {
-        return CoinPictureSelection(
-          preferredSide: prefSide,
-          isUnownedUserUpload: true,
-          needsReferenceFetch: false,
-        );
-      }
       if (rawObv.isNotEmpty) {
         if (isOwnedStorageUrl(rawObv)) {
           legacyObv = rawObv;

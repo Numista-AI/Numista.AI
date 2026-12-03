@@ -226,12 +226,14 @@ void main() {
         'bullion_weight_oz': '1.25',
         'bullion_purity': '0.999',
         'spot_value_at_entry': 'not-a-number',
+        'ai_confidence': '0.85',
       }, id: 'medal-numbers');
       expect(item.purchasePrice, 12.50);
       expect(item.estimatedValue, 40);
       expect(item.bullionWeightOz, 1.25);
       expect(item.bullionPurity, 0.999);
       expect(item.spotValueAtEntry, isNull);
+      expect(item.aiConfidence, 0.85);
     });
 
     testWidgets('medal detail shows the note, chips, and invoice sentence', (tester) async {
@@ -330,6 +332,18 @@ void main() {
       expect(thumb.hasUserObverse, isTrue);
       expect(thumb.primaryObverseUrl, startsWith('data:image/jpeg;base64,'));
       expect(thumb.isUnownedUserUpload, isFalse);
+    });
+
+    test('a reverse-side data image thumbnail is the user photo', () {
+      const reverseThumb = 'data:image/jpeg;base64,/9j/revthumb';
+      final sel = CoinPicturePicker.select({
+        'Year': '1964',
+        'Denomination': 'Half Dollar',
+        'image_url_reverse': reverseThumb,
+      });
+      expect(sel.hasUserReverse, isTrue);
+      expect(sel.primaryReverseUrl, reverseThumb);
+      expect(sel.isUnownedUserUpload, isFalse);
     });
 
     test('an unowned https url with no gcs still fails closed', () {
@@ -646,6 +660,36 @@ void main() {
       final capped = {'AI Estimated Value': r'$150,000'};
       expect(CollectionValuationLabel.fromMap(capped).amountText, '—');
       expect(CollectionValuationLabel.countableAmount(capped), 0);
+    });
+
+    test('a trailing USD suffix still shows and counts', () {
+      final fifty = {'AI Estimated Value': r'$50 USD'};
+      expect(CollectionValuationLabel.fromMap(fifty).amountText, r'$50.00');
+      expect(CollectionValuationLabel.fromMap(fifty).isAiEstimate, isTrue);
+      expect(CollectionValuationLabel.countableAmount(fifty), 50);
+
+      final decimal = {'AI Estimated Value': r'$1,250.50 usd'};
+      expect(CollectionValuationLabel.fromMap(decimal).amountText, r'$1,250.50');
+      expect(CollectionValuationLabel.countableAmount(decimal), 1250.50);
+
+      final tilde = {'AI Estimated Value': r'~$50 USD'};
+      expect(CollectionValuationLabel.fromMap(tilde).amountText, r'~$50.00');
+      expect(CollectionValuationLabel.countableAmount(tilde), 50);
+
+      final range = {'AI Estimated Value': r'$15 - $25 USD'};
+      expect(CollectionValuationLabel.fromMap(range).amountText, r'$15.00–$25.00');
+      expect(CollectionValuationLabel.countableAmount(range), 15);
+
+      final capped = {'AI Estimated Value': r'$150,000 USD'};
+      expect(CollectionValuationLabel.fromMap(capped).amountText, '—');
+      expect(CollectionValuationLabel.countableAmount(capped), 0);
+
+      final photo = {
+        'source': 'AI Photo Identifier',
+        'AI Estimated Value': r'$50 USD',
+      };
+      expect(CollectionValuationLabel.fromMap(photo).amountText, '—');
+      expect(CollectionValuationLabel.countableAmount(photo), 0);
     });
 
     test('a clean non-photo estimate still displays and adds', () {

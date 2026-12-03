@@ -14,7 +14,7 @@ if scan_service_dir not in sys.path:
 from unittest.mock import MagicMock
 
 from collection_inventory import expand_collection_inventory
-from estate_report_generator import build_collection_summary, select_coin_fmv, _positive_cpg
+from estate_report_generator import build_collection_summary, parse_fmv, select_coin_fmv, _positive_cpg
 
 
 def test_unconfirmed_photo_id_does_not_fall_through():
@@ -50,6 +50,12 @@ def test_photo_id_positive_cpg_counts():
     }
     assert select_coin_fmv(by_retail) == 250
     assert select_coin_fmv(by_snake) == 80
+
+
+def test_trailing_usd_is_stripped_before_the_amount_parse():
+    assert parse_fmv("$50 USD") == 50.0
+    assert parse_fmv("$1,250.50 usd") == 1250.50
+    assert parse_fmv("$15 - $25 USD") == 20.0
 
 
 def test_non_photo_id_clean_ai_still_parses():
