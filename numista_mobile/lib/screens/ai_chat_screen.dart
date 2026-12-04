@@ -13,6 +13,7 @@ import '../models/coin_model.dart';
 import '../services/set_grouping_service.dart';
 import '../services/auth_service.dart';
 import '../services/wishlist_service.dart';
+import '../services/guest_seed_service.dart';
 import '../services/morgan_prefs.dart';
 import '../services/morgan_chat_context.dart';
 import '../services/tts_voice_service.dart';
@@ -21,6 +22,7 @@ import '../services/morgan_action_bus.dart';
 import '../services/morgan_screen_state_registry.dart';
 import '../services/morgan_proactive_rescue_observer.dart';
 import '../services/morgan_voice_confirmation_parser.dart';
+import '../widgets/morgan_intro_video.dart';
 import '../widgets/morgan_settings_panel.dart';
 import '../widgets/morgan_copilot_cards.dart';
 import '../constants.dart';
@@ -157,6 +159,8 @@ class _AiChatScreenState extends State<AiChatScreen> {
   bool _isUndoingGroup = false;
   MorganGateProposal? _activeGateProposal;
 
+  bool _showIntroVideo = false;
+
   // ── Morgan colour palette (WCAG AA/AAA >= 4.5:1 / >= 7.0:1) ───────────────
   Color get _bg => Theme.of(context).brightness == Brightness.dark ? Color(0xFF0B1220) : Color(0xFFF4F4F2);
   Color get _surf => Theme.of(context).brightness == Brightness.dark ? Color(0xFF162033) : Colors.white;
@@ -215,6 +219,7 @@ class _AiChatScreenState extends State<AiChatScreen> {
         if (mounted) _focusNode.requestFocus();
       });
     }
+    _loadIntroVideoVisibility();
   }
 
   @override
@@ -237,6 +242,20 @@ class _AiChatScreenState extends State<AiChatScreen> {
 
   void _onSttServiceChanged() {
     if (mounted) setState(() {});
+  }
+
+  Future<void> _loadIntroVideoVisibility() async {
+    final show = GuestSeedService.isBrowseDemoMode &&
+        !(await MorganPrefs.isIntroVideoSeen());
+    if (!mounted || !show) return;
+    setState(() => _showIntroVideo = true);
+  }
+
+  void _markIntroVideoSeen() {
+    MorganPrefs.markIntroVideoSeen().then((_) {
+      if (!mounted) return;
+      setState(() => _showIntroVideo = false);
+    });
   }
 
   Future<void> _executeGateProposalConfirm(MorganGateProposal proposal) async {
@@ -890,6 +909,20 @@ class _AiChatScreenState extends State<AiChatScreen> {
                     setState(() => _activeGateProposal = null);
                   },
                 ),
+
+                if (_showIntroVideo &&
+                    _messages.isEmpty &&
+                    !_isLoadingHistory &&
+                    !_isLoadingContext)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                    child: MorganIntroVideo(
+                      surface: MorganIntroVideoSurface.askMorgan,
+                      variant: MorganIntroVideoVariant.compact,
+                      onActivated: _markIntroVideoSeen,
+                      onDismiss: _markIntroVideoSeen,
+                    ),
+                  ),
 
                 // Suggestion pills (empty state)
                 if (_messages.isEmpty && !_isLoadingHistory && !_isLoadingContext)
