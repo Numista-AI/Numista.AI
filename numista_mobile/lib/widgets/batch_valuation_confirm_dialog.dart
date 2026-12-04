@@ -46,13 +46,26 @@ class BatchValuationConfirmDialog extends StatelessWidget {
     final bool nothingToDo = total <= 0;
     final bool noAllowanceLeft = !nothingToDo && !isUnlimited && remainingToday <= 0;
     final bool multiDay = !nothingToDo && !noAllowanceLeft && !isUnlimited && total > remainingToday;
+    final bool spendBlocked = preview.spendBlocked;
 
     late final String title;
     late final String body;
     late final String primaryLabel;
     late final bool canStart;
 
-    if (nothingToDo) {
+    final band = (preview.usdLow != null && preview.usdHigh != null)
+        ? 'Estimated AI cost for this run is about '
+            '\$${preview.usdLow!.toStringAsFixed(2)} to '
+            '\$${preview.usdHigh!.toStringAsFixed(2)} at Neon rates.'
+        : '';
+
+    if (spendBlocked && !nothingToDo) {
+      title = 'This Run Needs Approval';
+      body = '${preview.spendBlockMessage ?? 'This estimate would pass the daily AI spend cap. A founder override is required before this run can start.'}'
+          '${band.isEmpty ? '' : '\n\n$band'}';
+      primaryLabel = 'Got It';
+      canStart = false;
+    } else if (nothingToDo) {
       title = 'All Items Already Estimated';
       body =
           'Every coin and bill in your collection already has an estimated value. '
@@ -76,7 +89,8 @@ class BatchValuationConfirmDialog extends StatelessWidget {
           '(${_minutesLabel(preview.estimatedMinutesToday)}).\n\n'
           "When today's allowance is reached, estimating will pause automatically. "
           'Your remaining $remainingLater ${_itemsWord(remainingLater)} will stay untouched '
-          'and ready to continue tomorrow.';
+          'and ready to continue tomorrow.'
+          '${band.isEmpty ? '' : '\n\n$band'}';
       primaryLabel = 'Estimate $fitsToday Today';
       canStart = true;
     } else {
@@ -88,7 +102,8 @@ class BatchValuationConfirmDialog extends StatelessWidget {
               '($remainingToday left today, ${_minutesLabel(preview.estimatedMinutesToday)}).';
       body =
           'We found $total ${_itemsWord(total)} in your collection without an estimated value.\n\n'
-          '$allowanceNote Already-priced items will be skipped.';
+          '$allowanceNote Already-priced items will be skipped.'
+          '${band.isEmpty ? '' : '\n\n$band'}';
       primaryLabel = 'Start Estimating';
       canStart = true;
     }

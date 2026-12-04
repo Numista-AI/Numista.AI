@@ -421,7 +421,8 @@ def extract_cert_from_image(
     Returns a dict with keys: cert_number, grader, confidence, message,
     year, denomination, grade, mint, variety.
     """
-    model_name = model or MODEL_FLASH
+    from config import DEFAULT_VISION_MODEL, generate_with_fallback
+    model_name = model or DEFAULT_VISION_MODEL
     try:
         _scan_client = _genai.Client(
             vertexai=True,
@@ -459,9 +460,11 @@ def extract_cert_from_image(
         image_part = _genai_types.Part.from_bytes(data=image_bytes, mime_type=mime_type)
 
         def _call_model():
-            return _scan_client.models.generate_content(
-                model=model_name,
+            return generate_with_fallback(
+                _scan_client,
+                [model_name],
                 contents=[prompt, image_part],
+                feature="vision",
                 config=_genai_types.GenerateContentConfig(
                     response_mime_type="application/json",
                     max_output_tokens=1024,

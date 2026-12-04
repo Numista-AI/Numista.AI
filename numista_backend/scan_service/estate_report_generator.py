@@ -545,6 +545,7 @@ def generate_ai_narrative(
     state_rules: dict,
     mode: str,
     report_request: dict | None = None,
+    db_client=None,
 ) -> dict:
     """
     Call Gemini to generate professional narrative sections for the estate report.
@@ -631,18 +632,34 @@ or jewelry buyers, and how to track bullion spot prices."
 Return ONLY valid JSON. No markdown, no explanation, no preamble."""
 
     try:
-        response = client.models.generate_content(
-            model=model,
-            contents=[types.Part.from_text(text=prompt)],
-            config=types.GenerateContentConfig(
+        import os as _os
+        try:
+            import gemini_spend_guard as _spend
+        except ImportError:
+            from services import gemini_spend_guard as _spend
+
+        def _estate_config(model_id):
+            return types.GenerateContentConfig(
                 max_output_tokens=2048,
                 response_mime_type='application/json',
                 thinking_config=(
                     types.ThinkingConfig(thinking_level="medium")
-                    if str(model or "").strip().lower().startswith("gemini-4-")
+                    if str(model_id or "").strip().lower().startswith("gemini-4-")
                     else None
                 ),
-            ),
+            )
+
+        response = _spend.run_guarded_chain(
+            client,
+            [
+                model,
+                _os.getenv("MID_FALLBACK_MODEL", "gemini-4-hydrogen"),
+                _os.getenv("GEMINI_LITE_MODEL", "gemini-3.5-flash-lite"),
+            ],
+            contents=[types.Part.from_text(text=prompt)],
+            config_for=_estate_config,
+            feature="pro",
+            db_client=db_client,
         )
         raw = response.candidates[0].content.parts[0].text.strip()
         # Strip markdown fences if model adds them despite instruction
@@ -653,6 +670,8 @@ Return ONLY valid JSON. No markdown, no explanation, no preamble."""
         return narrative
 
     except Exception as exc:
+        if type(exc).__name__ == "GeminiSpendCapExceeded":
+            raise
         log.error(f'[estate] Gemini narrative generation failed: {exc}')
         return _fallback_narrative(collection_summary, state_rules, mode)
 
@@ -798,7 +817,7 @@ async def generate_estate_report(
     narrative = await loop.run_in_executor(
         None,
         generate_ai_narrative,
-        client, model, summary, state_rules, mode, report_request,
+        client, model, summary, state_rules, mode, report_request, db,
     )
 
     # ── Generate QR code for attorney access page ──────────────────────────────

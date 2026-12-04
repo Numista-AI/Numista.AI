@@ -58,7 +58,7 @@ def analyze_variety_crop(base64_image: str, year: str = "", mint_mark: str = "",
     try:
         from google import genai
         from google.genai import types
-        from config import GEMINI_FLASH_MODEL, gemini4_thinking_config
+        from config import GEMINI_ACCURACY_MODEL, gemini4_thinking_config, generate_with_fallback
 
         client = genai.Client(
             vertexai=True,
@@ -93,16 +93,18 @@ def analyze_variety_crop(base64_image: str, year: str = "", mint_mark: str = "",
         import base64
         raw_bytes = base64.b64decode(image_bytes)
 
-        response = client.models.generate_content(
-            model=GEMINI_FLASH_MODEL,
+        response = generate_with_fallback(
+            client,
+            [GEMINI_ACCURACY_MODEL],
             contents=[
                 types.Part.from_bytes(data=raw_bytes, mime_type="image/jpeg"),
                 prompt
             ],
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
-                thinking_config=gemini4_thinking_config(GEMINI_FLASH_MODEL, "low"),
+                thinking_config=gemini4_thinking_config(GEMINI_ACCURACY_MODEL, "low"),
             ),
+            feature="vision",
         )
 
         text_out = response.text.strip()

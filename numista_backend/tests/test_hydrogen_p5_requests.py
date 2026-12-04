@@ -126,6 +126,7 @@ def assert_hydrogen_wire_request(
 
 def test_gemini4_thinking_config_helper():
     assert backend_config.is_gemini4_model("gemini-4-hydrogen") is True
+    assert backend_config.is_gemini4_model("gemini-4-neon") is True
     assert backend_config.is_gemini4_model("gemini-4-argon") is True
     assert backend_config.is_gemini4_model("gemini-3.8-flash") is False
     assert backend_config.is_gemini4_model("gemini-3.5-flash-lite") is False
@@ -159,8 +160,36 @@ def test_ai_routes_hydrogen_and_lite_fallback(monkeypatch):
     )
     assert text == "fallback ok"
     assert len(captured) == 2
-    assert_hydrogen_wire_request(captured[0], expected_model="gemini-4-hydrogen", expect_thinking=True)
-    assert_hydrogen_wire_request(captured[1], expected_model="gemini-3.5-flash-lite", expect_thinking=False)
+    assert_hydrogen_wire_request(captured[0], expected_model="gemini-4-neon", expect_thinking=True)
+    assert_hydrogen_wire_request(captured[1], expected_model="gemini-4-hydrogen", expect_thinking=True)
+
+
+def test_chat_three_rung_fallback_reaches_lite(monkeypatch):
+    from routes import ai_routes
+
+    captured: List[httpx.Request] = []
+    client = make_recording_client(
+        captured,
+        response_sequence=[
+            (503, {"error": {"code": 503, "message": "unavailable"}}),
+            (503, {"error": {"code": 503, "message": "unavailable"}}),
+            (
+                200,
+                {
+                    "candidates": [
+                        {"content": {"role": "model", "parts": [{"text": "lite ok"}]}}
+                    ]
+                },
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_routes, "genai_client", client)
+    text = ai_routes.call_chat_model_with_fallback("You are Morgan.", "Ping")
+    assert text == "lite ok"
+    assert len(captured) == 3
+    assert_hydrogen_wire_request(captured[0], expected_model="gemini-4-neon", expect_thinking=True)
+    assert_hydrogen_wire_request(captured[1], expected_model="gemini-4-hydrogen", expect_thinking=True)
+    assert_hydrogen_wire_request(captured[2], expected_model="gemini-3.5-flash-lite", expect_thinking=False)
 
 
 def test_emergency_rollback_model_omits_thinking_config():
@@ -268,8 +297,8 @@ def test_deep_dive_thought_signature_round_trip(monkeypatch):
     )
     assert resp.status_code == 200
     assert len(captured) == 2
-    assert_hydrogen_wire_request(captured[0], expected_model="gemini-4-hydrogen")
-    turn2_payload = assert_hydrogen_wire_request(captured[1], expected_model="gemini-4-hydrogen")
+    assert_hydrogen_wire_request(captured[0], expected_model="gemini-4-neon")
+    turn2_payload = assert_hydrogen_wire_request(captured[1], expected_model="gemini-4-neon")
     assert turn2_payload["contents"][1]["parts"][1]["thoughtSignature"] == "c2lnX3Rlc3RfMTIz"
     assert turn2_payload["contents"][2]["parts"][0]["functionResponse"]["name"] == "get_coin_details"
 

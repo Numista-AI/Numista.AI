@@ -10,7 +10,7 @@ from firebase_admin import credentials, firestore, initialize_app, _apps
 # Configuration
 PROJECT_ID = "studio-9101802118-8c9a8"
 GEMINI_LOCATION = os.environ.get("GEMINI_LOCATION", "global")
-PRIMARY_MODEL = os.getenv("GEMINI_FLASH_MODEL", "gemini-4-hydrogen")
+PRIMARY_MODEL = os.getenv("GEMINI_ACCURACY_MODEL", "gemini-4-neon")
 DB_PATH = os.path.join("database", "numista_coins.db")
 COINS_JSON = "definitive_catalog_full.json"
 BANKNOTES_JSON = "banknotes_expanded.json"
@@ -332,9 +332,12 @@ For each medal, you must return a JSON object with these exact keys:
 Your output MUST be a valid JSON array of objects. Do not wrap the JSON output in markdown ```json or ``` code blocks.
 """
     try:
-        response = genai_client.models.generate_content(
-            model=PRIMARY_MODEL,
+        from config import generate_with_fallback
+        response = generate_with_fallback(
+            genai_client,
+            [PRIMARY_MODEL],
             contents=[genai_types.Part.from_text(text=prompt)],
+            feature="catalog",
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
                 thinking_config=(
@@ -342,7 +345,7 @@ Your output MUST be a valid JSON array of objects. Do not wrap the JSON output i
                     if str(PRIMARY_MODEL).strip().lower().startswith("gemini-4-")
                     else None
                 ),
-            )
+            ),
         )
         raw_text = response.text.strip()
         medals = json.loads(raw_text)

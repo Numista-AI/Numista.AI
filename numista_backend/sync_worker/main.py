@@ -785,19 +785,33 @@ Extract the following fields and return as a JSON object:
 Ensure the output is valid JSON. Do not wrap in markdown blocks.
 """
         try:
-            sync_model = os.getenv("GEMINI_FLASH_MODEL", "gemini-4-hydrogen")
-            sync_thinking = (
-                genai_types.ThinkingConfig(thinking_level="low")
-                if str(sync_model).strip().lower().startswith("gemini-4-")
-                else None
-            )
-            response = genai_client.models.generate_content(
-                model=sync_model,
-                contents=[genai_types.Part.from_text(text=prompt)],
-                config=genai_types.GenerateContentConfig(
+            try:
+                import gemini_spend_guard as _spend
+            except ImportError:
+                from services import gemini_spend_guard as _spend
+            sync_model = os.getenv("GEMINI_ACCURACY_MODEL", "gemini-4-neon")
+
+            def _sync_config(model_id):
+                return genai_types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    thinking_config=sync_thinking,
+                    thinking_config=(
+                        genai_types.ThinkingConfig(thinking_level="low")
+                        if str(model_id).strip().lower().startswith("gemini-4-")
+                        else None
+                    ),
                 )
+
+            response = _spend.run_guarded_chain(
+                genai_client,
+                [
+                    sync_model,
+                    os.getenv("MID_FALLBACK_MODEL", os.getenv("GEMINI_FLASH_MODEL", "gemini-4-hydrogen")),
+                    os.getenv("GEMINI_LITE_MODEL", "gemini-3.5-flash-lite"),
+                ],
+                contents=[genai_types.Part.from_text(text=prompt)],
+                config_for=_sync_config,
+                feature="catalog",
+                db_client=db,
             )
             raw_text = response.text.strip()
             item = json.loads(raw_text)
@@ -830,6 +844,8 @@ Ensure the output is valid JSON. Do not wrap in markdown blocks.
                 log.info("  Product already exists in reference catalog.")
                 
         except Exception as e:
+            if type(e).__name__ == "GeminiSpendCapExceeded":
+                raise
             log.error("  Error evaluating product: %s", e)
             
     if delta_found:

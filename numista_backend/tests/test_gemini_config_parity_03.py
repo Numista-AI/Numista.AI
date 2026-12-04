@@ -25,8 +25,12 @@ def test_verify_sa_key_uses_global_location_and_valid_key_name() -> None:
 
 def test_ingestion_config_derives_from_backend_config() -> None:
     """S3-02: ingestion_config mirrors config/__init__.py and preserves FALLBACK_PRO_MODEL == gemini-4-hydrogen."""
-    assert ingestion_config.CLASSIFIER_MODEL == backend_config.GEMINI_FLASH_MODEL
+    assert ingestion_config.CLASSIFIER_MODEL == backend_config.GEMINI_ACCURACY_MODEL
+    assert ingestion_config.CLASSIFIER_MODEL == "gemini-4-neon"
     assert ingestion_config.EXTRACTION_MODEL == backend_config.GEMINI_PRO_MODEL
+    assert ingestion_config.EXTRACTION_MODEL == "gemini-4-neon"
+    assert backend_config.VALUATION_MODEL == "gemini-4-neon"
+    assert backend_config.GEMINI_PRO_MODEL == "gemini-4-neon"
     assert ingestion_config.FALLBACK_FLASH_MODEL == backend_config.GEMINI_LITE_MODEL
     assert ingestion_config.FALLBACK_PRO_MODEL == backend_config.GEMINI_FLASH_MODEL
     assert ingestion_config.FALLBACK_PRO_MODEL == "gemini-4-hydrogen"

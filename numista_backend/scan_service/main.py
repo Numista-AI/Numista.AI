@@ -49,6 +49,10 @@ from flask_limiter.util import get_remote_address
 from google import genai
 from google.genai import types
 from google.cloud import firestore
+try:
+    import gemini_spend_guard as _spend
+except ImportError:
+    from services import gemini_spend_guard as _spend
 from estate_state_rules import STATE_RULES
 import firebase_admin
 from firebase_admin import auth as fb_auth
@@ -182,18 +186,22 @@ limiter = Limiter(
 
 # ── Model config ───────────────────────────────────────────────────────────────────
 # Per official deprecation schedule November 13, 2026:
-#   gemini-4-hydrogen  Released November 12, 2026. NO shutdown announced.
-#                      Primary workhorse model for document/checklist parsing.
-#                      Requires location='global' on Vertex AI.
-#   gemini-4-argon     Released October 13, 2026. NO shutdown announced.
-#                      High-reasoning model for estate reports.
+#   gemini-4-neon      Accuracy primary for checklist vision. Vertex location global only.
+#   gemini-4-hydrogen  Mid-fallback. Do not point Neon at us-central1.
+#   Retired Pro id     Retiring 15 Dec 2026. Pro default is Neon.
 PROJECT_ID = os.environ.get("GCP_PROJECT", "studio-9101802118-8c9a8")
 LOCATION   = os.environ.get("GCP_REGION",  "global")
-# MANDATORY: Before changing this model ID, you MUST read the latest deprecation schedule in: C:\Users\ericd\Documents\MyVertexProject\Gemini Deprecation Schedules
-MODEL      = os.getenv("GEMINI_FLASH_MODEL", "gemini-4-hydrogen")
-PRO_MODEL  = os.getenv("GEMINI_PRO_MODEL",   "gemini-4-argon")
+if str(LOCATION).strip().lower() == "us-central1":
+    raise RuntimeError("GCP_REGION=us-central1 is not valid for Gemini 4 Neon")
+MODEL      = os.getenv("DEFAULT_VISION_MODEL", os.getenv("GEMINI_ACCURACY_MODEL", "gemini-4-neon"))
+PRO_MODEL  = os.getenv("GEMINI_PRO_MODEL", "gemini-4-neon")
 
 client = genai.Client(vertexai=True, project=PROJECT_ID, location=LOCATION)
+
+
+@app.errorhandler(_spend.GeminiSpendCapExceeded)
+def _gemini_spend_cap(err):
+    return jsonify({"detail": err.detail}), 429
 
 
 def is_gemini4_model(model_id: str) -> bool:
@@ -443,19 +451,29 @@ def scan_checklist():
         coin_list=coin_list,
     )
 
-    # ── Call Gemini Vision (google-genai SDK) ─────────────────────────────────
-    response = client.models.generate_content(
-        model=MODEL,
+    # ── Call Gemini Vision (Neon, then Hydrogen, then Lite) with the shared meter ─
+    def _scan_config(model_id):
+        return types.GenerateContentConfig(
+            max_output_tokens=8192,
+            response_mime_type="application/json",
+            thinking_config=gemini4_thinking_config(model_id, "low"),
+        )
+
+    response = _spend.run_guarded_chain(
+        client,
+        [
+            MODEL,
+            os.getenv("MID_FALLBACK_MODEL", "gemini-4-hydrogen"),
+            os.getenv("GEMINI_LITE_MODEL", "gemini-3.5-flash-lite"),
+        ],
         contents=[
             types.Part.from_text(text=SYSTEM_PROMPT),
             types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
             types.Part.from_text(text=prompt),
         ],
-        config=types.GenerateContentConfig(
-            max_output_tokens=8192,
-            response_mime_type="application/json",
-            thinking_config=gemini4_thinking_config(MODEL, "low"),
-        ),
+        config_for=_scan_config,
+        feature="vision",
+        db_client=db,
     )
 
     raw    = response.candidates[0].content.parts[0].text
@@ -589,6 +607,8 @@ def generate_estate_report():
     except ValueError as ve:
         log.error(f'[estate] Input validation failure: {ve}')
         return jsonify({'error': str(ve)}), 400
+    except _spend.GeminiSpendCapExceeded:
+        raise
     except Exception as exc:
         log.error('[estate] High-density generation processes encountered a failure state.')
         return jsonify({'error': 'Report generation processing failed.'}), 500

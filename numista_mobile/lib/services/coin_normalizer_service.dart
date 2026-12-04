@@ -304,19 +304,30 @@ class CoinNormalizerService {
         '${jsonEncode(coinList)}';
 
     try {
-      final flashModel = AiConfig.flashModel;
-      final model = FirebaseAI.googleAI().generativeModel(
-        model: flashModel,
-        generationConfig: AiConfig.buildFlashGenerationConfig(
-          flashModel,
-          level: ThinkingLevel.low,
-          responseMimeType: 'application/json',
-        ),
-      );
-
-      final response = await model.generateContent([
-        Content.text(prompt),
-      ]);
+      dynamic response;
+      Object? lastError;
+      for (final modelId in [AiConfig.accuracyModel, AiConfig.flashModel]) {
+        try {
+          final model = FirebaseAI.googleAI().generativeModel(
+            model: modelId,
+            generationConfig: AiConfig.buildFlashGenerationConfig(
+              modelId,
+              level: ThinkingLevel.low,
+              responseMimeType: 'application/json',
+            ),
+          );
+          response = await model.generateContent([
+            Content.text(prompt),
+          ]);
+          lastError = null;
+          break;
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      if (response == null) {
+        throw lastError ?? Exception('Coin normalizer model call failed');
+      }
 
       final rawJson = response.text ?? '';
       if (rawJson.isEmpty) {
