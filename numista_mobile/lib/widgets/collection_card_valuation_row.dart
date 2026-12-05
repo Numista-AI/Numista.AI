@@ -97,6 +97,22 @@ class CollectionCardValuationRow extends StatelessWidget {
     return MeltValueService.parseFaceValue(trimmed, qty: 1);
   }
 
+  /// Resolves face value preferring the client denomination lookup over any stale stored `face_value` (D3).
+  static double resolveEffectiveFaceValue(Map<String, dynamic> data) {
+    if (!isUsOrigin(data)) return 0.0;
+    final rawDenom = (data['Denomination'] ?? data['denomination'] ?? '').toString().trim();
+    final lookup = resolveFaceValue(rawDenom);
+    if (lookup > 0.0) return lookup;
+
+    final rawStored = data['face_value'] ?? data['Face Value'] ?? data['faceValue'];
+    if (rawStored is num && rawStored.toDouble() > 0.0) return rawStored.toDouble();
+    if (rawStored != null) {
+      final parsed = double.tryParse(rawStored.toString().replaceAll(r'$', '').replaceAll(',', '').trim());
+      if (parsed != null && parsed > 0.0) return parsed;
+    }
+    return 0.0;
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;

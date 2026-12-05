@@ -43,6 +43,8 @@ class MorganCollectionContext {
 
   // ── Owner ────────────────────────────────────────────────────────────────
   final String userName;
+  final DateTime? staleSessionsBefore;
+  final String? valuationStateNote;
 
   const MorganCollectionContext({
     required this.totalCoins,
@@ -63,6 +65,8 @@ class MorganCollectionContext {
     required this.verifiedCount,
     required this.unverifiedCount,
     required this.userName,
+    this.staleSessionsBefore,
+    this.valuationStateNote,
   });
 
   bool get isEmpty => totalOwnedItems == 0 && totalCoins == 0;
@@ -126,7 +130,7 @@ INSTRUCTIONS & CONSTRAINTS:
   - If asked about a coin NOT in their collection, state clearly: "That coin is not in your collection yet. Would you like to start your collection by adding it now?"
   - Use this collection data to answer any questions about their specific coins.
   - When asked "what is my most valuable coin?" use the TOP COINS list above.
-  - You are warm, patient, and direct — like a trusted friend who happens to be a coin expert.''';
+  - You are warm, patient, and direct — like a trusted friend who happens to be a coin expert.${(valuationStateNote != null && valuationStateNote!.isNotEmpty) ? '\n\nVALUATION STATE:\n  $valuationStateNote' : ''}''';
   }
 
   // ── Human-readable opening message ───────────────────────────────────────
@@ -194,6 +198,35 @@ class MorganChatContextService {
     return v > 100000 ? 0.0 : v;         // sanity cap
   }
 
+  /// Parses `meta/valuation_state` fields (`stale_sessions_before`, `valuation_date`, `last_reconciled_at`, `status`).
+  static ({DateTime? staleSessionsBefore, String? note}) parseValuationState(Map<String, dynamic>? data) {
+    if (data == null || data.isEmpty) {
+      return (staleSessionsBefore: null, note: null);
+    }
+    DateTime? parseTs(dynamic raw) {
+      if (raw is Timestamp) return raw.toDate().toUtc();
+      if (raw is DateTime) return raw.toUtc();
+      if (raw is String && raw.trim().isNotEmpty) return DateTime.tryParse(raw.trim())?.toUtc();
+      return null;
+    }
+
+    final staleBefore = parseTs(data['stale_sessions_before']);
+    final parts = <String>[];
+    final valDate = data['valuation_date']?.toString().trim();
+    if (valDate != null && valDate.isNotEmpty) parts.add('valuation_date=$valDate');
+    final status = data['status']?.toString().trim();
+    if (status != null && status.isNotEmpty) parts.add('status=$status');
+    final reconciledAt = data['last_reconciled_at'] ?? data['updated_at'];
+    if (reconciledAt != null) {
+      final dt = parseTs(reconciledAt);
+      parts.add('updated=${dt?.toIso8601String() ?? reconciledAt.toString()}');
+    }
+    return (
+      staleSessionsBefore: staleBefore,
+      note: parts.isEmpty ? null : parts.join(', '),
+    );
+  }
+
   /// Loads and caches the collection context.
   /// Returns an empty context on error (never throws).
   static Future<MorganCollectionContext> load({
@@ -202,10 +235,12 @@ class MorganChatContextService {
     String? overrideCoinsPath,
     String? overrideCurrencyPath,
     String? overrideWorldItemsPath,
+    String? overrideValuationStatePath,
     String? overrideUserName,
     @visibleForTesting Future<List<Map<String, dynamic>>> Function(String path)? collectionFetcher,
+    @visibleForTesting Future<Map<String, dynamic>?> Function()? valuationStateFetcher,
   }) async {
-    if (_cache != null && !forceRefresh && firestore == null && collectionFetcher == null) {
+    if (_cache != null && !forceRefresh && firestore == null && collectionFetcher == null && valuationStateFetcher == null) {
       return _cache!;
     }
 
@@ -224,6 +259,7 @@ class MorganChatContextService {
     List<Map<String, dynamic>> currencyDataList = [];
     List<Map<String, dynamic>> worldDataList = [];
     int worldDocsCount = 0;
+    Map<String, dynamic>? valuationStateData;
 
     if (firestore == null && collectionFetcher == null && !isRealUser && GuestSeedService.isBrowseDemoMode && GuestSeedService.demoCoinCache.isNotEmpty) {
       docDataList = GuestSeedService.demoCoinCache.map((d) => Map<String, dynamic>.from(d)).toList();
@@ -236,17 +272,32 @@ class MorganChatContextService {
         final coinsCol = overrideCoinsPath ?? 'users/test/coins';
         final currencyCol = overrideCurrencyPath ?? 'users/test/currency';
         final worldCol = overrideWorldItemsPath ?? 'users/test/world_items';
-        final fetched = await Future.wait([
+        Future<Map<String, dynamic>?> safeValStateFetch() async {
+          if (valuationStateFetcher == null) return null;
+          try {
+            return await valuationStateFetcher();
+          } catch (_) {
+            return null;
+          }
+        }
+        final (coinsRes, curRes, worldRes, valStateRes) = await (
           collectionFetcher(coinsCol),
           collectionFetcher(currencyCol),
           collectionFetcher(worldCol),
-        ]);
-        final liveDocs = fetched[0].where((d) => !isSoldItem(d)).toList();
-        currencyDataList = fetched[1].where((d) => !isSoldItem(d)).toList();
-        worldDataList = fetched[2].where((d) => !isSoldItem(d)).toList();
+          safeValStateFetch(),
+        ).wait;
+        valuationStateData = valStateRes;
+        final liveDocs = coinsRes.where((d) => !isSoldItem(d)).toList();
+        currencyDataList = curRes.where((d) => !isSoldItem(d)).toList();
+        worldDataList = worldRes.where((d) => !isSoldItem(d)).toList();
         worldDocsCount = worldDataList.length;
         if (liveDocs.isEmpty && currencyDataList.isEmpty && worldDocsCount == 0) {
-          return _empty(userName);
+          final parsed = parseValuationState(valuationStateData);
+          return _empty(
+            userName,
+            staleSessionsBefore: parsed.staleSessionsBefore,
+            valuationStateNote: parsed.note,
+          );
         }
         docDataList = liveDocs;
         docIdList = liveDocs.asMap().entries.map((e) => (e.value['id'] ?? 'doc_${e.key}').toString()).toList();
@@ -260,6 +311,10 @@ class MorganChatContextService {
         final coinsCol = overrideCoinsPath ?? AuthService.coinsPath;
         final currencyCol = overrideCurrencyPath ?? AuthService.currencyPath;
         final worldCol = overrideWorldItemsPath ?? AuthService.worldItemsPath;
+        final valStateDocPath = overrideValuationStatePath ??
+            (coinsCol.endsWith('/coins')
+                ? '${coinsCol.substring(0, coinsCol.length - 6)}/meta/valuation_state'
+                : null);
 
         Future<QuerySnapshot<Map<String, dynamic>>?> safeGet(String path) async {
           try {
@@ -269,15 +324,24 @@ class MorganChatContextService {
           }
         }
 
-        final snaps = await Future.wait([
+        Future<DocumentSnapshot<Map<String, dynamic>>?> safeGetDoc(String docPath) async {
+          try {
+            return await db.doc(docPath).get();
+          } catch (_) {
+            return null;
+          }
+        }
+
+        final (coinsSnap, currencySnap, worldSnap, valStateSnap) = await (
           db.collection(coinsCol).get(),
           safeGet(currencyCol),
           safeGet(worldCol),
-        ]);
+          valStateDocPath != null
+              ? safeGetDoc(valStateDocPath)
+              : Future<DocumentSnapshot<Map<String, dynamic>>?>.value(null),
+        ).wait;
 
-        final coinsSnap = snaps[0]!;
-        final currencySnap = snaps[1];
-        final worldSnap = snaps[2];
+        valuationStateData = valStateSnap?.exists == true ? valStateSnap?.data() : null;
 
         final liveDocs = coinsSnap.docs.where((d) => !isSoldItem(d.data())).toList();
         currencyDataList = (currencySnap?.docs ?? [])
@@ -291,7 +355,12 @@ class MorganChatContextService {
         worldDocsCount = worldDataList.length;
 
         if (liveDocs.isEmpty && currencyDataList.isEmpty && worldDocsCount == 0) {
-          _cache = _empty(userName);
+          final parsed = parseValuationState(valuationStateData);
+          _cache = _empty(
+            userName,
+            staleSessionsBefore: parsed.staleSessionsBefore,
+            valuationStateNote: parsed.note,
+          );
           return _cache!;
         }
         docDataList = liveDocs.map((d) => {'id': d.id, ...d.data()}).toList();
@@ -466,6 +535,8 @@ class MorganChatContextService {
       );
       portfolioValue = portfolioTotals.portfolioValue;
 
+      final parsedValState = parseValuationState(valuationStateData);
+
       // Single unified count contract shared with MyCollectionScreen & HomeDashboard (DEC-018 R8)
       final ctxResult = MorganCollectionContext(
         totalCoins: portfolioTotals.itemCount,
@@ -486,8 +557,10 @@ class MorganChatContextService {
         verifiedCount: verifiedCount,
         unverifiedCount: unverifiedCount,
         userName: userName,
+        staleSessionsBefore: parsedValState.staleSessionsBefore,
+        valuationStateNote: parsedValState.note,
       );
-      if (firestore == null && collectionFetcher == null) {
+      if (firestore == null && collectionFetcher == null && valuationStateFetcher == null) {
         _cache = ctxResult;
       }
       return ctxResult;
@@ -497,7 +570,11 @@ class MorganChatContextService {
     }
   }
 
-  static MorganCollectionContext _empty(String userName) =>
+  static MorganCollectionContext _empty(
+    String userName, {
+    DateTime? staleSessionsBefore,
+    String? valuationStateNote,
+  }) =>
       MorganCollectionContext(
         totalCoins: 0,
         portfolioValue: 0,
@@ -512,6 +589,8 @@ class MorganChatContextService {
         verifiedCount: 0,
         unverifiedCount: 0,
         userName: userName,
+        staleSessionsBefore: staleSessionsBefore,
+        valuationStateNote: valuationStateNote,
       );
 }
 

@@ -158,10 +158,19 @@ class MeltValueService {
     s = s.replaceAll('\u00bd', ' 1/2');
     s = s.replaceAll(RegExp(r'\s+'), ' ').trim();
 
-    // Guard non-legal-tender blanks (planchets), non-USD units (candareens),
-    // and multi-denomination sets/ranges ('$100/$50/$25/$10', '$1, $2, $5, $10', '3c-50c')
-    if (s.contains('planchet') ||
-        s.contains('candareen') ||
+    // Guard non-legal-tender blanks/tokens (word-boundary so "around" is never blocked),
+    // non-USD units (word-boundary so "mint mark" is never blocked),
+    // and multi-denomination sets/ranges ('$100/$50/$25/$10', '$1, $2, $5, $10', '3c-50c').
+    final nonLegalTenderRe = RegExp(
+      r'\b(medal|medallion|token|exonumia|round|rounds|ingot|bar|bars|replica|fantasy|planchet|stamp|supply|album|folder|capsule|slab)\b',
+      caseSensitive: false,
+    );
+    final foreignUnitRe = RegExp(
+      r'\b(centimes?|centavos?|centesimi?|euros?|pesos?|francs?|yen|yuan|rubles?|roubles?|rupees?|shillings?|pence|pounds?|kroner?|kronor|koruna|guilders?|florins?|dirhams?|dinars?|rials?|riyals?|won|baht|rand|shekels?|zloty|forint|drachma|lira|lire|escudo|peseta|reichsmark|deutsche\s*mark|markka|pfennig|kreuzer|thaler|taler|groschen|candareens?)\b',
+      caseSensitive: false,
+    );
+    if (nonLegalTenderRe.hasMatch(s) ||
+        foreignUnitRe.hasMatch(s) ||
         RegExp(r'\$\d[\d,]*(?:\.\d+)?\s*(?:/\s*\$?|,\s*\$)\s*\d').hasMatch(s) ||
         RegExp(r'\d\s*(?:\u00a2|c|cents?)?\s*[\u2013\-]\s*\d').hasMatch(s)) {
       return 0.0;
@@ -169,54 +178,61 @@ class MeltValueService {
 
     double value = 0.0;
 
-    // 0. Leading numeric & fractional patterns (N Dollars, 1,000 Dollars, 10,000 Dollars, 2 1/2 Dollars, G$2 1/2, 3 cents, $1000)
-    final fracDollarMatch = RegExp(r'^(?:g?\$)?\s*(\d+)\s+1/2(?:\s*dollars?)?$').firstMatch(s);
+    // 0. Leading/explicit numeric & fractional patterns (including '$50', '$100', '25 cent', '2 1/2 Dollars', 'G$2 1/2')
+    final fracDollarMatch = RegExp(r'(?:g?\$|\b)\s*(\d+)\s+1/2(?:\s*dollars?)?\b').firstMatch(s);
+    final symDollarMatch = RegExp(r'\$\s*(\d[\d,]*(?:\.\d+)?)\b').firstMatch(s);
     final leadDollarMatch = RegExp(r'^\$?\s*(\d[\d,]*(?:\.\d+)?)\s*(?:dollars?|\$)$').firstMatch(s);
-    final leadCentMatch = RegExp(r'^(\d+(?:\.\d+)?)\s*(?:cents?|c|\u00a2)\b').firstMatch(s);
-    final leadSymDollarMatch = RegExp(r'^\$\s*(\d[\d,]*(?:\.\d+)?)(?:\b|$)').firstMatch(s);
+    final centMatch = RegExp(r'\b(\d+(?:\.\d+)?)\s*(?:cents?|c|\u00a2)\b').firstMatch(s);
 
     if (fracDollarMatch != null) {
       value = (double.tryParse(fracDollarMatch.group(1)!) ?? 0.0) + 0.5;
+    } else if (symDollarMatch != null) {
+      value = double.tryParse(symDollarMatch.group(1)!.replaceAll(',', '')) ?? 0.0;
     } else if (leadDollarMatch != null) {
       value = double.tryParse(leadDollarMatch.group(1)!.replaceAll(',', '')) ?? 0.0;
-    } else if (leadCentMatch != null) {
-      value = (double.tryParse(leadCentMatch.group(1)!) ?? 0.0) / 100.0;
-    } else if (leadSymDollarMatch != null) {
-      value = double.tryParse(leadSymDollarMatch.group(1)!.replaceAll(',', '')) ?? 0.0;
     }
 
-    // 1. High Gold, Notes & Commemoratives
-    else if (s.contains(r'$10,000') || s.contains(r'$10000') || s.contains('ten thousand dollar')) { value = 10000.00; }
-    else if (s.contains(r'$1,000') || s.contains(r'$1000') || s.contains('one thousand dollar') || s.contains('thousand dollar')) { value = 1000.00; }
-    else if (s.contains(r'$500') || s.contains('five hundred dollar')) { value = 500.00; }
-    else if (s.contains(r'$100') || s.contains('one hundred dollar') || s.contains('hundred dollar')) { value = 100.00; }
-    else if (s.contains(r'$50') || s.contains('fifty dollar')) { value = 50.00; }
-    else if (s.contains(r'$40') || s.contains('forty dollar')) { value = 40.00; }
-    else if (s.contains(r'$25') || s.contains('twenty five dollar') || s.contains('twenty-five dollar')) { value = 25.00; }
-    else if (s.contains(r'$20') || s.contains('twenty dollar') || s.contains('double eagle')) { value = 20.00; }
-    else if (s.contains(r'$10') || s.contains('ten dollar') || (s.contains('eagle') && !s.contains('half') && !s.contains('quarter') && !s.contains('silver'))) { value = 10.00; }
-    else if (s.contains(r'$5') || s.contains('five dollar') || s.contains('half eagle')) { value = 5.00; }
-    else if (s.contains(r'$4') || s.contains('four dollar') || s.contains('stella')) { value = 4.00; }
-    else if (s.contains(r'$3') || s.contains('three dollar')) { value = 3.00; }
-    else if (s.contains(r'$2.50') || s.contains(r'$2.5') || s.contains('2 1/2') || s.contains('quarter eagle') || s.contains('two and a half')) { value = 2.50; }
-    else if (s.contains(r'$2') || s.contains('two dollar')) { value = 2.00; }
+    // 1. Multi-word named gold/high denominations BEFORE generic 'quarter'/'eagle'/'dollar'
+    else if (RegExp(r'\bquarter\s+eagle\b').hasMatch(s) || RegExp(r'\btwo\s+and\s+a\s+half\s+dollars?\b').hasMatch(s)) { value = 2.50; }
+    else if (RegExp(r'\bdouble\s+eagle\b').hasMatch(s) || RegExp(r'\btwenty\s+dollars?\b').hasMatch(s)) { value = 20.00; }
+    else if (RegExp(r'\bhalf\s+eagle\b').hasMatch(s) || RegExp(r'\bfive\s+dollars?\b').hasMatch(s)) { value = 5.00; }
+    else if (RegExp(r'\bten\s+thousand\s+dollars?\b').hasMatch(s)) { value = 10000.00; }
+    else if (RegExp(r'\b(?:one\s+)?thousand\s+dollars?\b').hasMatch(s)) { value = 1000.00; }
+    else if (RegExp(r'\bfive\s+hundred\s+dollars?\b').hasMatch(s)) { value = 500.00; }
+    else if (RegExp(r'\b(?:one\s+)?hundred\s+dollars?\b').hasMatch(s)) { value = 100.00; }
+    else if (RegExp(r'\bfifty\s+dollars?\b').hasMatch(s)) { value = 50.00; }
+    else if (RegExp(r'\bforty\s+dollars?\b').hasMatch(s)) { value = 40.00; }
+    else if (RegExp(r'\btwenty[\s-]+five\s+dollars?\b').hasMatch(s)) { value = 25.00; }
+    else if (RegExp(r'\bten\s+dollars?\b').hasMatch(s) || (RegExp(r'\beagle\b').hasMatch(s) && !s.contains('half') && !s.contains('quarter') && !s.contains('silver') && !s.contains('flying') && !s.contains('american'))) { value = 10.00; }
+    else if (RegExp(r'\bfour\s+dollars?\b|\bstella\b').hasMatch(s)) { value = 4.00; }
+    else if (RegExp(r'\bthree\s+dollars?\b').hasMatch(s)) { value = 3.00; }
+    else if (RegExp(r'\btwo\s+dollars?\b').hasMatch(s)) { value = 2.00; }
 
-    // 2. Sub-Dollar & Standard Silver/Base Denominations (multi-word terms before single tokens)
-    else if (s.contains('half dollar') || s.contains('fifty cent') || s.contains('50c') || s.contains('50 cent') || s.contains(r'$0.50') || s.contains(r'$0.5')) { value = 0.50; }
-    else if (s.contains('quarter dollar') || s.contains('twenty-five cent') || s.contains('twenty five cent') || s.contains('quarter') || s.contains('25c') || s.contains('25 cent') || s.contains(r'$0.25')) { value = 0.25; }
-    else if (s.contains('twenty cent') || s.contains('20c') || s.contains('20 cent')) { value = 0.20; }
-    else if (s.contains('half dime') || s.contains('half-dime')) { value = 0.05; }
-    else if (s.contains('dime') || s.contains('ten cent') || s.contains('10c') || s.contains('10 cent') || s.contains(r'$0.10') || s.contains(r'$0.1')) { value = 0.10; }
-    else if (s.contains('three cent') || s.contains('3 cent') || s.contains('3c')) { value = 0.03; }
-    else if (s.contains('nickel') || s.contains('five cent') || s.contains('5c') || s.contains('5 cent') || s.contains(r'$0.05')) { value = 0.05; }
-    else if (s.contains('two cent') || s.contains('2 cent') || s.contains('2c')) { value = 0.02; }
-    else if (s.contains('half cent') || s.contains('half-cent')) { value = 0.005; }
-    else if (s.contains('penny') || s.contains('cent') || s.contains('1c') || s.contains('1 cent') || s.contains(r'$0.01')) { value = 0.01; }
-    else if (s.contains('dollar') || s.contains(r'$1')) { value = 1.00; }
+    // 2. Explicit numeric cents (e.g. '25 cent', '25c', '50 cents')
+    else if (centMatch != null) {
+      value = (double.tryParse(centMatch.group(1)!) ?? 0.0) / 100.0;
+    }
 
-    // 3. Fallback: plain numeric parse
+    // 3. Sub-Dollar & Standard Silver/Base Denominations (hyphen-safe longest-match order)
+    else if (RegExp(r'\bhalf[\s-]+cent\b').hasMatch(s)) { value = 0.005; }
+    else if (RegExp(r'\btwo[\s-]+cents?\b').hasMatch(s)) { value = 0.02; }
+    else if (RegExp(r'\bthree[\s-]+cents?\b').hasMatch(s)) { value = 0.03; }
+    else if (RegExp(r'\b(?:twenty[\s-]+five[\s-]+cents?|quarter\s+dollar|quarter)\b').hasMatch(s)) { value = 0.25; }
+    else if (RegExp(r'\btwenty[\s-]+cents?\b').hasMatch(s)) { value = 0.20; }
+    else if (RegExp(r'\b(?:fifty[\s-]+cents?|half\s+dollar|1/2\s+dollars?)\b').hasMatch(s)) { value = 0.50; }
+    else if (RegExp(r'\bhalf[\s-]+dime\b').hasMatch(s)) { value = 0.05; }
+    else if (RegExp(r'\b(?:ten[\s-]+cents?|dime)\b').hasMatch(s)) { value = 0.10; }
+    else if (RegExp(r'\b(?:(?<!twenty[\s-])five[\s-]+cents?|nickel)\b').hasMatch(s)) { value = 0.05; }
+    else if (RegExp(r'\b(?:(?:one[\s-]+|small\s+|large\s+)?cent|penny)\b').hasMatch(s)) { value = 0.01; }
+    else if (RegExp(r'\b(\d[\d,]*(?:\.\d+)?)\s*dollars?\b').hasMatch(s)) {
+      final m = RegExp(r'\b(\d[\d,]*(?:\.\d+)?)\s*dollars?\b').firstMatch(s)!;
+      value = double.tryParse(m.group(1)!.replaceAll(',', '')) ?? 0.0;
+    }
+    else if (RegExp(r'\bdollar\b').hasMatch(s)) { value = 1.00; }
+
+    // 4. Fallback: plain numeric parse
     else {
-      final match = RegExp(r'\d+(?:\.\d+)?').firstMatch(s);
+      final match = RegExp(r'\b\d+(?:\.\d+)?\b').firstMatch(s);
       if (match != null) {
         final parsed = double.tryParse(match.group(0)!) ?? 0.0;
         value = parsed <= 1000.0 ? parsed : 0.0;

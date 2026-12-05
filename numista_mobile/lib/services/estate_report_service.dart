@@ -28,6 +28,7 @@ class EstateReportService {
     required String mode, // 'living_inventory' | 'estate_settlement'
     String? state,
     bool includePhotos = true,
+    bool isTest = false,
   }) async {
     final effectiveState = (state != null && state.isNotEmpty)
         ? state
@@ -38,6 +39,7 @@ class EstateReportService {
       'mode': mode,
       'state': effectiveState,
       'include_photos': includePhotos,
+      if (isTest) 'is_test': true,
       ...identity.toJson(),
     };
 

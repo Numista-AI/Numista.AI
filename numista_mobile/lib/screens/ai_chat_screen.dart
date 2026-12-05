@@ -35,6 +35,16 @@ import '../constants.dart';
 //  • Large readable text (≥ 15px) with warm, patient tone
 // ══════════════════════════════════════════════════════════════════════════════
 
+/// True when a saved Morgan session predates `meta/valuation_state.stale_sessions_before`.
+bool isMorganSessionStale({
+  required DateTime? sessionUpdatedAt,
+  required DateTime? staleBefore,
+}) {
+  if (staleBefore == null) return false;
+  if (sessionUpdatedAt == null) return true;
+  return sessionUpdatedAt.toUtc().isBefore(staleBefore.toUtc());
+}
+
 /// Extracts a user-friendly message for HTTP 429 responses instead of generic error text.
 String formatChatErrorResponse(int statusCode, String body) {
   if (statusCode == 429) {
@@ -251,6 +261,9 @@ class _AiChatScreenState extends State<AiChatScreen> {
             'payload': proposal.payload,
           }),
         );
+        if (resp.statusCode == 200) {
+          MorganChatContextService.invalidate();
+        }
         if (!mounted) return;
         setState(() {
           _activeGateProposal = null;
@@ -326,8 +339,14 @@ class _AiChatScreenState extends State<AiChatScreen> {
 
       if (snap.docs.isNotEmpty && _pendingInitialQuery == null) {
         final doc = snap.docs.first;
-        _sessionId = doc.id;
-        final raw = (doc.data() as Map<String, dynamic>)['messages'] as List? ?? [];
+        final docData = doc.data() as Map<String, dynamic>;
+        final rawUpdated = docData['updated_at'] ?? docData['created_at'];
+        final DateTime? updatedAt = rawUpdated is Timestamp
+            ? rawUpdated.toDate()
+            : (rawUpdated is DateTime
+                ? rawUpdated
+                : (rawUpdated is String ? DateTime.tryParse(rawUpdated) : null));
+        final raw = docData['messages'] as List? ?? [];
         final loaded = raw
             .whereType<Map>()
             .map((m) => {
@@ -335,19 +354,28 @@ class _AiChatScreenState extends State<AiChatScreen> {
                   'content': m['content']?.toString() ?? '',
                 })
             .toList();
-        if (loaded.isNotEmpty &&
-            _ctx != null &&
-            loaded.first['role'] == 'assistant' &&
-            isReplaceableMorganOpener(loaded.first['content'] ?? '')) {
-          loaded.first['content'] = _ctx!.openingMessage;
+        final stale = isMorganSessionStale(
+          sessionUpdatedAt: updatedAt,
+          staleBefore: _ctx?.staleSessionsBefore,
+        );
+        if (stale || loaded.isEmpty) {
+          await _startNewSession();
+          _sendMorganOpener();
+        } else {
+          _sessionId = doc.id;
+          if (_ctx != null &&
+              loaded.first['role'] == 'assistant' &&
+              isReplaceableMorganOpener(loaded.first['content'] ?? '')) {
+            loaded.first['content'] = _ctx!.openingMessage;
+          }
+          if (mounted) {
+            setState(() {
+              _messages.addAll(loaded.cast<Map<String, dynamic>>());
+              _isLoadingHistory = false;
+            });
+          }
+          _scrollToBottom();
         }
-        if (mounted) {
-          setState(() {
-            _messages.addAll(loaded.cast<Map<String, dynamic>>());
-            _isLoadingHistory = false;
-          });
-        }
-        _scrollToBottom();
       } else {
         await _startNewSession();
         _sendMorganOpener();

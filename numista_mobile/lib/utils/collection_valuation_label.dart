@@ -34,6 +34,10 @@ class CollectionValuationLabel {
     if (cpg > 0) {
       return CollectionValuationLabel(amountText: _fmt.format(cpg), isAiEstimate: false);
     }
+    final valSource = (data['valuation_source'] ?? '').toString().trim();
+    if (valSource == 'face_value_floor' && _firstValidAi({'AI Estimated Value': data['AI Estimated Value']}) == null) {
+      return const CollectionValuationLabel(amountText: '—', isAiEstimate: false);
+    }
     final ai = _firstValidAi(data);
     if (ai != null) {
       return CollectionValuationLabel(amountText: ai, isAiEstimate: true);

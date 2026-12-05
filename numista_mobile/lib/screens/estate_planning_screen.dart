@@ -33,6 +33,42 @@ Color _kTextSecondary(BuildContext c) => _isDarkCtx(c) ? const Color(0xFF8B92A5)
 
 final _dollarFmt = NumberFormat.currency(symbol: '\$', decimalDigits: 0);
 
+final _syntheticEstateNameRe = RegExp(
+  r'^(?:test(?:\s+(?:user|owner|account|collector|estate|report|person|run|client))?|john\s+doe|jane\s+doe|smoke\s+test|qa\s+test|dummy(?:\s+\w+)?|placeholder|sample\s+user|asdf+|xxx+)$',
+  caseSensitive: false,
+);
+const _syntheticEstateEmailDomains = {
+  'example.com',
+  'example.org',
+  'example.net',
+  'test.invalid',
+  'invalid',
+  'localhost',
+};
+
+/// Rejects synthetic placeholder names/emails in the live estate report wizard (D12).
+String? validateEstateIdentityField({
+  required String value,
+  bool isEmail = false,
+}) {
+  final trimmed = value.trim();
+  if (trimmed.isEmpty) return null;
+  if (isEmail) {
+    final at = trimmed.lastIndexOf('@');
+    if (at != -1) {
+      final domain = trimmed.substring(at + 1).toLowerCase().trim();
+      if (_syntheticEstateEmailDomains.contains(domain)) {
+        return 'Please enter a real legal counsel email domain.';
+      }
+    }
+    return null;
+  }
+  if (_syntheticEstateNameRe.hasMatch(trimmed)) {
+    return 'Please enter the real legal name (test/placeholder values are blocked).';
+  }
+  return null;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Supported jurisdictions
 // ─────────────────────────────────────────────────────────────────────────────
@@ -4075,7 +4111,7 @@ class _EphemeralWizardDialogState extends State<_EphemeralWizardDialog> {
               ),
               const SizedBox(height: 16),
               _formFieldLocal('Owner Full Legal Name', _ownerNameCtrl,
-                  hint: 'e.g. AJ Smith', required: true),
+                  hint: 'e.g. Morgan Collector', required: true, rejectSynthetic: true),
             ],
           ),
         );
@@ -4106,12 +4142,14 @@ class _EphemeralWizardDialogState extends State<_EphemeralWizardDialog> {
                 style: TextStyle(color: _kTextSecondary(context), fontSize: 12),
               ),
               const SizedBox(height: 12),
-              _formFieldLocal('Executor Name', _execNameCtrl, hint: 'e.g. Bob Smith'),
-              _formFieldLocal('Attorney Name', _attNameCtrl, hint: 'e.g. Sarah Jones, Esq.'),
+              _formFieldLocal('Executor Name', _execNameCtrl, hint: 'e.g. Morgan Executor', rejectSynthetic: true),
+              _formFieldLocal('Attorney Name', _attNameCtrl, hint: 'e.g. Sarah Jones, Esq.', rejectSynthetic: true),
               _formFieldLocal('Law Firm', _attFirmCtrl, hint: 'e.g. Apex Legal Group'),
               _formFieldLocal('Attorney Email', _attEmailCtrl,
-                  hint: 'attorney@apexlegal.com',
-                  keyboardType: TextInputType.emailAddress),
+                  hint: 'counsel@apexlegal.com',
+                  keyboardType: TextInputType.emailAddress,
+                  isEmail: true,
+                  rejectSynthetic: true),
               SizedBox(height: 12),
               Row(
                 children: [
@@ -4137,7 +4175,11 @@ class _EphemeralWizardDialogState extends State<_EphemeralWizardDialog> {
   }
 
   Widget _formFieldLocal(String label, TextEditingController ctrl,
-      {String? hint, bool required = false, TextInputType? keyboardType}) {
+      {String? hint,
+      bool required = false,
+      TextInputType? keyboardType,
+      bool isEmail = false,
+      bool rejectSynthetic = false}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -4155,9 +4197,15 @@ class _EphemeralWizardDialogState extends State<_EphemeralWizardDialog> {
           decoration: _inputDecoration(context, hint: hint ?? '').copyWith(
             contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           ),
-          validator: required
-              ? (v) => (v == null || v.trim().isEmpty) ? 'Required field' : null
-              : null,
+          validator: (v) {
+            if (required && (v == null || v.trim().isEmpty)) {
+              return 'Required field';
+            }
+            if (rejectSynthetic && v != null) {
+              return validateEstateIdentityField(value: v, isEmail: isEmail);
+            }
+            return null;
+          },
         ),
         const SizedBox(height: 8),
       ],
