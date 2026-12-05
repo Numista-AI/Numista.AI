@@ -49,7 +49,7 @@ class CoinModel {
   final String imageUrlReverse;
   final DateTime? timestamp;
 
-  // Greysheet Integration
+  // Greysheet & Valuation Metadata
   final String greysheetGsid;
   final double greysheetBid;
   final double greysheetAsk;
@@ -59,6 +59,10 @@ class CoinModel {
   final double blueBookValue;
   final DateTime? priceLastUpdated;
   final bool hasCac;
+  final String valuationSource;
+  final String aiValueBasis;
+  final double faceValue;
+  final bool isForeign;
 
   // Image QC / Verification status
   final String imageVerificationStatus; // 'unverified', 'grok_verified', 'human_verified', 'flagged'
@@ -136,6 +140,10 @@ class CoinModel {
     this.blueBookValue = 0.0,
     this.priceLastUpdated,
     this.hasCac = false,
+    this.valuationSource = '',
+    this.aiValueBasis = '',
+    this.faceValue = 0.0,
+    this.isForeign = false,
     this.provenanceLedger = const [],
     this.transferStatus = 'none',
     this.transferId = '',
@@ -244,6 +252,10 @@ class CoinModel {
           ? (data['priceLastUpdated'] as Timestamp).toDate() 
           : null,
       hasCac: (data['cac_premium_flag'] as bool?) ?? (data['hasCac'] as bool?) ?? false,
+      valuationSource: data['valuation_source']?.toString() ?? '',
+      aiValueBasis: data['ai_value_basis']?.toString() ?? '',
+      faceValue: _parseDouble(data['face_value'] ?? data['faceValue']),
+      isForeign: data['is_foreign'] == true,
       isSet: (data['is_set'] == true) || (data['item_type'] == 'set') || (data['Denomination'] == 'Set'),
       setId: data['set_id']?.toString(),
       setContents: data['set_contents'] as List<dynamic>?,

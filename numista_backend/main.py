@@ -891,6 +891,141 @@ def clean_valuation_value(value) -> float:
     return 0.0
 
 
+_US_COUNTRY_ALLOWLIST = frozenset({
+    "", "none", "united states", "usa", "us", "united states of america",
+    "u.s.", "u.s.a.", "united states mint", "us philippines",
+})
+_NON_LEGAL_TENDER_MARKERS = (
+    "confederate", "csa", "obsolete", "broken bank", "private issue",
+    "token", "medal", "exonumia", "replica", "fantasy", "souvenir", "round",
+)
+
+
+def resolve_us_legal_tender_face_value(coin_data: dict) -> float:
+    """Resolve US legal-tender face value in USD; returns 0.0 for foreign/obsolete/uncataloged."""
+    if not isinstance(coin_data, dict):
+        return 0.0
+    if coin_data.get("is_foreign") is True:
+        return 0.0
+    country = str(coin_data.get("Country") or coin_data.get("country") or "").strip().lower()
+    if country and country not in _US_COUNTRY_ALLOWLIST:
+        return 0.0
+
+    combined = " ".join(
+        str(coin_data.get(k) or "")
+        for k in ("Denomination", "denomination", "Program/Series", "Description", "Series/Issuer", "item_type")
+    ).lower()
+    if any(m in combined for m in _NON_LEGAL_TENDER_MARKERS):
+        return 0.0
+
+    item_type = str(coin_data.get("item_type") or "").strip().lower()
+    if item_type in ("supply", "medal", "token", "set"):
+        return 0.0
+
+    denom = str(coin_data.get("Denomination") or coin_data.get("denomination") or "").strip().lower()
+    desc = str(coin_data.get("Description") or "").strip().lower()
+    text = denom or desc
+    if not text:
+        return 0.0
+
+    if any(x in text for x in ("centime", "centavo", "centesim", "euro", "peso", "pound", "shilling", "franc", "mark", "yen", "rupee", "rouble", "ruble")):
+        return 0.0
+
+    # Ordered multi-word / specific denominations BEFORE generic "cent" or "dollar"
+    ordered_rules = (
+        (("half cent", "1/2 cent"), 0.005),
+        (("two cent", "2 cent", "2c"), 0.02),
+        (("three cent", "3 cent", "3c"), 0.03),
+        (("half dime", "5 cent", "five cent", "nickel", "5c", "5¢"), 0.05),
+        (("twenty cent", "20 cent", "20c"), 0.20),
+        (("quarter dollar", "quarter", "25 cent", "25c", "25¢", "1/4 dollar"), 0.25),
+        (("half dollar", "50 cent", "50c", "50¢", "1/2 dollar"), 0.50),
+        (("quarter eagle", "$2.50", "2.50 dollar"), 2.50),
+        (("three dollar", "$3", "3 dollar"), 3.0),
+        (("half eagle", "$5", "5 dollar"), 5.0),
+        (("double eagle", "$20", "20 dollar"), 20.0),
+        (("ten dollar", "$10", "10 dollar"), 10.0),
+        (("fifty dollar", "$50", "50 dollar"), 50.0),
+        (("one hundred dollar", "hundred dollar", "$100", "100 dollar"), 100.0),
+        (("one cent", "1 cent", "1c", "1¢", "cent", "penny"), 0.01),
+        (("dime", "10 cent", "ten cent", "10c", "10¢"), 0.10),
+        (("silver eagle", "american eagle", "morgan dollar", "peace dollar", "trade dollar", "eisenhower dollar", "sacagawea", "susan b. anthony", "dollar", "$1"), 1.0),
+        (("eagle",), 10.0),
+    )
+    for patterns, val in ordered_rules:
+        if any(p in text for p in patterns):
+            return float(val)
+
+    dollar_m = re.match(r"^\$\s*(\d+(?:\.\d+)?)\b", text)
+    if dollar_m:
+        try:
+            return float(dollar_m.group(1))
+        except Exception:
+            return 0.0
+    return 0.0
+
+
+def compute_three_tier_valuation(coin_data: dict, cpg_retail: float) -> dict:
+    """Compute retail-only (NET-372) valuation fields with face-value floor and exact 3-tier disclaimer."""
+    face_value = resolve_us_legal_tender_face_value(coin_data)
+    cpg_clean = round(float(cpg_retail or 0.0), 2)
+    if cpg_clean > 0.0:
+        est_val = round(max(cpg_clean, face_value), 2)
+        return {
+            "cpg_retail": cpg_clean,
+            "cpgRetail": cpg_clean,
+            "estimated_value": est_val,
+            "AI Estimated Value": f"${est_val:,.2f}",
+            "ai_estimated_value": f"${est_val:,.2f}",
+            "face_value": face_value,
+            "valuation_source": "greysheet_cdn_cpg",
+            "ai_value_basis": "",
+        }
+
+    ai_est = clean_valuation_value(
+        coin_data.get("estimated_value")
+        or coin_data.get("AI Estimated Value")
+        or coin_data.get("ai_estimated_value")
+        or "0"
+    )
+    if ai_est > face_value and ai_est > 0.0:
+        est_val = round(ai_est, 2)
+        return {
+            "cpg_retail": 0.0,
+            "cpgRetail": 0.0,
+            "estimated_value": est_val,
+            "AI Estimated Value": f"${est_val:,.2f}",
+            "ai_estimated_value": f"${est_val:,.2f}",
+            "face_value": face_value,
+            "valuation_source": "ai_estimate_unconfirmed",
+            "ai_value_basis": f"Unique Item, AI Estimate is ${est_val:,.2f} dollars, but we are unable to confirm from official databases",
+        }
+
+    if face_value > 0.0:
+        est_val = round(face_value, 2)
+        return {
+            "cpg_retail": 0.0,
+            "cpgRetail": 0.0,
+            "estimated_value": est_val,
+            "AI Estimated Value": f"${est_val:,.2f}",
+            "ai_estimated_value": f"${est_val:,.2f}",
+            "face_value": face_value,
+            "valuation_source": "face_value_floor",
+            "ai_value_basis": f"Legal-tender face value floor (${est_val:,.2f}); unable to confirm market value from official databases",
+        }
+
+    return {
+        "cpg_retail": 0.0,
+        "cpgRetail": 0.0,
+        "estimated_value": 0.0,
+        "AI Estimated Value": "Pending",
+        "ai_estimated_value": "Pending",
+        "face_value": 0.0,
+        "valuation_source": "unconfirmed_appraisal_required",
+        "ai_value_basis": "Non-legal-tender / uncataloged item (face value $0.00); unable to confirm market value from official databases — appraisal required",
+    }
+
+
 def _parse_year_mint(raw: str) -> tuple[str, str]:
     """
     Parse a combined or standalone year+mint string into (year, mint_mark).
@@ -11382,7 +11517,22 @@ async def refresh_greysheet_coin_price(
                 primary_model=PRIMARY_MODEL
             )
             if not result:
-                raise HTTPException(status_code=400, detail="Coin is not mapped to a validated Greysheet series and resolution failed.")
+                tier = compute_three_tier_valuation(coin_data, 0.0)
+                fallback_payload = dict(tier)
+                fallback_payload["priceLastUpdated"] = firestore.SERVER_TIMESTAMP
+                coin_ref.set(fallback_payload, merge=True)
+                return {
+                    "status": "unconfirmed_fallback",
+                    "cpg_retail": 0.0,
+                    "cpgRetail": 0.0,
+                    "estimated_value": tier["estimated_value"],
+                    "face_value": tier["face_value"],
+                    "valuation_source": tier["valuation_source"],
+                    "ai_value_basis": tier["ai_value_basis"],
+                    "greysheetGrade": None,
+                    "greysheetName": None,
+                    "gradeMatched": None,
+                }
             gsid_int, greysheet_name = result
             gsid_str = str(gsid_int)
             coin_ref.update({"greysheetGsid": gsid_str, "greysheetName": greysheet_name})
@@ -11403,8 +11553,11 @@ async def refresh_greysheet_coin_price(
                         "greysheetName": firestore.DELETE_FIELD,
                         "greysheetGrade": firestore.DELETE_FIELD,
                         "cpgRetail": 0.0,
-                        "greysheetBid": 0.0,
-                        "greysheetAsk": 0.0,
+                        "cpg_retail": 0.0,
+                        "greysheetBid": firestore.DELETE_FIELD,
+                        "greysheetAsk": firestore.DELETE_FIELD,
+                        "greysheet_bid": firestore.DELETE_FIELD,
+                        "greysheet_ask": firestore.DELETE_FIELD,
                         "grade_review_status": "pending",
                         "valuationFlag": (
                             f"Greysheet series name '{cached_name}' does not match this coin's "
@@ -11638,26 +11791,19 @@ async def refresh_greysheet_coin_price(
                 f"'{coin_data.get('Denomination')} {coin_data.get('Year')}'."
             )
 
-        # 5. Write to Firestore -- write both Golden Schema canonical fields & legacy fields for full compatibility
+        # 5. Write to Firestore -- retail-only (NET-372), face-value floor & 3-tier disclaimer
         grade_label = matched_price.get("GradeLabel", condition)
         cached_gs_name = coin_data.get("greysheetName", "")
         blue_book_val = clean_val(matched_price.get("BlueBookVal") or matched_price.get("BlueBook"))
         has_cac_flag = bool(matched_price.get("IsCac", has_cac))
+        tier = compute_three_tier_valuation(coin_data, cpg_retail)
 
         update_payload = {
-            # Canonical Golden Schema Fields
-            "cpg_retail": cpg_retail,
-            "greysheet_bid": greysheet_bid,
-            "greysheet_ask": greysheet_ask,
+            **tier,
             "pcgs_value": pcgs_val,
             "ngc_value": ngc_val,
             "blue_book_value": blue_book_val,
             "cac_premium_flag": has_cac_flag,
-
-            # Legacy fields for backward compatibility
-            "greysheetBid": greysheet_bid,
-            "greysheetAsk": greysheet_ask,
-            "cpgRetail": cpg_retail,
             "pcgsVal": pcgs_val,
             "ngcVal": ngc_val,
             "greysheetGrade": grade_label,       # e.g. "VG-8", "MS-63" -- plain language
@@ -11674,12 +11820,16 @@ async def refresh_greysheet_coin_price(
 
         return {
             "status": "success",
-            "cpg_retail": cpg_retail,
+            "cpg_retail": tier["cpg_retail"],
             "pcgs_value": pcgs_val,
             "ngc_value": ngc_val,
             "blue_book_value": blue_book_val,
             "cac_premium_flag": has_cac_flag,
-            "cpgRetail": cpg_retail,
+            "cpgRetail": tier["cpgRetail"],
+            "estimated_value": tier["estimated_value"],
+            "face_value": tier["face_value"],
+            "valuation_source": tier["valuation_source"],
+            "ai_value_basis": tier["ai_value_basis"],
             "greysheetGrade": grade_label,
             "greysheetName": cached_gs_name,
             "gradeMatched": grade_label,
@@ -11807,72 +11957,177 @@ async def refresh_arbitrage_deals(_current_user: dict = Depends(get_current_user
 
 class DailySnapshotRequest(BaseModel):
     user_id: str
+    allow_outlier_override: bool = False
+
 
 @app.post("/api/portfolio/snapshot/daily")
 async def create_daily_portfolio_snapshot(req: DailySnapshotRequest, _admin: dict = Depends(require_admin_user)):
     try:
         from datetime import datetime, timezone
         today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        
-        # 1. Fetch all coins for the user
-        coins_docs = list(db.collection("users").document(req.user_id).collection("coins").get())
-        
-        # Authoritative single source of truth for coin/lot counts
+        user_doc_ref = db.collection("users").document(req.user_id)
+
+        # 1. Fetch coins AND currency collections
+        coins_docs = list(user_doc_ref.collection("coins").get())
+        currency_docs = list(user_doc_ref.collection("currency").get())
+
         inventory, _ = expand_collection_inventory(coins_docs)
         counts = count_coins_and_lots(inventory)
         total_coins = counts["total_coins"]
-        
-        total_value = 0.0
+        total_currency = 0
+
+        coins_value = 0.0
+        currency_value = 0.0
         gold_val = 0.0
         silver_val = 0.0
         type_val = 0.0
-        
+
         melt_value_sum = 0.0
         acquisition_cost_sum = 0.0
         face_value_sum = 0.0
-        
+
         def parse_price(val):
-            if not val:
+            if val is None or val == "":
                 return 0.0
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                return float(val)
             try:
                 return float(str(val).replace("$", "").replace(",", "").strip())
             except Exception:
                 return 0.0
-        
+
+        def extract_item_val(d):
+            val = float(d.get("cpgRetail") or d.get("cpg_retail") or 0.0)
+            if val <= 0.0:
+                val = clean_valuation_value(
+                    d.get("estimated_value")
+                    or d.get("AI Estimated Value")
+                    or d.get("ai_estimated_value")
+                    or "0"
+                )
+            fv = parse_price(d.get("face_value") or d.get("faceValue")) or resolve_us_legal_tender_face_value(d)
+            if fv > 0.0 and val < fv:
+                val = fv
+            return val, fv
+
         for doc in coins_docs:
             coin = doc.to_dict()
             qty = 1
             try:
-                qty = int(coin.get("Quantity") or 1)
+                qty = max(1, int(float(coin.get("Quantity") or 1)))
             except Exception:
                 pass
-            
-            # Default to CPG value as standard valuation (NET-372: bid removed)
-            val = float(coin.get("cpgRetail") or 0.0)
-            if val == 0.0:
-                # Fallback to AI Value -- use clean_valuation_value() which
-                # correctly handles range strings like "$1,150 - $1,350"
-                # (returns the low end).  A bare float() call would throw a
-                # ValueError on any range and silently return 0.0.
-                val = clean_valuation_value(coin.get("AI Estimated Value") or "0")
-                    
+            val, fv = extract_item_val(coin)
             item_val = val * qty
-            total_value += item_val
-            
-            mc = str(coin.get("Metal Content") or "").lower()
+            coins_value += item_val
+
+            mc = str(coin.get("Metal Content") or coin.get("metal_content") or "").lower()
             if "gold" in mc:
                 gold_val += item_val
             elif "silver" in mc:
                 silver_val += item_val
             else:
                 type_val += item_val
-                
-            # Parse other metrics for the mobile portfolio_snapshots table
-            melt_value_sum += parse_price(coin.get("meltValue")) * qty
-            acquisition_cost_sum += parse_price(coin.get("purchaseCost")) * qty
-            face_value_sum += parse_price(coin.get("faceValue")) * qty
-                
-        # 2. Write snapshot to portfolio_history (category breakdowns)
+
+            melt_unit = parse_price(coin.get("melt_value") if coin.get("melt_value") is not None else coin.get("meltValue"))
+            cost_unit = parse_price(coin.get("Cost") or coin.get("purchaseCost"))
+            face_unit = fv or parse_price(coin.get("faceValue"))
+            melt_value_sum += melt_unit * qty
+            acquisition_cost_sum += cost_unit * qty
+            face_value_sum += face_unit * qty
+
+        for doc in currency_docs:
+            note = doc.to_dict()
+            qty = 1
+            try:
+                qty = max(1, int(float(note.get("Quantity") or 1)))
+            except Exception:
+                pass
+            total_currency += qty
+            val, fv = extract_item_val(note)
+            item_val = val * qty
+            currency_value += item_val
+            type_val += item_val
+
+            melt_unit = parse_price(note.get("melt_value") if note.get("melt_value") is not None else note.get("meltValue"))
+            cost_unit = parse_price(note.get("Cost") or note.get("purchaseCost"))
+            face_unit = fv or parse_price(note.get("faceValue"))
+            melt_value_sum += melt_unit * qty
+            acquisition_cost_sum += cost_unit * qty
+            face_value_sum += face_unit * qty
+
+        total_value = coins_value + currency_value
+        new_count = total_coins + total_currency
+
+        # 2. Spike & drop outlier quarantine guard (with minimum baseline check & backfill override)
+        outlier_reason = None
+        prev_val_logged = None
+        prev_count_logged = None
+        outlier_ratio = None
+        try:
+            prev_docs = list(
+                user_doc_ref.collection("portfolio_snapshots")
+                .order_by("date", direction=firestore.Query.DESCENDING)
+                .limit(1)
+                .get()
+                or []
+            )
+            if prev_docs:
+                prev_data = prev_docs[0].to_dict() if hasattr(prev_docs[0], "to_dict") else None
+                if isinstance(prev_data, dict):
+                    p_val = prev_data.get("portfolioValue")
+                    p_coins = prev_data.get("totalCoins") or 0
+                    p_cur = prev_data.get("totalCurrency") or 0
+                    if isinstance(p_val, (int, float)) and not isinstance(p_val, bool) and isinstance(p_coins, (int, float)):
+                        p_count = int(p_coins) + (int(p_cur) if isinstance(p_cur, (int, float)) else 0)
+                        if p_val >= 500.0 and p_count >= 10:
+                            count_delta_pct = abs(new_count - p_count) / p_count
+                            if count_delta_pct < 0.10:
+                                ratio = total_value / p_val
+                                if total_value > p_val * 5.0:
+                                    outlier_reason = "spike"
+                                elif total_value < p_val * 0.20:
+                                    outlier_reason = "drop"
+                                if outlier_reason:
+                                    prev_val_logged = float(p_val)
+                                    prev_count_logged = p_count
+                                    outlier_ratio = round(ratio, 4)
+        except Exception as guard_exc:
+            logger.warning(f"Snapshot outlier baseline lookup skipped: {guard_exc}")
+
+        snap_payload = {
+            "date": today_str,
+            "totalCoins": total_coins,
+            "totalCurrency": total_currency,
+            "coinsValue": round(coins_value, 2),
+            "currencyValue": round(currency_value, 2),
+            "portfolioValue": round(total_value, 2),
+            "meltValue": round(melt_value_sum, 2),
+            "acquisitionCost": round(acquisition_cost_sum, 2),
+            "faceValue": round(face_value_sum, 2),
+            "snapshotAt": firestore.SERVER_TIMESTAMP,
+        }
+
+        if outlier_reason and not req.allow_outlier_override:
+            quarantine_doc = {
+                **snap_payload,
+                "is_outlier": True,
+                "outlier_reason": outlier_reason,
+                "outlier_prev_value": prev_val_logged,
+                "outlier_prev_count": prev_count_logged,
+                "outlier_ratio": outlier_ratio,
+            }
+            user_doc_ref.collection("portfolio_snapshots_quarantine").document(today_str).set(quarantine_doc)
+            return {
+                "status": "quarantined_outlier",
+                "outlier_reason": outlier_reason,
+                "quarantine_doc_id": today_str,
+            }
+
+        if req.allow_outlier_override:
+            snap_payload["outlier_override_applied"] = True
+
+        # 3. Write snapshot to portfolio_history (category breakdowns)
         snapshot = {
             "date": today_str,
             "totalValue": round(total_value, 2),
@@ -11883,22 +12138,18 @@ async def create_daily_portfolio_snapshot(req: DailySnapshotRequest, _admin: dic
             },
             "timestamp": firestore.SERVER_TIMESTAMP
         }
-        db.collection("users").document(req.user_id).collection("portfolio_history").document(today_str).set(snapshot)
-        
-        # 3. Write snapshot to portfolio_snapshots (mobile line-chart schema)
-        db.collection("users").document(req.user_id).collection("portfolio_snapshots").document(today_str).set({
-            "date": today_str,
-            "totalCoins": total_coins,
-            "portfolioValue": round(total_value, 2),
-            "meltValue": round(melt_value_sum, 2),
-            "acquisitionCost": round(acquisition_cost_sum, 2),
-            "faceValue": round(face_value_sum, 2),
-            "snapshotAt": firestore.SERVER_TIMESTAMP
-        })
-        
+        user_doc_ref.collection("portfolio_history").document(today_str).set(snapshot)
+
+        # 4. Write snapshot to portfolio_snapshots (mobile line-chart schema)
+        user_doc_ref.collection("portfolio_snapshots").document(today_str).set(snap_payload)
+
         response_snapshot = dict(snapshot)
         response_snapshot["timestamp"] = datetime.now(timezone.utc).isoformat()
-        
+        response_snapshot["coinsValue"] = snap_payload["coinsValue"]
+        response_snapshot["currencyValue"] = snap_payload["currencyValue"]
+        response_snapshot["totalCoins"] = total_coins
+        response_snapshot["totalCurrency"] = total_currency
+
         return {
             "status": "success",
             "snapshot": response_snapshot

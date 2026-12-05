@@ -35,6 +35,10 @@ class MorganCollectionContext {
   final int verifiedCount;       // coins with verification_confidence == HIGH or cert number
   final int unverifiedCount;     // unverified or self-entered coins
 
+  // ── Valuation completeness (Fix 5) ────────────────────────────────────────
+  final bool isValuationIncomplete;
+  final int unvaluedCount;
+
   // ── Owner ────────────────────────────────────────────────────────────────
   final String userName;
 
@@ -51,6 +55,8 @@ class MorganCollectionContext {
     required this.gradeCount,
     required this.verifiedCount,
     required this.unverifiedCount,
+    this.isValuationIncomplete = false,
+    this.unvaluedCount = 0,
     required this.userName,
   });
 
@@ -77,9 +83,15 @@ Keep responses concise (1-3 short paragraphs max).''';
         .map((e) => '${e.key}: ${e.value}')
         .join(', ');
     final metalList = metals.join(', ');
-    final profitStr = profit >= 0
-        ? '+\$${profit.toStringAsFixed(2)}'
-        : '-\$${profit.abs().toStringAsFixed(2)}';
+    final suppressLossHeadline = isValuationIncomplete && profit < 0;
+    final profitStr = suppressLossHeadline
+        ? 'Pending full catalog valuation ($unvaluedCount items unvalued / valuation incomplete — do NOT quote an unadjusted loss)'
+        : (profit >= 0
+            ? '+\$${profit.toStringAsFixed(2)}'
+            : '-\$${profit.abs().toStringAsFixed(2)}');
+    final incompleteConstraint = suppressLossHeadline
+        ? '\n  - IMPORTANT: Full catalog valuation is incomplete or awaiting refresh; do NOT quote an unadjusted dollar loss or say the collection is down.'
+        : '';
 
     return '''You are Morgan, an expert AI numismatic guide for Numista.AI.
 You know $userName's coin collection intimately. Here is their current collection summary:
@@ -110,7 +122,7 @@ INSTRUCTIONS & CONSTRAINTS:
   - Keep responses short, concise, and direct (1-2 short sentences max). Elderly collectors prefer quick, plain-English answers.
   - If asked about a coin NOT in their collection, state clearly: "That coin is not in your collection yet. Would you like to start your collection by adding it now?"
   - Use this collection data to answer any questions about their specific coins.
-  - When asked "what is my most valuable coin?" use the TOP COINS list above.
+  - When asked "what is my most valuable coin?" use the TOP COINS list above.$incompleteConstraint
   - You are warm, patient, and direct — like a trusted friend who happens to be a coin expert.''';
   }
 
@@ -126,10 +138,13 @@ INSTRUCTIONS & CONSTRAINTS:
     final valStr = portfolioValue >= 1
         ? '\$${portfolioValue.toStringAsFixed(2).replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (m) => '${m[1]},')}'
         : '\$${portfolioValue.toStringAsFixed(2)}';
+    final incompleteNote = isValuationIncomplete
+        ? ' (some items still awaiting valuation)'
+        : '';
 
     return "Hi $userName! 👋 I'm Morgan, your AI numismatist. "
         "You have $totalCoins coins in your collection "
-        "(estimated value: $valStr). "
+        "(estimated value: $valStr$incompleteNote). "
         "How can I help you today? (Tap 📎 to add coins from a photo.)";
   }
 }
@@ -165,6 +180,35 @@ class MorganChatContextService {
     return v > 100000 ? 0.0 : v;         // sanity cap
   }
 
+  @visibleForTesting
+  static bool computeIsValuationIncomplete({
+    required int unvaluedCount,
+    Map<String, dynamic>? valuationState,
+    DateTime? nowUtc,
+  }) {
+    if (unvaluedCount > 0) return true;
+    if (valuationState == null) return false;
+    final completed = (valuationState['completed'] as num?)?.toInt() ?? 0;
+    final failed = (valuationState['failed'] as num?)?.toInt() ?? 0;
+    final total = (valuationState['total'] as num?)?.toInt() ?? 0;
+    if (failed > 0) return true;
+    if (total > 0 && (completed + failed) < total) return true;
+    final rawUpdated = valuationState['updatedAt'];
+    DateTime? updatedDt;
+    if (rawUpdated is Timestamp) {
+      updatedDt = rawUpdated.toDate();
+    } else if (rawUpdated is DateTime) {
+      updatedDt = rawUpdated;
+    }
+    if (updatedDt != null) {
+      final refNow = (nowUtc ?? DateTime.now()).toUtc();
+      if (refNow.difference(updatedDt.toUtc()).inDays > 30) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Loads and caches the collection context.
   /// Returns an empty context on error (never throws).
   static Future<MorganCollectionContext> load({bool forceRefresh = false}) async {
@@ -181,6 +225,7 @@ class MorganChatContextService {
     final isRealUser = user != null && !user.isAnonymous;
     List<Map<String, dynamic>> docDataList = [];
     List<String> docIdList = [];
+    Map<String, dynamic>? valuationState;
 
     if (!isRealUser && GuestSeedService.isBrowseDemoMode && GuestSeedService.demoCoinCache.isNotEmpty) {
       docDataList = GuestSeedService.demoCoinCache.map((d) => Map<String, dynamic>.from(d)).toList();
@@ -190,9 +235,29 @@ class MorganChatContextService {
       return _cache!;
     } else {
       try {
-        final snap = await FirebaseFirestore.instance
+        final email = AuthService.userEmail;
+        final snapFuture = FirebaseFirestore.instance
             .collection(AuthService.coinsPath)
             .get();
+        final vsFuture = email.isNotEmpty
+            ? FirebaseFirestore.instance
+                .collection('users')
+                .doc(email)
+                .collection('meta')
+                .doc('valuation_state')
+                .get()
+                .catchError((_) => throw StateError('ignore'))
+            : null;
+
+        final snap = await snapFuture;
+        if (vsFuture != null) {
+          try {
+            final vsDoc = await vsFuture;
+            if (vsDoc.exists) {
+              valuationState = vsDoc.data();
+            }
+          } catch (_) {}
+        }
 
         if (snap.docs.isEmpty) {
           _cache = _empty(userName);
@@ -213,6 +278,7 @@ class MorganChatContextService {
       int gradeCount = 0;
       int verifiedCount = 0;
       int unverifiedCount = 0;
+      int unvaluedCount = 0;
 
       final Map<String, int> byDenomination = {};
       final Map<String, int> bySeries = {};
@@ -231,6 +297,7 @@ class MorganChatContextService {
 
         // NET-372: retail market basis only, bid removed
         final baseVal = cpg > 0 ? cpg : aiVal;
+        if (baseVal <= 0) unvaluedCount++;
 
         portfolioValue  += baseVal;
         acquisitionCost += cost;
@@ -359,6 +426,10 @@ class MorganChatContextService {
 
       // Use shared expansion helper for accurate totalCoins (Dimes Bug v2.2)
       final expansion = expandCollection(docDataList, docIdList);
+      final isValuationIncomplete = computeIsValuationIncomplete(
+        unvaluedCount: unvaluedCount,
+        valuationState: valuationState,
+      );
 
       _cache = MorganCollectionContext(
         totalCoins: expansion.totalCoins,
@@ -373,6 +444,8 @@ class MorganChatContextService {
         gradeCount: gradeCount,
         verifiedCount: verifiedCount,
         unverifiedCount: unverifiedCount,
+        isValuationIncomplete: isValuationIncomplete,
+        unvaluedCount: unvaluedCount,
         userName: userName,
       );
 

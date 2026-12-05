@@ -299,3 +299,59 @@ def test_generate_estate_report_success(client):
         assert resp.data == fake_pdf
         assert captured_generator_args["uid"] == "verified_owner@numista.ai"
         assert captured_generator_args["report_request"]["state"] == "NY"
+
+
+def test_generate_estate_report_blocks_test_flags_and_enforces_phase_4b(client, monkeypatch):
+    """Verify Fix 4 Phase 4A/4B guards: always blocks is_test/synthetic markers; Phase 4B enforces confirmation."""
+    fake_token = {"email": "verified_owner@numista.ai", "uid": "auth_uid_999"}
+    headers = {
+        "Origin": "https://numista.ai",
+        "Content-Type": "application/json",
+        "Authorization": "Bearer valid-owner-token",
+    }
+    base_payload = {
+        "mode": "estate_settlement",
+        "owner_name": "Verified Owner",
+        "report_date": "2026-12-05",
+        "date_of_death": "2026-11-01",
+        "state": "NY",
+    }
+
+    async def fake_generate(**kwargs):
+        return {"pdf_bytes": b"%PDF-1.4\nok", "report_metadata": {"report_id": "r1"}}
+
+    with patch.object(scan_main.fb_auth, "verify_id_token", return_value=fake_token), \
+         patch.object(scan_main, "db", MagicMock()), \
+         patch("estate_report_generator.generate_estate_report", side_effect=fake_generate):
+
+        # 1. Explicit is_test=True blocked in both Phase 4A and 4B
+        r_test = client.post("/generate_estate_report", headers=headers, data=json.dumps({**base_payload, "is_test": True}))
+        assert r_test.status_code == 400
+        assert "Synthetic/test" in r_test.get_json()["error"]
+
+        # 2. Synthetic marker @example.com in executor/attorney blocked for non-test user
+        r_marker = client.post(
+            "/generate_estate_report",
+            headers=headers,
+            data=json.dumps({**base_payload, "attorney_email": "bot@example.com"}),
+        )
+        assert r_marker.status_code == 400
+        assert "Synthetic test markers" in r_marker.get_json()["error"]
+
+        # 3. Phase 4A (default false): allows unconfirmed legacy mobile payload cleanly
+        monkeypatch.delenv("ENFORCE_ESTATE_SETTLEMENT_CONFIRM", raising=False)
+        r_4a = client.post("/generate_estate_report", headers=headers, data=json.dumps(base_payload))
+        assert r_4a.status_code == 200
+
+        # 4. Phase 4B (true): rejects missing confirm_estate_settlement with 400, accepts confirm_estate_settlement=True
+        monkeypatch.setenv("ENFORCE_ESTATE_SETTLEMENT_CONFIRM", "true")
+        r_4b_reject = client.post("/generate_estate_report", headers=headers, data=json.dumps(base_payload))
+        assert r_4b_reject.status_code == 400
+        assert "confirm_estate_settlement=true" in r_4b_reject.get_json()["error"]
+
+        r_4b_ok = client.post(
+            "/generate_estate_report",
+            headers=headers,
+            data=json.dumps({**base_payload, "confirm_estate_settlement": True}),
+        )
+        assert r_4b_ok.status_code == 200

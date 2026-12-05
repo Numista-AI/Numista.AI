@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import '../services/auth_service.dart';
 
@@ -99,6 +100,17 @@ class PortfolioSnapshotService {
     }
   }
 
+  /// Filters out quarantined/flagged outlier snapshots so chart history stays clean.
+  @visibleForTesting
+  static List<PortfolioSnapshot> filterActiveSnapshots(
+    Iterable<Map<String, dynamic>> docs,
+  ) {
+    return docs
+        .where((d) => d['is_outlier'] != true)
+        .map(PortfolioSnapshot.fromFirestore)
+        .toList();
+  }
+
   /// Returns the most recent [days] worth of snapshots, ordered by date.
   ///
   /// If fewer than [days] snapshots exist, returns whatever is available.
@@ -110,10 +122,8 @@ class PortfolioSnapshotService {
           .limit(days)
           .get();
 
-      return query.docs
-          .map((doc) => PortfolioSnapshot.fromFirestore(doc.data()))
-          .toList()
-          .reversed  // oldest first for the chart X-axis
+      return filterActiveSnapshots(query.docs.map((doc) => doc.data()))
+          .reversed // oldest first for the chart X-axis
           .toList();
     } catch (_) {
       return [];

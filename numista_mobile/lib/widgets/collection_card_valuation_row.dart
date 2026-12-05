@@ -182,44 +182,60 @@ class CollectionCardValuationRow extends StatelessWidget {
     final effectiveMelt = math.max(computedMelt, parsedStaticMelt);
 
     final fmt = intl.NumberFormat.currency(symbol: '\$');
+    final parsedStoredFace = _parseNumber(data['face_value'] ?? data['faceValue']);
+    final resolvedDenomFace = isUs
+        ? resolveFaceValue(canonicalDenom.isNotEmpty ? canonicalDenom : rawDenom)
+        : 0.0;
+    final faceValue = parsedStoredFace > 0 ? parsedStoredFace : (isUs ? resolvedDenomFace : 0.0);
+    final valSource = (data['valuation_source'] ?? '').toString().trim();
 
     String displayValue;
     bool showPendingChip = false;
+    bool showFaceFloorChip = false;
 
     if (valCpg > 0) {
-      // 1. CPG Retail override takes top precedence and suppresses pending chip
-      displayValue = fmt.format(valCpg);
+      // 1. CPG Retail override takes top precedence and suppresses pending chip,
+      //    clamped >= legal-tender face value for US coins.
+      final clampedCpg = faceValue > 0 ? math.max(valCpg, faceValue) : valCpg;
+      displayValue = fmt.format(clampedCpg);
       showPendingChip = false;
     } else if (validAiStr != null) {
-      // 2. Valid positive AI Estimate present
+      // 2. Valid positive AI Estimate present, clamped >= legal-tender face value
       final rangeMatch = RegExp(r'^\$?(\d+(?:\.\d+)?)\s*[-–]\s*\$?(\d+(?:\.\d+)?)$').firstMatch(validAiStr);
       if (rangeMatch != null) {
         final v1 = double.tryParse(rangeMatch.group(1)!);
         final v2 = double.tryParse(rangeMatch.group(2)!);
         if (v1 != null && v2 != null && (v1 > 0 || v2 > 0)) {
-          displayValue = '\$${v1.toStringAsFixed(2)} - \$${v2.toStringAsFixed(2)}';
+          final c1 = faceValue > 0 ? math.max(v1, faceValue) : v1;
+          final c2 = faceValue > 0 ? math.max(v2, faceValue) : v2;
+          displayValue = '\$${c1.toStringAsFixed(2)} - \$${c2.toStringAsFixed(2)}';
         } else {
-          final faceValue = isUs
-              ? resolveFaceValue(canonicalDenom.isNotEmpty ? canonicalDenom : rawDenom)
-              : 0.0;
           final floorVal = math.max(effectiveMelt, faceValue);
           displayValue = floorVal > 0 ? fmt.format(floorVal) : '—';
         }
       } else {
         final parsedAi = _parseNumber(validAiStr);
-        displayValue = parsedAi > 0
-            ? fmt.format(parsedAi)
-            : (validAiStr.startsWith('\$') ? validAiStr : '\$$validAiStr');
+        if (parsedAi > 0) {
+          final clampedAi = faceValue > 0 ? math.max(parsedAi, faceValue) : parsedAi;
+          displayValue = fmt.format(clampedAi);
+        } else {
+          displayValue = validAiStr.startsWith('\$') ? validAiStr : '\$$validAiStr';
+        }
       }
-      showPendingChip = (enrichmentStatus == 'pending');
+      if (valSource == 'face_value_floor') {
+        showFaceFloorChip = true;
+      } else {
+        showPendingChip = (enrichmentStatus == 'pending');
+      }
     } else {
       // 3. Fallback to max(Live Melt, Face Value), never $0.00
-      final faceValue = isUs
-          ? resolveFaceValue(canonicalDenom.isNotEmpty ? canonicalDenom : rawDenom)
-          : 0.0;
       final floorVal = math.max(effectiveMelt, faceValue);
       displayValue = floorVal > 0 ? fmt.format(floorVal) : '—';
-      showPendingChip = true;
+      if (valSource == 'face_value_floor') {
+        showFaceFloorChip = true;
+      } else {
+        showPendingChip = true;
+      }
     }
 
     final priceWidget = Text(
@@ -239,7 +255,31 @@ class CollectionCardValuationRow extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             priceWidget,
-            if (showPendingChip) ...[
+            if (showFaceFloorChip) ...[
+              const SizedBox(width: 4),
+              Tooltip(
+                message: 'Legal-tender face value floor; unable to confirm market value from official databases',
+                child: Container(
+                  key: const Key('valuation_face_value_chip'),
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: chipBgColor,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: chipBorderColor),
+                  ),
+                  child: Text(
+                    'Face value',
+                    maxLines: 1,
+                    softWrap: false,
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: chipTextColor,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
+            ] else if (showPendingChip) ...[
               const SizedBox(width: 4),
               Tooltip(
                 message: 'Value pending AI estimate',

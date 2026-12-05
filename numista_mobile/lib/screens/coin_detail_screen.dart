@@ -14,6 +14,7 @@
 //   );
 
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../utils/mint_helpers.dart';
@@ -43,6 +44,7 @@ import '../services/melt_value_service.dart';
 import '../services/wishlist_service.dart';
 import '../services/coin_image_service.dart';
 import '../services/mint_error_service.dart';
+import '../widgets/collection_card_valuation_row.dart';
 import '../widgets/grade_badge_widget.dart';
 import '../widgets/morgan_owl_avatar.dart';
 import '../widgets/glossary_tooltip_wrapper.dart';
@@ -1797,19 +1799,15 @@ class _FinancialsTab extends StatelessWidget {
     );
 
 
-    // ── EST. VALUE: CPG Retail first, then raw AI Estimated Value string ─────
+    // ── EST. VALUE: CPG Retail first, then raw AI Estimated Value string, clamped >= legal-tender face ─────
     // NET-372: GreySheet bid removed from display and fallback. CPG Retail only.
-    final gCpg = coin.cpgRetail;
-    final greysheetVal = gCpg > 0 ? gCpg : 0.0;
-    final aiDisplay = greysheetVal > 0
-        ? '\$${greysheetVal.toStringAsFixed(2)}'
-        : (CoinDataNormalizer.isZeroOrInvalidAiEstimate(coin.aiEstimatedValue)
-            ? 'Pending'
-            : coin.aiEstimatedValue);
+    final resolvedVal = resolveCoinDetailValuation(coin);
+    final aiDisplay = resolvedVal.displayValue;
 
     // Use the best numeric value for P&L calculation
     final purchaseAmt = _parseDollar(coin.purchaseCost);
-    final estAmt      = greysheetVal > 0 ? greysheetVal : _parseAiValue(coin.aiEstimatedValue);
+    final estAmt      = resolvedVal.numericValue;
+    final valuationDisclaimer = resolvedVal.disclaimerText;
     final profit      = estAmt - purchaseAmt;
     final profitPct   = purchaseAmt > 0 ? (profit / purchaseAmt * 100) : null;
 
@@ -1908,6 +1906,23 @@ class _FinancialsTab extends StatelessWidget {
             const SizedBox(width: 8),
             metricBox('PROFIT / LOSS %', plPctStr, plColor),
           ]),
+          if (valuationDisclaimer.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Container(
+              key: const Key('coin_detail_valuation_disclaimer'),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: _kSurface(context),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: _kBorder(context)),
+              ),
+              child: Text(
+                valuationDisclaimer,
+                style: TextStyle(fontSize: 11, color: _kSubtext(context)),
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
 
           // ── Detail tiles ─────────────────────────────────────────────────
@@ -2032,25 +2047,6 @@ class _FinancialsTab extends StatelessWidget {
     return double.tryParse(raw.replaceAll(RegExp(r'[^\d.]'), '')) ?? 0;
   }
 
-  double _parseAiValue(String raw) {
-    if (raw.isEmpty || raw == 'Pending') return 0;
-    // Normalise all dash variants and strip commas
-    final norm = raw
-        .replaceAll(',', '')
-        .replaceAll('\u2013', '-')   // en-dash
-        .replaceAll('\u2014', '-')   // em-dash
-        .replaceAll('\u2012', '-');  // figure dash
-    // Match any range: "$15-$25", "$15 - $25", "15-25", etc. allowing optional leading $ or non-digits on second part
-    final rangeMatch = RegExp(r'(\d+\.?\d*)\s*-\s*[^0-9]*(\d+\.?\d*)').firstMatch(norm);
-    if (rangeMatch != null) {
-      final a = double.tryParse(rangeMatch.group(1)!) ?? 0.0;
-      final b = double.tryParse(rangeMatch.group(2)!) ?? 0.0;
-      final mid = (a + b) / 2;
-      return mid > 100000 ? 0.0 : mid;   // sanity cap
-    }
-    final v = double.tryParse(norm.replaceAll(RegExp(r'[^\d.]'), '')) ?? 0.0;
-    return v > 100000 ? 0.0 : v;          // sanity cap
-  }
 }
 
 
@@ -4765,4 +4761,86 @@ class _OwnerPhotoHero extends StatelessWidget {
       debugPrint('[_OwnerPhotoHero] Delete error: $e');
     }
   }
+}
+
+class CoinDetailValuationResult {
+  final String displayValue;
+  final double numericValue;
+  final double floorValue;
+  final String disclaimerText;
+
+  const CoinDetailValuationResult({
+    required this.displayValue,
+    required this.numericValue,
+    required this.floorValue,
+    required this.disclaimerText,
+  });
+}
+
+double _parseDetailAiNumeric(String raw) {
+  if (CoinDataNormalizer.isZeroOrInvalidAiEstimate(raw)) return 0.0;
+  final norm = raw
+      .replaceAll(',', '')
+      .replaceAll('\u2013', '-')
+      .replaceAll('\u2014', '-')
+      .replaceAll('\u2012', '-');
+  final rangeMatch = RegExp(r'(\d+\.?\d*)\s*-\s*[^0-9]*(\d+\.?\d*)').firstMatch(norm);
+  if (rangeMatch != null) {
+    final a = double.tryParse(rangeMatch.group(1)!) ?? 0.0;
+    final b = double.tryParse(rangeMatch.group(2)!) ?? 0.0;
+    final mid = (a + b) / 2;
+    return mid > 100000 ? 0.0 : mid;
+  }
+  final v = double.tryParse(norm.replaceAll(RegExp(r'[^\d.]'), '')) ?? 0.0;
+  return v > 100000 ? 0.0 : v;
+}
+
+@visibleForTesting
+CoinDetailValuationResult resolveCoinDetailValuation(CoinModel coin) {
+  final isUs = CollectionCardValuationRow.isUsOrigin({
+    'Country': coin.country,
+    'Denomination': coin.denomination,
+    'is_foreign': coin.isForeign,
+  });
+  final denomFace = isUs ? CollectionCardValuationRow.resolveFaceValue(coin.denomination) : 0.0;
+  final faceVal = coin.faceValue > 0 ? coin.faceValue : denomFace;
+  final floorVal = faceVal > 0 ? faceVal : 0.0;
+
+  final gCpg = coin.cpgRetail > 0 ? coin.cpgRetail : 0.0;
+  final parsedAi = _parseDetailAiNumeric(coin.aiEstimatedValue);
+  final rawNumeric = gCpg > 0 ? gCpg : parsedAi;
+  final numericValue = floorVal > 0 ? math.max(rawNumeric, floorVal) : rawNumeric;
+
+  String displayValue;
+  if (gCpg > 0) {
+    displayValue = '\$${numericValue.toStringAsFixed(2)}';
+  } else if (CoinDataNormalizer.isZeroOrInvalidAiEstimate(coin.aiEstimatedValue)) {
+    displayValue = floorVal > 0 ? '\$${floorVal.toStringAsFixed(2)}' : 'Pending';
+  } else if (floorVal > 0 && parsedAi > 0 && parsedAi < floorVal) {
+    displayValue = '\$${floorVal.toStringAsFixed(2)}';
+  } else {
+    displayValue = coin.aiEstimatedValue;
+  }
+
+  String disclaimerText = '';
+  if (coin.valuationSource == 'ai_estimate_unconfirmed') {
+    disclaimerText = coin.aiValueBasis.isNotEmpty
+        ? coin.aiValueBasis
+        : 'Unique Item, AI Estimate is \$${numericValue.toStringAsFixed(2)} dollars, but we are unable to confirm from official databases';
+  } else if (coin.valuationSource == 'face_value_floor') {
+    disclaimerText = (coin.aiValueBasis.isNotEmpty && !coin.aiValueBasis.contains('AI Estimate'))
+        ? coin.aiValueBasis
+        : 'Legal-tender face value floor (\$${floorVal.toStringAsFixed(2)}); unable to confirm market value from official databases';
+  } else if (coin.valuationSource == 'unconfirmed_appraisal_required') {
+    disclaimerText = coin.aiValueBasis.isNotEmpty
+        ? coin.aiValueBasis
+        : 'Non-legal-tender / uncataloged item (face value \$0.00); unable to confirm market value from official databases — appraisal required';
+  }
+
+  return CoinDetailValuationResult(
+    displayValue: displayValue,
+    numericValue: numericValue,
+    floorValue: floorVal,
+    disclaimerText: disclaimerText,
+  );
 }

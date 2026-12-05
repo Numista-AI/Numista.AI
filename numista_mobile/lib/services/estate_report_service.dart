@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'dart:convert';
 import 'http_auth_client.dart';
@@ -28,18 +29,16 @@ class EstateReportService {
     required String mode, // 'living_inventory' | 'estate_settlement'
     String? state,
     bool includePhotos = true,
+    bool confirmEstateSettlement = false,
   }) async {
-    final effectiveState = (state != null && state.isNotEmpty)
-        ? state
-        : (identity.state.isNotEmpty ? identity.state : 'NY');
-
-    final body = {
-      'uid': uid,
-      'mode': mode,
-      'state': effectiveState,
-      'include_photos': includePhotos,
-      ...identity.toJson(),
-    };
+    final body = buildGenerateReportPayload(
+      uid: uid,
+      identity: identity,
+      mode: mode,
+      state: state,
+      includePhotos: includePhotos,
+      confirmEstateSettlement: confirmEstateSettlement,
+    );
 
     final response = await HttpAuthClient.post(
       Uri.parse('$_baseUrl/generate_estate_report'),
@@ -101,6 +100,35 @@ class EstateReportService {
         '$ownerName';
   }
 
+  /// Builds the JSON payload sent to `/generate_estate_report`.
+  @visibleForTesting
+  static Map<String, dynamic> buildGenerateReportPayload({
+    required String uid,
+    required EphemeralReportIdentity identity,
+    required String mode,
+    String? state,
+    bool includePhotos = true,
+    bool confirmEstateSettlement = false,
+  }) {
+    final effectiveState = (state != null && state.isNotEmpty)
+        ? state
+        : (identity.state.isNotEmpty ? identity.state : 'NY');
+    return {
+      'uid': uid,
+      'mode': mode,
+      'state': effectiveState,
+      'include_photos': includePhotos,
+      'confirm_estate_settlement': confirmEstateSettlement,
+      ...identity.toJson(),
+    };
+  }
+
+  /// Filters out soft-deleted report docs (`is_deleted == true`) client-side so
+  /// legacy documents missing `is_deleted` still appear cleanly.
+  @visibleForTesting
+  static bool isActiveReportData(Map<String, dynamic> data) =>
+      data['is_deleted'] != true;
+
   /// Fetches the list of previously generated estate reports from Firestore.
   static Future<List<EstateReportRecord>> getReportHistory(String uid) async {
     try {
@@ -111,7 +139,10 @@ class EstateReportService {
           .orderBy('generated_at_ts', descending: true)
           .limit(50)
           .get();
-      return snap.docs.map((d) => EstateReportRecord.fromFirestore(d)).toList();
+      return snap.docs
+          .where((d) => isActiveReportData(d.data()))
+          .map((d) => EstateReportRecord.fromFirestore(d))
+          .toList();
     } catch (_) {
       try {
         // Fallback if generated_at_ts is missing from older metadata doc
@@ -122,7 +153,10 @@ class EstateReportService {
             .orderBy('generated_at', descending: true)
             .limit(50)
             .get();
-        return snap.docs.map((d) => EstateReportRecord.fromFirestore(d)).toList();
+        return snap.docs
+            .where((d) => isActiveReportData(d.data()))
+            .map((d) => EstateReportRecord.fromFirestore(d))
+            .toList();
       } catch (_) {
         return [];
       }

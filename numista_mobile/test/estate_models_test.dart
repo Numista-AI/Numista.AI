@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:numista_ai/models/estate_models.dart';
+import 'package:numista_ai/services/estate_report_service.dart';
 
 void main() {
   group('US Army Property Management Inspired Estate Models', () {
@@ -58,6 +59,29 @@ void main() {
       expect(docRecord.typeLabel, equals('Initial Estate Baseline Lock'));
       expect(docRecord.assetCount, equals(10000));
       expect(docRecord.totalFmv, equals(250000.0));
+    });
+
+    test('Fix 4: Soft-delete filter excludes is_deleted == true and keeps legacy docs missing field', () {
+      expect(EstateReportService.isActiveReportData({}), isTrue);
+      expect(EstateReportService.isActiveReportData({'is_deleted': false}), isTrue);
+      expect(EstateReportService.isActiveReportData({'is_deleted': true}), isFalse);
+    });
+
+    test('Fix 4: buildGenerateReportPayload propagates confirm_estate_settlement', () {
+      final identity = EphemeralReportIdentity(
+        ownerLegalName: 'Collector Name',
+        reportDate: '2026-12-05',
+        dateOfDeath: '2026-11-01',
+        state: 'NY',
+      );
+      final payload = EstateReportService.buildGenerateReportPayload(
+        uid: 'u@numista.ai',
+        identity: identity,
+        mode: 'estate_settlement',
+        confirmEstateSettlement: true,
+      );
+      expect(payload['confirm_estate_settlement'], isTrue);
+      expect(payload['mode'], equals('estate_settlement'));
     });
   });
 }

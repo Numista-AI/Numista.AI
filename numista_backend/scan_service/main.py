@@ -553,6 +553,30 @@ def generate_estate_report():
             'error': 'date_of_death is required when mode is "estate_settlement".'
         }), 400
 
+    # ── Phase 4A: Always-on synthetic/test report guard + Phased settlement confirmation ──
+    if body.get('is_test') is True:
+        return jsonify({'error': 'Synthetic/test estate reports are blocked on non-test accounts.'}), 400
+    synthetic_check_vals = [
+        uid,
+        owner_name,
+        str(body.get('attorney_email') or ''),
+        str(body.get('executor_name') or ''),
+    ]
+    if any('@example.com' in v.lower() or 'test_estate_settlement' in v.lower() for v in synthetic_check_vals):
+        if '@example.com' not in uid.lower():
+            return jsonify({'error': 'Synthetic test markers are not permitted on live estate reports.'}), 400
+
+    enforce_confirm = os.environ.get('ENFORCE_ESTATE_SETTLEMENT_CONFIRM', 'false').strip().lower() == 'true'
+    if mode == 'estate_settlement' and body.get('confirm_estate_settlement') is not True:
+        if enforce_confirm:
+            return jsonify({
+                'error': 'confirm_estate_settlement=true is required when mode is "estate_settlement".'
+            }), 400
+        uid_hash = hashlib.sha256(uid.encode('utf-8')).hexdigest()[:12]
+        log.warning(
+            f'[estate] legacy_client_unconfirmed_estate_settlement uid_sha256={uid_hash}'
+        )
+
     # ── Build report_request dict ──────────────────────────────────────────────
     report_request = {
         'mode':                   mode,

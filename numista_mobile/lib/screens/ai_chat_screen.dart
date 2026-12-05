@@ -81,6 +81,25 @@ class AiChatScreen extends StatefulWidget {
     this.onNavigateToCollection,
   });
 
+  /// Returns true if a persisted assistant message is a Morgan session opener.
+  @visibleForTesting
+  static bool isMorganOpenerMessage(Map<String, dynamic> msg) {
+    if (msg['is_opener'] == true) return true;
+    final txt = msg['content']?.toString() ?? '';
+    return txt.contains('coins in your collection') ||
+        txt.contains('looking at your collection') ||
+        txt.contains(r'down $');
+  }
+
+  /// Finds the index of the first session document not soft-deleted (`is_deleted != true`).
+  @visibleForTesting
+  static int findFirstActiveSessionIndex(List<Map<String, dynamic>> docs) {
+    for (int i = 0; i < docs.length; i++) {
+      if (docs[i]['is_deleted'] != true) return i;
+    }
+    return -1;
+  }
+
   @override
   State<AiChatScreen> createState() => _AiChatScreenState();
 }
@@ -227,31 +246,54 @@ class _AiChatScreenState extends State<AiChatScreen> {
         return;
       }
 
-      final snap = await ref
+      final firstSnap = await ref
           .orderBy('updated_at', descending: true)
-          .limit(1)
+          .limit(10)
           .get();
 
-      if (snap.docs.isNotEmpty && widget.initialQuery == null) {
-        final doc = snap.docs.first;
-        _sessionId = doc.id;
-        final raw = (doc.data() as Map<String, dynamic>)['messages'] as List? ?? [];
+      QueryDocumentSnapshot<Object?>? activeDoc;
+      if (firstSnap.docs.isNotEmpty) {
+        final idx = AiChatScreen.findFirstActiveSessionIndex(
+          firstSnap.docs.map((d) => d.data() as Map<String, dynamic>).toList(),
+        );
+        if (idx >= 0) {
+          activeDoc = firstSnap.docs[idx];
+        } else if (firstSnap.docs.length == 10) {
+          // Paginate once past a 10-doc deleted window before starting fresh
+          final secondSnap = await ref
+              .orderBy('updated_at', descending: true)
+              .startAfterDocument(firstSnap.docs.last)
+              .limit(10)
+              .get();
+          final idx2 = AiChatScreen.findFirstActiveSessionIndex(
+            secondSnap.docs.map((d) => d.data() as Map<String, dynamic>).toList(),
+          );
+          if (idx2 >= 0) {
+            activeDoc = secondSnap.docs[idx2];
+          }
+        }
+      }
+
+      if (activeDoc != null && widget.initialQuery == null) {
+        _sessionId = activeDoc.id;
+        final raw = (activeDoc.data() as Map<String, dynamic>)['messages'] as List? ?? [];
         final loaded = raw
             .whereType<Map>()
-            .map((m) => {
-                  'role':    m['role']?.toString() ?? 'user',
+            .map((m) => <String, dynamic>{
+                  'role': m['role']?.toString() ?? 'user',
                   'content': m['content']?.toString() ?? '',
+                  if (m['is_opener'] == true) 'is_opener': true,
                 })
             .toList();
         if (loaded.isNotEmpty &&
             _ctx != null &&
             loaded.first['role'] == 'assistant' &&
-            (loaded.first['content']?.contains('coins in your collection') ?? false)) {
+            AiChatScreen.isMorganOpenerMessage(loaded.first)) {
           loaded.first['content'] = _ctx!.openingMessage;
         }
         if (mounted) {
           setState(() {
-            _messages.addAll(loaded.cast<Map<String, dynamic>>());
+            _messages.addAll(loaded);
             _isLoadingHistory = false;
           });
         }
@@ -274,6 +316,7 @@ class _AiChatScreenState extends State<AiChatScreen> {
     await _sessionsRef?.doc(id).set({
       'created_at': FieldValue.serverTimestamp(),
       'updated_at': FieldValue.serverTimestamp(),
+      'is_deleted': false,
       'messages':   [],
     });
     if (mounted) {
@@ -290,6 +333,7 @@ class _AiChatScreenState extends State<AiChatScreen> {
     final openerMsg = {
       'role': 'assistant',
       'content': _ctx!.openingMessage,
+      'is_opener': true,
     };
     if (mounted) setState(() => _messages.add(openerMsg));
     _persistMessages([openerMsg]);

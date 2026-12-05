@@ -1733,6 +1733,7 @@ class _GenerateTabState extends State<_GenerateTab> {
         mode: _mode,
         state: _profile?.jurisdiction,
         includePhotos: _includePhotos,
+        confirmEstateSettlement: _mode == 'estate_settlement',
       );
 
       timer.cancel();
@@ -3784,6 +3785,7 @@ class _EphemeralWizardDialogState extends State<_EphemeralWizardDialog> {
   final _attFirmCtrl = TextEditingController();
   final _attEmailCtrl = TextEditingController();
   bool _includeContacts = true;
+  bool _confirmSettlement = false;
 
   final Map<String, TextEditingController> _heirNameCtrls = {};
 
@@ -3838,6 +3840,7 @@ class _EphemeralWizardDialogState extends State<_EphemeralWizardDialog> {
   void _submit() {
     if (_step == 3) {
       if (!(_formKey3.currentState?.validate() ?? false)) return;
+      if (widget.mode == 'estate_settlement' && !_confirmSettlement) return;
       final aliasToLegal = _heirNameCtrls.map((k, v) => MapEntry(k, v.text.trim()));
       
       final identity = EphemeralReportIdentity(
@@ -3922,7 +3925,9 @@ class _EphemeralWizardDialogState extends State<_EphemeralWizardDialog> {
                     )
                   else
                     ElevatedButton(
-                      onPressed: _submit,
+                      onPressed: (widget.mode == 'estate_settlement' && !_confirmSettlement)
+                          ? null
+                          : _submit,
                       style: ElevatedButton.styleFrom(backgroundColor: Color(0xFF10B981)),
                       child: Text('Generate PDF', style: TextStyle(color: _kNavy(context), fontWeight: FontWeight.bold)),
                     ),
@@ -4011,6 +4016,25 @@ class _EphemeralWizardDialogState extends State<_EphemeralWizardDialog> {
                   ),
                 ],
               ),
+              if (widget.mode == 'estate_settlement') ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Checkbox(
+                      key: const Key('confirm_estate_settlement_checkbox'),
+                      value: _confirmSettlement,
+                      onChanged: (v) => setState(() => _confirmSettlement = v ?? false),
+                      activeColor: _kGold,
+                    ),
+                    Expanded(
+                      child: Text(
+                        'I confirm this report is for settling the estate of a deceased collector as of ${widget.dateOfDeath != null ? DateFormat('yyyy-MM-dd').format(widget.dateOfDeath!) : ''}',
+                        style: TextStyle(color: _kTextPrimary(context), fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         );
