@@ -63,25 +63,83 @@ class PortfolioSnapshotService {
     return 'users/${AuthService.userEmail}/portfolio_snapshots';
   }
 
+  /// Pure outlier detector comparing [candidateValue] against [baselineValue].
+  /// Returns `'spike'`, `'drop'`, or `null` when clean or below [minBaseline].
+  static String? detectSnapshotOutlier({
+    required double candidateValue,
+    required double? baselineValue,
+    double minBaseline = 100.0,
+    double spikeMultiplier = 3.0,
+    double dropMultiplier = 0.20,
+  }) {
+    if (baselineValue == null || baselineValue < minBaseline) return null;
+    if (candidateValue > baselineValue * spikeMultiplier) return 'spike';
+    if (candidateValue < baselineValue * dropMultiplier) return 'drop';
+    return null;
+  }
+
   /// Takes a portfolio snapshot for today if one doesn't already exist.
   ///
-  /// Call this fire-and-forget on each dashboard load — the first load of the
-  /// day creates the snapshot, subsequent loads are a no-op (single doc GET).
+  /// Fails closed if the outlier baseline lookup fails, and quarantines
+  /// detected spikes/drops to `portfolio_snapshots_quarantine` (D9).
   static Future<void> maybeTakeSnapshot({
     required int totalCoins,
     required double portfolioValue,
     required double meltValue,
     required double acquisitionCost,
     required double faceValue,
+    FirebaseFirestore? firestore,
+    String? overridePath,
+    String? overrideQuarantinePath,
   }) async {
     try {
+      final db = firestore ?? FirebaseFirestore.instance;
+      final snapshotsPath = overridePath ?? _snapshotsPath;
+      final quarantinePath = overrideQuarantinePath ?? 'users/${AuthService.userEmail}/portfolio_snapshots_quarantine';
       final today = _dateFormat.format(DateTime.now());
-      final docRef = FirebaseFirestore.instance
-          .collection(_snapshotsPath)
-          .doc(today);
+      final docRef = db.collection(snapshotsPath).doc(today);
 
       final existing = await docRef.get();
       if (existing.exists) return; // already snapped today
+
+      // Fail closed (D9): read recent snapshots outside inner catch; any error aborts without writing.
+      final recentSnap = await db
+          .collection(snapshotsPath)
+          .orderBy('date', descending: true)
+          .limit(5)
+          .get();
+
+      double? baselineValue;
+      String? baselineDate;
+      for (final d in recentSnap.docs) {
+        final data = d.data();
+        final docDate = data['date']?.toString() ?? d.id;
+        if (docDate == today || data['is_outlier'] == true) continue;
+        baselineValue = (data['portfolioValue'] as num?)?.toDouble() ?? 0.0;
+        baselineDate = docDate;
+        break;
+      }
+
+      final outlierReason = detectSnapshotOutlier(
+        candidateValue: portfolioValue,
+        baselineValue: baselineValue,
+      );
+      if (outlierReason != null) {
+        await db.collection(quarantinePath).doc(today).set({
+          'date': today,
+          'totalCoins': totalCoins,
+          'portfolioValue': portfolioValue,
+          'meltValue': meltValue,
+          'acquisitionCost': acquisitionCost,
+          'faceValue': faceValue,
+          'is_outlier': true,
+          'outlier_reason': outlierReason,
+          'baseline_date': baselineDate,
+          'baseline_value': baselineValue,
+          'quarantinedAt': FieldValue.serverTimestamp(),
+        });
+        return;
+      }
 
       final snapshot = PortfolioSnapshot(
         date: today,
@@ -95,22 +153,26 @@ class PortfolioSnapshotService {
 
       await docRef.set(snapshot.toFirestore());
     } catch (_) {
-      // Non-critical — silently swallow errors so the dashboard isn't blocked.
+      // Non-critical or failed closed — do not write unguarded snapshot or block dashboard.
     }
   }
 
-  /// Returns the most recent [days] worth of snapshots, ordered by date.
-  ///
-  /// If fewer than [days] snapshots exist, returns whatever is available.
-  static Future<List<PortfolioSnapshot>> getSnapshots({int days = 90}) async {
+  /// Returns the most recent [days] worth of snapshots, ordered by date (excluding outliers).
+  static Future<List<PortfolioSnapshot>> getSnapshots({
+    int days = 90,
+    FirebaseFirestore? firestore,
+    String? overridePath,
+  }) async {
     try {
-      final query = await FirebaseFirestore.instance
-          .collection(_snapshotsPath)
+      final db = firestore ?? FirebaseFirestore.instance;
+      final query = await db
+          .collection(overridePath ?? _snapshotsPath)
           .orderBy('date', descending: true)
           .limit(days)
           .get();
 
       return query.docs
+          .where((doc) => doc.data()['is_outlier'] != true)
           .map((doc) => PortfolioSnapshot.fromFirestore(doc.data()))
           .toList()
           .reversed  // oldest first for the chart X-axis

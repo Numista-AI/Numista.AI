@@ -43,6 +43,7 @@ import json
 import re
 import uuid
 from datetime import datetime
+from typing import Optional, Tuple
 from flask import Flask, request, jsonify, abort, make_response
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
@@ -486,6 +487,82 @@ def health():
     return jsonify({"status": "ok", "model": MODEL, "sdk": "google-genai"})
 
 
+# ── Estate Report Test / Synthetic Guard (D12) ────────────────────────────────
+
+_SYNTHETIC_ESTATE_NAME_RE = re.compile(
+    r"^(?:test(?:\s+(?:user|owner|account|collector|estate|report|person|run|client))?|john\s+doe|jane\s+doe|smoke\s+test|qa\s+test|dummy(?:\s+\w+)?|placeholder|sample\s+user|asdf+|xxx+)$",
+    re.IGNORECASE,
+)
+_SYNTHETIC_ESTATE_EMAIL_DOMAINS = {
+    "example.com",
+    "example.org",
+    "example.net",
+    "test.invalid",
+    "invalid",
+    "localhost",
+}
+
+
+def _is_allowed_test_uid(uid: str) -> bool:
+    uid_l = (uid or "").strip().lower()
+    if not uid_l:
+        return False
+    env_allow = {
+        x.strip().lower()
+        for x in os.environ.get("ESTATE_TEST_ALLOWED_UIDS", "").split(",")
+        if x.strip()
+    }
+    if uid_l in env_allow:
+        return True
+    if uid_l.endswith("@numista-test.local") or uid_l.endswith("@test.numista.ai"):
+        return True
+    if uid_l.startswith("qa_test_"):
+        return True
+    return False
+
+
+def _parse_bool_flag(val: object) -> bool:
+    if isinstance(val, bool):
+        return val
+    if val is None:
+        return False
+    return str(val).strip().lower() in ("true", "1", "yes")
+
+
+def _check_estate_test_guard(body: dict, uid: str) -> Tuple[Optional[str], bool]:
+    """Scope is_test and synthetic marker blocks cleanly (D12).
+    Returns (block_error_message_or_none, ephemeral_test_mode).
+    - is_test=true is strictly rejected (400) for non-allowlisted live UIDs.
+    - is_test=true on an allowlisted test UID runs ephemerally and skips Firestore writes.
+    - Synthetic placeholder names/emails are rejected (400) on non-allowlisted live UIDs."""
+    is_test_flag = _parse_bool_flag(body.get("is_test"))
+    allowed_test_uid = _is_allowed_test_uid(uid)
+
+    if is_test_flag:
+        if not allowed_test_uid:
+            return ("Test estate reports (is_test=true) are not permitted for live accounts.", False)
+        return (None, True)
+
+    if not allowed_test_uid:
+        for field in ("owner_name", "executor_name", "attorney_name"):
+            val = str(body.get(field) or "").strip()
+            if val and _SYNTHETIC_ESTATE_NAME_RE.match(val):
+                return (
+                    f"Synthetic or placeholder {field} ('{val}') is not permitted on live estate reports.",
+                    False,
+                )
+        attorney_email = str(body.get("attorney_email") or "").strip().lower()
+        if "@" in attorney_email:
+            domain = attorney_email.rsplit("@", 1)[-1].strip()
+            if domain in _SYNTHETIC_ESTATE_EMAIL_DOMAINS:
+                return (
+                    f"Synthetic attorney_email domain ('@{domain}') is not permitted on live estate reports.",
+                    False,
+                )
+
+    return (None, False)
+
+
 # ── Estate Report Endpoint ─────────────────────────────────────────────────────
 
 @app.route("/generate_estate_report", methods=["POST", "OPTIONS"])
@@ -553,6 +630,12 @@ def generate_estate_report():
             'error': 'date_of_death is required when mode is "estate_settlement".'
         }), 400
 
+    # ── Scoped is_test & synthetic identity guard (D12) ────────────────────────
+    block_err, ephemeral_test_mode = _check_estate_test_guard(body, uid)
+    if block_err:
+        log.warning(f'[estate] Blocked test/synthetic estate report request for uid={uid}: {block_err}')
+        return jsonify({'error': block_err}), 400
+
     # ── Build report_request dict ──────────────────────────────────────────────
     report_request = {
         'mode':                   mode,
@@ -604,19 +687,22 @@ def generate_estate_report():
     SAFE_METADATA_KEYS = {'report_id', 'total_coins', 'total_fmv', 'pdf_size_bytes', 'mode', 'state'}
     sanitized_metadata = {k: v for k, v in report_metadata.items() if k in SAFE_METADATA_KEYS}
 
-    try:
-        metadata_doc = {
-            **sanitized_metadata,
-            'report_id':        report_id,
-            'generated_at_ts':  firestore.SERVER_TIMESTAMP,
-        }
-        db.collection('users').document(uid) \
-          .collection('estate_reports').document(report_id) \
-          .set(metadata_doc)
-        log.warning(f'[estate] Metadata persistence verification complete for asset: {report_id}')
-    except Exception as exc:
-        # Non-fatal — still return the PDF
-        log.error(f'[estate] System telemetry failed to record document metadata indicators: {exc}')
+    if not ephemeral_test_mode:
+        try:
+            metadata_doc = {
+                **sanitized_metadata,
+                'report_id':        report_id,
+                'generated_at_ts':  firestore.SERVER_TIMESTAMP,
+            }
+            db.collection('users').document(uid) \
+              .collection('estate_reports').document(report_id) \
+              .set(metadata_doc)
+            log.warning(f'[estate] Metadata persistence verification complete for asset: {report_id}')
+        except Exception as exc:
+            # Non-fatal — still return the PDF
+            log.error(f'[estate] System telemetry failed to record document metadata indicators: {exc}')
+    else:
+        log.info(f'[estate] Ephemeral test mode active for uid={uid}; skipping Firestore estate_reports write.')
 
 
 
@@ -638,6 +724,8 @@ def generate_estate_report():
     response.headers['X-Report-Id'] = report_id
     response.headers['X-Total-Coins'] = str(sanitized_metadata.get('total_coins', 0))
     response.headers['X-Total-FMV'] = str(sanitized_metadata.get('total_fmv', 0))
+    if ephemeral_test_mode:
+        response.headers['X-Estate-Test-Mode'] = 'true'
     return response
 
 
