@@ -27,10 +27,19 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class SettingsScreen extends StatefulWidget {
   final bool testSkipInitialLoad;
+  @visibleForTesting
+  final Future<SubscriptionStatusSnapshot?> Function(String uid)? statusFetcherOverride;
+  @visibleForTesting
+  final Future<CustomerPortalResult> Function()? portalStarterOverride;
+  @visibleForTesting
+  final VoidCallback? onOpenPricingOverride;
 
   const SettingsScreen({
     super.key,
     this.testSkipInitialLoad = false,
+    this.statusFetcherOverride,
+    this.portalStarterOverride,
+    this.onOpenPricingOverride,
   });
 
   @override
@@ -50,7 +59,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   int? _clearCoinCount;                          // null = not yet fetched
   // Display-only. The wipe endpoint ignores client-supplied emails and uses
   // the Firebase ID token to identify whose collection to clear.
-  String get _defaultClearTarget => AuthService.userEmail;
+  String get _defaultClearTarget =>
+      widget.testSkipInitialLoad ? 'test@example.com' : AuthService.userEmail;
 
   static const _apiUrl = kApiBaseUrl;
 
@@ -374,7 +384,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 32),
 
           // EPN / Affiliate Section -- only visible to admin (eric@numista.ai)
-          if (AuthService.userEmail.toLowerCase() == 'eric@numista.ai') ...[
+          if (!widget.testSkipInitialLoad && AuthService.userEmail.toLowerCase() == 'eric@numista.ai') ...[
           Text('eBay Partner Network (EPN)', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: sectionHeaderColor)),
           const SizedBox(height: 8),
           Text(
@@ -502,8 +512,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(AuthService.displayName, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: sectionHeaderColor)),
-                      Text(AuthService.userEmail, style: TextStyle(color: descColor, fontSize: 14)),
+                      Text(widget.testSkipInitialLoad ? 'Test Collector' : AuthService.displayName, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: sectionHeaderColor)),
+                      Text(widget.testSkipInitialLoad ? 'test@example.com' : AuthService.userEmail, style: TextStyle(color: descColor, fontSize: 14)),
                     ],
                   ),
                 ),
@@ -530,44 +540,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
 
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 12,
-            runSpacing: 12,
-            children: [
-              ElevatedButton.icon(
-                key: const Key('settings_plans_billing_btn'),
-                onPressed: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => const PublicInfoShell(targetRoute: '/pricing'),
-                    ),
-                  );
-                },
-                icon: const Icon(Icons.workspace_premium_outlined, size: 18),
-                label: const Text('Plans & Billing'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: isDark ? const Color(0xFF1565C0) : const Color(0xFF1E3A8A),
-                  foregroundColor: Colors.white,
-                ),
-              ),
-              OutlinedButton.icon(
-                key: const Key('settings_manage_billing_btn'),
-                onPressed: () async {
-                  final ok = await StripeService.launchCustomerPortal();
-                  if (!ok && context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('No active Stripe billing account found.'),
-                        duration: Duration(seconds: 4),
-                      ),
-                    );
-                  }
-                },
-                icon: const Icon(Icons.credit_card_outlined, size: 18),
-                label: const Text('Manage Billing'),
-              ),
-            ],
+          const SizedBox(height: 16),
+          SettingsPlanBillingCard(
+            statusFetcherOverride: widget.statusFetcherOverride,
+            portalStarterOverride: widget.portalStarterOverride,
+            onOpenPricingOverride: widget.onOpenPricingOverride,
           ),
  
           // ── Developer & Auditing Tools ─────────────────────────────────────
@@ -1250,7 +1227,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _buildAdvancedTools(BuildContext context) {
-    if (!AuthService.isBetaTester) return const SizedBox.shrink();
+    if (widget.testSkipInitialLoad || !AuthService.isBetaTester) return const SizedBox.shrink();
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardBg = isDark ? const Color(0xFF1E293B) : Colors.white;
     final headerColor = isDark ? Colors.white : const Color(0xFF31333F);
@@ -2015,7 +1992,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _buildCollectorMemoryCard(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return FutureBuilder<Map<String, dynamic>>(
-      future: CollectorProfileService.getProfile(),
+      future: widget.testSkipInitialLoad
+          ? Future.value(CollectorProfileService.defaultProfile)
+          : CollectorProfileService.getProfile(),
       builder: (ctx, snap) {
         final profile = snap.data ?? CollectorProfileService.defaultProfile;
         final targetMin = (profile['target_grade_min'] ?? '').toString();
@@ -3152,6 +3131,316 @@ class _DedupDialogState extends State<_DedupDialog> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// PAID-CHECKOUT-FIX (R5-04): Account Plan & Billing card rendered inside
+/// SettingsScreen -> Account Management, with distinct Compare Plans & Upgrade
+/// vs Manage Subscription & Receipts rows and a friendly dialog when no Stripe
+/// billing account exists yet.
+class SettingsPlanBillingCard extends StatefulWidget {
+  @visibleForTesting
+  final Future<SubscriptionStatusSnapshot?> Function(String uid)? statusFetcherOverride;
+  @visibleForTesting
+  final Future<CustomerPortalResult> Function()? portalStarterOverride;
+  @visibleForTesting
+  final VoidCallback? onOpenPricingOverride;
+
+  const SettingsPlanBillingCard({
+    super.key,
+    this.statusFetcherOverride,
+    this.portalStarterOverride,
+    this.onOpenPricingOverride,
+  });
+
+  @override
+  State<SettingsPlanBillingCard> createState() => _SettingsPlanBillingCardState();
+}
+
+class _SettingsPlanBillingCardState extends State<SettingsPlanBillingCard> {
+  SubscriptionStatusSnapshot? _subscriptionStatus;
+  bool _openingBillingPortal = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadStatus();
+  }
+
+  Future<void> _loadStatus() async {
+    try {
+      String uid = '';
+      if (widget.statusFetcherOverride != null) {
+        uid = 'test_uid';
+      } else {
+        final user = FirebaseAuth.instance.currentUser;
+        if (user == null || user.isAnonymous) return;
+        uid = user.uid;
+      }
+      final fetcher = widget.statusFetcherOverride ??
+          ((String id) => StripeService.fetchSubscriptionStatus(uid: id));
+      final snap = await fetcher(uid);
+      if (mounted && snap != null) {
+        setState(() => _subscriptionStatus = snap);
+      }
+    } catch (_) {}
+  }
+
+  String _currentPlanSummaryLabel() {
+    final s = _subscriptionStatus;
+    if (s == null) return 'Account Plan & Billing';
+    if (s.lifetimeFamilyEstate) return 'Current Plan: Lifetime Family Estate';
+    if (s.isFoundingBeta) return 'Current Plan: Founding Beta (Unlimited + Estate)';
+    switch (s.stripeTier.toLowerCase()) {
+      case 'pro':
+        return 'Current Plan: Copper';
+      case 'numismatist':
+        return 'Current Plan: Silver';
+      case 'dealer':
+        return 'Current Plan: Platinum';
+      case 'estate':
+        return 'Current Plan: Gold';
+      default:
+        return 'Current Plan: Starter (Free — up to 10 items)';
+    }
+  }
+
+  void _openPricingPage() {
+    if (widget.onOpenPricingOverride != null) {
+      widget.onOpenPricingOverride!();
+      return;
+    }
+    PublicInfoShell.openPricing(context, returnRoute: 'Settings & Backup');
+  }
+
+  Future<void> _handleManageBillingTap() async {
+    if (_openingBillingPortal) return;
+    setState(() => _openingBillingPortal = true);
+    try {
+      final res = widget.portalStarterOverride != null
+          ? await widget.portalStarterOverride!()
+          : await StripeService.openCustomerPortal();
+      if (!mounted) return;
+      if (!res.opened) {
+        if (!res.hasBillingAccount) {
+          await showDialog<void>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              key: const Key('no_billing_account_dialog'),
+              title: const Text('No Billing Account Yet'),
+              content: Text(
+                res.errorMessage ??
+                    "You don't have a Stripe billing account yet because you haven't started a paid subscription or Lifetime purchase. Choose a plan to get started, or close this message to continue using your vault.",
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('Close'),
+                ),
+                ElevatedButton(
+                  key: const Key('no_billing_choose_plan_btn'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF1E3A8A),
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    _openPricingPage();
+                  },
+                  child: const Text('Choose a plan'),
+                ),
+              ],
+            ),
+          );
+        } else {
+          await showDialog<void>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('Billing Portal Unavailable'),
+              content: Text(
+                res.errorMessage ??
+                    'Unable to reach Stripe billing portal right now. Please try again.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('Close'),
+                ),
+              ],
+            ),
+          );
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _openingBillingPortal = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final sectionHeaderColor = isDark ? Colors.white70 : const Color(0xFF0F172A);
+    final descColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final cardBg = isDark ? const Color(0xFF1E293B) : Colors.white;
+    final borderColor = isDark ? const Color(0xFF374151) : const Color(0xFFE2E6E9);
+
+    return Container(
+      key: const Key('settings_plan_billing_card'),
+      padding: const EdgeInsets.all(20.0),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: borderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.workspace_premium_outlined,
+                  color: isDark ? const Color(0xFF60A5FA) : const Color(0xFF1E3A8A),
+                  size: 22),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  _currentPlanSummaryLabel(),
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                    color: sectionHeaderColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          // Row 1: Primary — Compare Plans & Upgrade
+          Material(
+            color: isDark ? const Color(0xFF1565C0) : const Color(0xFF1E3A8A),
+            borderRadius: BorderRadius.circular(10),
+            child: InkWell(
+              key: const Key('settings_plans_billing_btn'),
+              onTap: _openPricingPage,
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 60),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                child: const Row(
+                  children: [
+                    Icon(Icons.workspace_premium_outlined, color: Colors.white, size: 22),
+                    SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Compare Plans & Upgrade',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 15,
+                            ),
+                          ),
+                          SizedBox(height: 2),
+                          Text(
+                            'View all plans, vault limits, pricing, and upgrade options',
+                            style: TextStyle(color: Colors.white70, fontSize: 12.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(Icons.arrow_forward_rounded, color: Colors.white, size: 20),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          // Row 2: Secondary — Manage Subscription & Receipts (Stripe Customer Portal)
+          Material(
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            child: InkWell(
+              key: const Key('settings_manage_billing_btn'),
+              onTap: _openingBillingPortal ? null : _handleManageBillingTap,
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 60),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: isDark ? Colors.white24 : const Color(0xFFCBD5E1),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.receipt_long_outlined,
+                      color: isDark ? Colors.white70 : const Color(0xFF334155),
+                      size: 22,
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  'Manage Subscription & Receipts',
+                                  style: TextStyle(
+                                    color: sectionHeaderColor,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 15,
+                                  ),
+                                ),
+                              ),
+                              if (_subscriptionStatus == null ||
+                                  (!_subscriptionStatus!.hasPaidSubscription &&
+                                      !_subscriptionStatus!.lifetimeFamilyEstate &&
+                                      !_subscriptionStatus!.hasBillingAccount)) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: isDark ? Colors.white10 : const Color(0xFFF1F5F9),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    'For active subscribers',
+                                    style: TextStyle(
+                                      color: descColor,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Open the Stripe billing portal to update payment method, view invoices, or cancel',
+                            style: TextStyle(color: descColor, fontSize: 12.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      Icons.open_in_new_rounded,
+                      color: descColor,
+                      size: 18,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

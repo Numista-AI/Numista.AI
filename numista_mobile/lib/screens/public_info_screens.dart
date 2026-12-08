@@ -3,11 +3,41 @@ import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../services/guest_seed_service.dart';
 import '../services/stripe_service.dart';
+import '../utils/web_history_helper.dart';
 import '../widgets/auth_gate.dart';
 
 /// Clean public shell providing branded informational views (/about, /features, /pricing, /faq).
 class PublicInfoShell extends StatelessWidget {
+  static final DateTime christmasStartUtc = DateTime.utc(2026, 12, 15, 5);
+  static final DateTime christmasEndUtc = DateTime.utc(2027, 1, 16, 5);
+
+  /// Central deep-linkable navigator for /pricing (R5-03).
+  /// Updates browser URL to '/pricing' so it can be bookmarked and survives reload,
+  /// and restores the previous route URL when returning to the Vault.
+  static Future<void> openPricing(
+    BuildContext context, {
+    String? returnRoute,
+    bool allowFoundingBetaPurchase = true,
+  }) async {
+    AppHistoryHelper.pushRawUrl('/pricing');
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => PublicInfoShell(
+          targetRoute: '/pricing',
+          returnRoute: returnRoute,
+          allowFoundingBetaPurchase: allowFoundingBetaPurchase,
+        ),
+      ),
+    );
+    AppHistoryHelper.syncWebRouteHistory(
+      returnRoute ?? 'Home Dashboard',
+      replace: true,
+    );
+  }
+
   final String targetRoute;
+  final String? returnRoute;
+  final bool allowFoundingBetaPurchase;
   @visibleForTesting
   final DateTime? nowUtcOverride;
   @visibleForTesting
@@ -21,6 +51,8 @@ class PublicInfoShell extends StatelessWidget {
   @visibleForTesting
   final Future<bool> Function()? portalStarterOverride;
   @visibleForTesting
+  final Future<CustomerPortalResult> Function()? portalResultStarterOverride;
+  @visibleForTesting
   final bool? isSignedInOverride;
   @visibleForTesting
   final String? uidOverride;
@@ -28,10 +60,13 @@ class PublicInfoShell extends StatelessWidget {
   const PublicInfoShell({
     super.key,
     required this.targetRoute,
+    this.returnRoute,
+    this.allowFoundingBetaPurchase = true,
     this.nowUtcOverride,
     this.statusFetcherOverride,
     this.checkoutStarterOverride,
     this.portalStarterOverride,
+    this.portalResultStarterOverride,
     this.isSignedInOverride,
     this.uidOverride,
   });
@@ -80,7 +115,15 @@ class PublicInfoShell extends StatelessWidget {
                   icon: const Icon(Icons.arrow_back_rounded, color: _text),
                   tooltip: 'Back to Vault',
                   onPressed: () {
-                    AuthGate.navigateTo(context);
+                    if (Navigator.of(context).canPop()) {
+                      Navigator.of(context).pop();
+                    } else {
+                      AppHistoryHelper.syncWebRouteHistory(
+                        returnRoute ?? 'Home Dashboard',
+                        replace: true,
+                      );
+                      AuthGate.navigateTo(context);
+                    }
                   },
                 ),
                 const SizedBox(width: 8),
@@ -126,7 +169,15 @@ class PublicInfoShell extends StatelessWidget {
                       ),
                     ),
                     onPressed: () {
-                      AuthGate.navigateTo(context);
+                      if (Navigator.of(context).canPop()) {
+                        Navigator.of(context).pop();
+                      } else {
+                        AppHistoryHelper.syncWebRouteHistory(
+                          returnRoute ?? 'Home Dashboard',
+                          replace: true,
+                        );
+                        AuthGate.navigateTo(context);
+                      }
                     },
                     icon: const Icon(Icons.arrow_back_rounded, size: 16),
                     label: const Text('Back to Vault', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
@@ -198,10 +249,12 @@ class PublicInfoShell extends StatelessWidget {
       case '/pricing':
         return _PricingView(
           signedInUid: signedInUid,
+          allowFoundingBetaPurchase: allowFoundingBetaPurchase,
           nowUtcOverride: nowUtcOverride,
           statusFetcherOverride: statusFetcherOverride,
           checkoutStarterOverride: checkoutStarterOverride,
           portalStarterOverride: portalStarterOverride,
+          portalResultStarterOverride: portalResultStarterOverride,
         );
       case '/faq':
         return const _FaqView();
@@ -419,6 +472,7 @@ class _FeaturesView extends StatelessWidget {
 // ─── 3. Pricing View ──────────────────────────────────────────────────────────
 class _PricingView extends StatefulWidget {
   final String? signedInUid;
+  final bool allowFoundingBetaPurchase;
   final DateTime? nowUtcOverride;
   final Future<SubscriptionStatusSnapshot?> Function(String uid)? statusFetcherOverride;
   final Future<CheckoutLaunchResult> Function({
@@ -427,13 +481,16 @@ class _PricingView extends StatefulWidget {
     String? promoCode,
   })? checkoutStarterOverride;
   final Future<bool> Function()? portalStarterOverride;
+  final Future<CustomerPortalResult> Function()? portalResultStarterOverride;
 
   const _PricingView({
     this.signedInUid,
+    this.allowFoundingBetaPurchase = true,
     this.nowUtcOverride,
     this.statusFetcherOverride,
     this.checkoutStarterOverride,
     this.portalStarterOverride,
+    this.portalResultStarterOverride,
   });
 
   @override
@@ -554,8 +611,10 @@ class _PricingViewState extends State<_PricingView> {
   }) {
     if (!_isSignedIn) return signedOutLabel;
     if (isStatusLoading) return 'Checking account...';
-    if (isFoundingBeta) return 'Included with Founding Beta';
     if (isLifetime) return 'Included with Lifetime';
+    if (isFoundingBeta && !widget.allowFoundingBetaPurchase) {
+      return 'Included with Founding Beta';
+    }
     return eligibleLabel;
   }
 
@@ -576,9 +635,11 @@ class _PricingViewState extends State<_PricingView> {
       AuthGate.navigateTo(context, initialAuthTab: 1);
       return;
     }
+    final blockedByBeta =
+        _status != null && _status!.isFoundingBeta && !widget.allowFoundingBetaPurchase;
     if (_statusState != _PricingStatusState.loaded ||
         _status == null ||
-        _status!.isFoundingBeta ||
+        blockedByBeta ||
         _status!.lifetimeFamilyEstate) {
       return;
     }
@@ -619,14 +680,27 @@ class _PricingViewState extends State<_PricingView> {
       _actionMessage = null;
       _actionIsError = false;
     });
-    final portal = widget.portalStarterOverride ?? (() => StripeService.launchCustomerPortal());
-    final ok = await portal();
+    CustomerPortalResult res;
+    if (widget.portalResultStarterOverride != null) {
+      res = await widget.portalResultStarterOverride!();
+    } else if (widget.portalStarterOverride != null) {
+      final ok = await widget.portalStarterOverride!();
+      res = CustomerPortalResult(
+        opened: ok,
+        hasBillingAccount: ok,
+        errorMessage: ok ? null : 'Unable to open Stripe billing portal.',
+      );
+    } else {
+      res = await StripeService.openCustomerPortal();
+    }
     if (!mounted) return;
     setState(() {
       _submitting = false;
-      if (!ok) {
-        _actionIsError = true;
-        _actionMessage = 'Unable to open Stripe billing portal.';
+      if (!res.opened) {
+        _actionIsError = res.hasBillingAccount;
+        _actionMessage = !res.hasBillingAccount
+            ? "You don't have a billing account yet. Choose any plan below to start a subscription."
+            : (res.errorMessage ?? 'Unable to open Stripe billing portal right now.');
       }
     });
   }
@@ -639,10 +713,11 @@ class _PricingViewState extends State<_PricingView> {
         _isSignedIn && _statusState == _PricingStatusState.loaded && _status != null;
     final isFoundingBeta = isStatusLoaded && _status!.isFoundingBeta;
     final isLifetime = isStatusLoaded && _status!.lifetimeFamilyEstate;
-    final isIncludedForever = isFoundingBeta || isLifetime;
+    final isBlockedByOwnership =
+        isLifetime || (isFoundingBeta && !widget.allowFoundingBetaPurchase);
     final hasPaidOrLifetime =
-        isStatusLoaded && (_status!.hasPaidSubscription || isLifetime);
-    final bool canCheckout = isStatusLoaded && !isIncludedForever && !_submitting;
+        isStatusLoaded && (_status!.hasPaidSubscription || isLifetime || _status!.hasBillingAccount);
+    final bool canCheckout = isStatusLoaded && !isBlockedByOwnership && !_submitting;
     final intervalLabel = _isYearly ? 'Yearly' : 'Monthly';
 
     return Column(
@@ -666,7 +741,7 @@ class _PricingViewState extends State<_PricingView> {
         ),
         const SizedBox(height: 20),
 
-        // Placeholder Founding Beta Banner (for Eric confirmation before merge)
+        // Founding Beta Banner (R5-01 / R5-05)
         if (_isSignedIn && isFoundingBeta) ...[
           Container(
             width: double.infinity,
@@ -676,21 +751,23 @@ class _PricingViewState extends State<_PricingView> {
               borderRadius: BorderRadius.circular(12),
               border: Border.all(color: const Color(0xFF059669).withAlpha(110)),
             ),
-            child: const Column(
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Founding Beta Member — Lifetime Access (including Estate) Included',
+                const Text(
+                  'Founding Beta Member — Unlimited Vault & Legal Estate Suite Included',
                   style: TextStyle(
                     color: Color(0xFF065F46),
                     fontSize: 16,
                     fontWeight: FontWeight.w800,
                   ),
                 ),
-                SizedBox(height: 6),
+                const SizedBox(height: 6),
                 Text(
-                  'Thank you for joining early. Your Founding Beta account includes unlimited items and Legal Estate Suite at no charge.',
-                  style: TextStyle(color: Color(0xFF065F46), fontSize: 13.5, height: 1.5),
+                  widget.allowFoundingBetaPurchase
+                      ? 'Thank you for joining early. Your Founding Beta account includes unlimited items and the Legal Estate Suite at no charge. Want to support Numista.AI or lock in a paid plan? You may subscribe anytime — your Founding Beta perks stay active.'
+                      : 'Thank you for joining early. Your Founding Beta account includes unlimited items and the Legal Estate Suite at no charge. Paid buttons are disabled because your Founding Beta perks already cover every subscription tier.',
+                  style: const TextStyle(color: Color(0xFF065F46), fontSize: 13.5, height: 1.5),
                 ),
               ],
             ),
@@ -741,7 +818,7 @@ class _PricingViewState extends State<_PricingView> {
                 ),
                 const SizedBox(height: 6),
                 const Text(
-                  r'Offer ends January 15, 2027. Discount applies to the first year (yearly plans: $39.99 / $79.99 / $99.00 / $150.00 renewal) or first 12 months (monthly plans: $3.99 / $7.99 / $9.99 / $15.99 renewal), then automatically renews at full regular price. Lifetime Family Estate ($500) is excluded.',
+                  r'Offer ends January 15, 2027. Discount applies to the first year (yearly plans: $39.99 / $79.99 / $99.00 / $150.00 renewal) or first 12 months (monthly plans: $3.99 / $7.99 / $9.99 / $15.99 renewal), then automatically renews at full regular price. Lifetime Family Estate ($500.00) is excluded.',
                   style: TextStyle(color: Color(0xFF92400E), fontSize: 12.5, height: 1.45),
                 ),
               ],
@@ -900,11 +977,11 @@ class _PricingViewState extends State<_PricingView> {
 
         const SizedBox(height: 24),
 
-        // 1. Free Plan (Q-G1: lists Free = 10 items on current main; invents no Guest number)
+        // 1. Starter (Free) Plan (R5-05 + GEM Polish #2: no "$0 / Free" repetition)
         _buildPlanCard(
-          displayName: 'Free',
-          badge: 'FREE STARTER',
-          priceText: r'$0',
+          displayName: 'Starter',
+          badge: 'UP TO 10 ITEMS',
+          priceText: 'Free',
           promoNote: null,
           features: [
             '10 items in your vault',
@@ -1017,10 +1094,12 @@ class _PricingViewState extends State<_PricingView> {
                   ? r'Sale $75.00/yr first year with CHRISTMAS2026 (renews at $150.00/yr)'
                   : r'Sale $7.99/mo first 12 months with CHRISTMAS2026 (renews at $15.99/mo)')
               : null,
-          features: const [
+          features: [
             'Unlimited items in your vault',
             '500 AI deep dives / day · 250 invoice scans / day',
-            'Legal Estate Suite requires Lifetime Family Estate',
+            isFoundingBeta
+                ? 'Legal Estate Suite is included with your Founding Beta membership (not part of standalone Gold)'
+                : 'Legal Estate Suite is not included in Gold (included with Lifetime Family Estate and Founding Beta)',
           ],
           ctaKey: const Key('plan_cta_estate'),
           ctaLabel: _paidCtaLabel(
@@ -1043,7 +1122,9 @@ class _PricingViewState extends State<_PricingView> {
           displayName: 'Lifetime Family Estate',
           badge: 'ONE-TIME · INCLUDES ESTATE SUITE',
           priceText: r'$500.00 one-time',
-          promoNote: 'Excluded from CHRISTMAS2026 discount.',
+          promoNote: _inChristmasWindow
+              ? 'Excluded from CHRISTMAS2026 50% off launch sale (Dec 15, 2026 – Jan 15, 2027).'
+              : null,
           features: const [
             'Unlimited items forever + full Legal Estate Suite (PDF reports, fiduciary custody, spot checks)',
             'Good standing rule: Open accounts in good standing can keep updating Estate Plans.',
@@ -1054,7 +1135,7 @@ class _PricingViewState extends State<_PricingView> {
             isFoundingBeta: isFoundingBeta,
             isLifetime: isLifetime,
             signedOutLabel: 'Sign in to Buy',
-            eligibleLabel: r'Buy Lifetime ($500)',
+            eligibleLabel: r'Buy Lifetime ($500.00)',
           ),
           onPressed: _paidCtaOnPressed(
             canCheckout: canCheckout,

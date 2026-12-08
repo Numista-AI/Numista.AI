@@ -1892,8 +1892,10 @@ def test_T_PORTAL_1_verified_map_opens_portal(fdb):
                    return_value=MagicMock(url="https://billing.stripe.com/p")) as spy:
             r = client.post("/api/stripe/create-customer-portal")
         assert r.status_code == 200
+        assert r.json()["has_billing_account"] is True
+        assert r.json()["portal_url"] == "https://billing.stripe.com/p"
         assert spy.call_args.kwargs["customer"] == "cus_1"
-        assert spy.call_args.kwargs["return_url"] == "https://numista.ai/#/settings"
+        assert spy.call_args.kwargs["return_url"] == "https://numista.ai/?route=Settings%20%26%20Backup"
     finally:
         app.dependency_overrides.clear()
 
@@ -1913,14 +1915,18 @@ def test_T_PORTAL_2_mismatch_uid_returns_403(fdb):
         app.dependency_overrides.clear()
 
 
-def test_T_PORTAL_3_no_entitlements_404_no_customer_list_or_create(fdb):
+def test_T_PORTAL_3_no_entitlements_200_no_billing_account_no_customer_list_or_create(fdb):
     client, app = _co_client(fdb)
     try:
         with patch("routes.payment_routes.stripe.api_key", "sk_test_1"), \
              patch("routes.payment_routes.stripe.Customer.list") as list_spy, \
              patch("routes.payment_routes.stripe.Customer.create") as create_spy:
             r = client.post("/api/stripe/create-customer-portal")
-        assert r.status_code == 404
+        assert r.status_code == 200
+        body = r.json()
+        assert body["has_billing_account"] is False
+        assert body["status"] == "no_billing_account"
+        assert body["portal_url"] is None
         list_spy.assert_not_called()
         create_spy.assert_not_called()
     finally:
@@ -2441,7 +2447,7 @@ def test_T_P5_PORTAL(fdb):
         assert "authorization" in req["header_names"]
         form = parse_qs(req["post_data"], keep_blank_values=True)
         assert form["customer"] == ["cus_p5_99"]
-        assert form["return_url"] == ["https://numista.ai/#/settings"]
+        assert form["return_url"] == ["https://numista.ai/?route=Settings%20%26%20Backup"]
     finally:
         stripe.default_http_client = prev_client
         app.dependency_overrides.clear()

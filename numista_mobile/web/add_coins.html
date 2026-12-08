@@ -1100,11 +1100,22 @@ async function startImport() {
 
       if (!resp.ok) {
         let errMsg = 'Upload failed';
+        let isDailyLimit = resp.status === 429;
         try {
           const errData = await resp.json();
-          errMsg = errData.detail || errMsg;
+          if (errData && typeof errData.detail === 'object' && errData.detail !== null) {
+            errMsg = errData.detail.message || errMsg;
+            if (errData.detail.error === 'daily_limit_exceeded') isDailyLimit = true;
+          } else if (errData && errData.detail) {
+            errMsg = errData.detail;
+          }
         } catch(e) {}
-        updateFileRow(i, 'error', 'Upload failed');
+        updateFileRow(i, 'error', isDailyLimit ? 'Daily limit reached' : 'Upload failed');
+        if (isDailyLimit) {
+          const limitErr = new Error(errMsg);
+          limitErr.isDailyLimit = true;
+          throw limitErr;
+        }
         if (resp.status === 413) {
           throw new Error('File too large: "' + f.name + '" exceeds the 32 MB limit.');
         }
@@ -1125,14 +1136,43 @@ async function startImport() {
     checkAuthResp(procResp);
 
     if (!procResp.ok) {
-      const procData = await procResp.json();
-      console.warn('Process trigger response:', procResp.status, procData.detail);
+      let procDetail = null;
+      try {
+        const procData = await procResp.json();
+        procDetail = procData.detail;
+      } catch(e) {}
+      if (procResp.status === 429 || (procDetail && procDetail.error === 'daily_limit_exceeded')) {
+        clearInterval(pollInterval);
+        const msg = (procDetail && typeof procDetail === 'object' && procDetail.message)
+          ? procDetail.message
+          : (typeof procDetail === 'string' && procDetail)
+            ? procDetail
+            : 'You have reached today\'s invoice scan limit. Upgrade to scan more invoices today.';
+        const limitErr = new Error(msg);
+        limitErr.isDailyLimit = true;
+        throw limitErr;
+      }
+      console.warn('Process trigger response:', procResp.status, procDetail);
     }
   } catch(err) {
     console.error('Import failure:', err);
     if (err instanceof AuthError) {
       clearInterval(pollInterval);
       showError(SIGN_IN_AGAIN_MSG);
+    } else if (err && err.isDailyLimit) {
+      clearInterval(pollInterval);
+      showError(
+        err.message + ' ',
+        false
+      );
+      const errBanner = document.getElementById('error-banner') || document.querySelector('.error-banner');
+      if (errBanner && !errBanner.querySelector('a[href="/pricing"]')) {
+        const link = document.createElement('a');
+        link.href = '/pricing';
+        link.textContent = 'See Plans & Upgrade →';
+        link.style.cssText = 'display:inline-block;margin-left:8px;font-weight:700;color:#1E3A8A;text-decoration:underline;';
+        errBanner.appendChild(link);
+      }
     } else if (err instanceof TypeError) {
       showError('Could not reach Numista.AI. If this keeps happening, please sign in again and retry.');
     } else {

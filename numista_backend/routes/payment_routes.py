@@ -22,6 +22,8 @@ from tier_gatekeeper import (
     get_user_allowance,
     get_coin_count,
     AuthFactsUnavailable,
+    TIER_COIN_LIMITS,
+    TIER_DAILY_ALLOWANCES,
     PURCHASABLE_TIERS,
     PURCHASE_MODE,
     LIFETIME_PRICE_CENTS,
@@ -52,7 +54,41 @@ stripe_keys = load_stripe_keys()
 if stripe_keys.get("secret_key"):
     stripe.api_key = stripe_keys["secret_key"]
 
+
+def _stripe_return_origin() -> str:
+    origin = (os.environ.get("STRIPE_RETURN_ORIGIN") or "https://numista.ai").strip().rstrip("/")
+    if not origin.startswith("https://"):
+        return "https://numista.ai"
+    return origin
+
+
+def _assert_expected_stripe_mode() -> None:
+    """Fail-closed Stripe key-prefix guard when STRIPE_EXPECTED_MODE is set ('test' or 'live')."""
+    expected = (os.environ.get("STRIPE_EXPECTED_MODE") or "").strip().lower()
+    key = stripe.api_key or ""
+    if expected == "test" and not key.startswith(("sk_test_", "rk_test_")):
+        logger.error("Stripe mode guard blocked request: expected test key")
+        raise HTTPException(status_code=502, detail="Stripe test mode misconfigured")
+    if expected == "live" and not key.startswith(("sk_live_", "rk_live_")):
+        logger.error("Stripe mode guard blocked request: expected live key")
+        raise HTTPException(status_code=502, detail="Stripe live mode misconfigured")
+
+
+def _tier_checkout_description(tier: str) -> str:
+    if tier == "family_estate":
+        return "Unlimited items forever, 1,500 AI deep dives/day, 750 invoice scans/day, and Legal Estate Suite."
+    coin_lim = TIER_COIN_LIMITS.get(tier)
+    daily = TIER_DAILY_ALLOWANCES.get(tier, {})
+    items_str = "Unlimited items" if coin_lim is None else f"Up to {coin_lim} items"
+    dd = daily.get("deepdive")
+    inv = daily.get("invoice_scan")
+    if dd is not None and inv is not None:
+        return f"{items_str} in your vault; {dd} AI deep dives/day and {inv} invoice scans/day."
+    return f"{items_str} in your vault."
+
+
 def _create_lifetime_checkout(user_uid: str, user_email: str, tier: str):
+    origin = _stripe_return_origin()
     md = {
         "user_uid": user_uid,
         "user_email": user_email,
@@ -69,17 +105,28 @@ def _create_lifetime_checkout(user_uid: str, user_email: str, tier: str):
         line_items=[{
             "price_data": {
                 "currency": "usd",
-                "product_data": {"name": f"Numista.AI {TIER_DISPLAY_NAMES[tier]}"},
+                "product_data": {
+                    "name": f"Numista.AI {TIER_DISPLAY_NAMES[tier]}",
+                    "description": _tier_checkout_description(tier),
+                },
                 "unit_amount": LIFETIME_PRICE_CENTS[tier],
                 "tax_behavior": "exclusive",
             },
             "quantity": 1,
         }],
         automatic_tax={"enabled": True},
+        custom_text={
+            "submit": {
+                "message": (
+                    "One-time payment for Lifetime Family Estate access. "
+                    "Does not auto-renew. Receipts are available under Settings -> Manage Billing."
+                ),
+            }
+        },
         metadata=md,
         payment_intent_data={"metadata": md},
-        success_url="https://numista.ai/#/settings?stripe=success",
-        cancel_url="https://numista.ai/#/settings?stripe=cancel",
+        success_url=f"{origin}/#/settings?stripe=success",
+        cancel_url=f"{origin}/#/settings?stripe=cancel",
     )
 
 
@@ -127,6 +174,7 @@ async def api_stripe_checkout(
     if not stripe.api_key:
         logger.error("Stripe checkout rejected: secret key is not configured")
         raise HTTPException(status_code=502, detail="Stripe is not configured")
+    _assert_expected_stripe_mode()
 
     user_uid = _user.get("uid") or _user.get("user_id") or ""
     user_email = (_user.get("email") or "").strip().lower()
@@ -180,6 +228,8 @@ async def api_stripe_checkout(
         if promo_meta:
             md["promo_code"] = promo_meta
 
+        origin = _stripe_return_origin()
+        period_phrase = "every year" if interval == "year" else "every month"
         session_kwargs: Dict[str, Any] = {
             "mode": "subscription",
             "customer_email": user_email,
@@ -188,7 +238,10 @@ async def api_stripe_checkout(
             "line_items": [{
                 "price_data": {
                     "currency": "usd",
-                    "product_data": {"name": f"Numista.AI {TIER_DISPLAY_NAMES[tier]}"},
+                    "product_data": {
+                        "name": f"Numista.AI {TIER_DISPLAY_NAMES[tier]}",
+                        "description": _tier_checkout_description(tier),
+                    },
                     "unit_amount": PRICE_CENTS[tier][interval],
                     "tax_behavior": "exclusive",
                     "recurring": {"interval": interval},
@@ -196,10 +249,18 @@ async def api_stripe_checkout(
                 "quantity": 1,
             }],
             "automatic_tax": {"enabled": True},
+            "custom_text": {
+                "submit": {
+                    "message": (
+                        f"Renews automatically {period_phrase} until canceled. "
+                        "Cancel anytime in Numista.AI under Settings -> Manage Billing."
+                    ),
+                }
+            },
             "metadata": md,
             "subscription_data": {"metadata": md},
-            "success_url": "https://numista.ai/#/settings?stripe=success",
-            "cancel_url": "https://numista.ai/#/settings?stripe=cancel",
+            "success_url": f"{origin}/#/settings?stripe=success",
+            "cancel_url": f"{origin}/#/settings?stripe=cancel",
         }
         if coupon_id:
             session_kwargs["discounts"] = [{"coupon": coupon_id}]
@@ -214,38 +275,54 @@ async def api_stripe_checkout(
         logger.exception("Stripe checkout session creation failed")
         raise HTTPException(status_code=502, detail="Unable to create Stripe checkout session")
 
+_NO_BILLING_ACCOUNT_PAYLOAD = {
+    "has_billing_account": False,
+    "status": "no_billing_account",
+    "portal_url": None,
+    "message": "You don't have a billing account yet. Choose a plan to start a subscription.",
+}
+
+
 @router.post("/create-customer-portal")
 async def api_stripe_customer_portal(
     current_user: Dict[str, Any] = Depends(get_current_user),
 ):
     """
     Generates a self-serve Stripe Customer Portal session link for plan management.
+    Returns HTTP 200 with has_billing_account=False when the signed-in user has no
+    Stripe customer yet (expected state for Free / Founding Beta users), while keeping
+    all real errors as HTTP error codes (401, 403, 502).
     """
     if not stripe.api_key:
         logger.error("Stripe customer portal rejected: secret key is not configured")
         raise HTTPException(status_code=502, detail="Stripe is not configured")
+    _assert_expected_stripe_mode()
 
     uid = current_user.get("uid") or current_user.get("user_id") or ""
     if not _valid_uid(uid):
-        raise HTTPException(status_code=404, detail={"error": "no_billing_account"})
+        return dict(_NO_BILLING_ACCOUNT_PAYLOAD)
 
     try:
         ent_snap = db.collection("entitlements").document(uid).get()
         cid = (ent_snap.to_dict() or {}).get("stripe_customer_id") if ent_snap.exists else None
         if not _is_id(cid, "cus_"):
-            raise HTTPException(status_code=404, detail={"error": "no_billing_account"})
+            return dict(_NO_BILLING_ACCOUNT_PAYLOAD)
 
         cust_snap = db.collection("stripe_customers").document(cid).get()
         if not cust_snap.exists:
-            raise HTTPException(status_code=404, detail={"error": "no_billing_account"})
+            return dict(_NO_BILLING_ACCOUNT_PAYLOAD)
         if (cust_snap.to_dict() or {}).get("uid") != uid:
             raise HTTPException(status_code=403, detail={"error": "billing_account_mismatch"})
 
         portal_session = stripe.billing_portal.Session.create(
             customer=cid,
-            return_url="https://numista.ai/#/settings"
+            return_url=f"{_stripe_return_origin()}/?route=Settings%20%26%20Backup",
         )
-        return {"portal_url": portal_session.url}
+        return {
+            "has_billing_account": True,
+            "status": "ok",
+            "portal_url": portal_session.url,
+        }
     except HTTPException:
         raise
     except Exception:
@@ -280,6 +357,7 @@ def _own_status(uid: str, caller_uid: str, caller_email: str, sign_in_provider: 
         "invoice_scan_count": profile.get("invoice_scan_count", 0),
         "lifetime_family_estate": lifetime_flag_set(profile),
         "estate_access": estate_access(profile, caller_email),     # NET-827 v2.0.6
+        "has_billing_account": bool(_is_id((ent or {}).get("stripe_customer_id"), "cus_")),
     }
 
 

@@ -23,6 +23,8 @@ import '../services/morgan_proactive_rescue_observer.dart';
 import '../services/morgan_voice_confirmation_parser.dart';
 import '../widgets/morgan_settings_panel.dart';
 import '../widgets/morgan_copilot_cards.dart';
+import '../widgets/upgrade_prompt_dialog.dart';
+import 'public_info_screens.dart';
 import '../constants.dart';
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -36,20 +38,25 @@ import '../constants.dart';
 // ══════════════════════════════════════════════════════════════════════════════
 
 /// Extracts a user-friendly message for HTTP 429 responses instead of generic error text.
+/// Handles both plain-string `detail` and structured `detail.message` JSON maps.
 String formatChatErrorResponse(int statusCode, String body) {
   if (statusCode == 429) {
     try {
       final decoded = jsonDecode(body);
-      if (decoded is Map && decoded['detail'] is String) {
-        final detail = (decoded['detail'] as String).trim();
-        if (detail.isNotEmpty) {
-          return detail;
+      if (decoded is Map) {
+        final rawDetail = decoded['detail'];
+        if (rawDetail is String && rawDetail.trim().isNotEmpty) {
+          return rawDetail.trim();
+        }
+        if (rawDetail is Map && rawDetail['message'] is String) {
+          final msg = (rawDetail['message'] as String).trim();
+          if (msg.isNotEmpty) return msg;
         }
       }
     } catch (_) {
       // Fall through to default 429 message if body is not valid JSON
     }
-    return 'Daily Morgan web lookup limit reached. Please try again tomorrow.';
+    return 'Daily Morgan limit reached. Upgrade your plan for higher daily limits.';
   }
   return 'Error $statusCode: please try again.';
 }
@@ -103,6 +110,8 @@ class AiChatScreen extends StatefulWidget {
   final ValueChanged<DragUpdateDetails>? onDragUpdate;
   final VoidCallback? onDragEnd;
   final VoidCallback? onNavigateToCollection;
+  /// Optional callback to open Plans & Billing (/pricing) (R5-03).
+  final VoidCallback? onOpenPricing;
   /// Optional callback to open a catalog entry by NAC1 code (Wave 2 Component C).
   final ValueChanged<String>? onOpenCatalogNac;
   @visibleForTesting
@@ -125,6 +134,7 @@ class AiChatScreen extends StatefulWidget {
     this.onDragUpdate,
     this.onDragEnd,
     this.onNavigateToCollection,
+    this.onOpenPricing,
     this.onOpenCatalogNac,
     this.testSkipFirebase = false,
     this.testLoadGate,
@@ -705,6 +715,11 @@ class _AiChatScreenState extends State<AiChatScreen> {
         replyText = formatChatErrorResponse(response.statusCode, response.body);
       }
 
+      final bool wantsPricingCta = RegExp(
+        r'\b(upgrade|pricing|plans?|subscription|billing|platinum|copper|silver|gold|lifetime)\b',
+        caseSensitive: false,
+      ).hasMatch(effectiveQuery);
+      final bool hitLimit = response.statusCode == 429 || response.statusCode == 403;
       final aiMsg = {
         'role': 'assistant',
         'content': replyText,
@@ -712,6 +727,7 @@ class _AiChatScreenState extends State<AiChatScreen> {
         if (actionPayloadJson != null) 'action_payload': actionPayloadJson,
         'catalog_cards': ?catalogCards,
         'missing_item_report_prompt': ?missingItemReportPrompt,
+        if (wantsPricingCta || hitLimit) 'show_pricing_cta': true,
       };
       setState(() {
         _messages.add(aiMsg);
@@ -984,6 +1000,27 @@ class _AiChatScreenState extends State<AiChatScreen> {
       child: Row(
         children: [
           dragHandle,
+          if (!widget.isMinimized)
+            TextButton.icon(
+              key: const Key('morgan_header_plans_btn'),
+              onPressed: () {
+                if (widget.onOpenPricing != null) {
+                  widget.onOpenPricing!();
+                } else {
+                  PublicInfoShell.openPricing(context, returnRoute: 'AI Deepdive');
+                }
+              },
+              icon: const Icon(Icons.workspace_premium_outlined, size: 16),
+              label: const Text(
+                'Plans',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+              ),
+              style: TextButton.styleFrom(
+                foregroundColor: _teal,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                minimumSize: const Size(0, 36),
+              ),
+            ),
           // Settings
           if (!widget.isMinimized)
             IconButton(
@@ -1142,10 +1179,25 @@ class _AiChatScreenState extends State<AiChatScreen> {
           SnackBar(content: Text('Added "${card['name'] ?? nacCode}" to your collection!')),
         );
       } else if (resp.statusCode == 403) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Free-tier 10-item collection limit reached. Upgrade to add unlimited items.'),
-          ),
+        String limitMsg =
+            'You have reached your current plan\'s vault limit. Upgrade to add more items.';
+        try {
+          final dec = jsonDecode(resp.body);
+          if (dec is Map && dec['detail'] is Map && dec['detail']['message'] is String) {
+            limitMsg = dec['detail']['message'] as String;
+          }
+        } catch (_) {}
+        UpgradePromptDialog.show(
+          context,
+          title: 'Vault Limit Reached',
+          message: limitMsg,
+          onSeePlans: () {
+            if (widget.onOpenPricing != null) {
+              widget.onOpenPricing!();
+            } else {
+              PublicInfoShell.openPricing(context, returnRoute: 'AI Deepdive');
+            }
+          },
         );
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1592,6 +1644,31 @@ class _AiChatScreenState extends State<AiChatScreen> {
                                   : 'Missing catalog item')),
                     );
                   },
+                ),
+              ),
+            if (!isUser && msg['show_pricing_cta'] == true)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: ElevatedButton.icon(
+                  key: const Key('morgan_inline_plans_btn'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF1E3A8A),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  onPressed: () {
+                    if (widget.onOpenPricing != null) {
+                      widget.onOpenPricing!();
+                    } else {
+                      PublicInfoShell.openPricing(context, returnRoute: 'AI Deepdive');
+                    }
+                  },
+                  icon: const Icon(Icons.workspace_premium_outlined, size: 16),
+                  label: const Text(
+                    'See Plans & Pricing',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
                 ),
               ),
             if (!isUser) ...[

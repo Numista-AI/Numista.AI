@@ -164,6 +164,7 @@ class MorganAllowedRoute(str, Enum):
     LATERAL_TRANSFER = "Lateral Transfer"
     SETTINGS_BACKUP = "Settings & Backup"
     CUSTOMER_SERVICE = "Customer Service"
+    PRICING = "Pricing"
 
 
 class MorganAllowedActionId(str, Enum):
@@ -790,6 +791,37 @@ def _deterministic_copilot_plan(
     q = query.strip().lower()
     route_now = str(screen_state.get("current_route") or "").strip()
     ctx = screen_state.get("screen_context_data") or {}
+
+    if any(
+        kw in q
+        for kw in (
+            "upgrade",
+            "pricing",
+            "plans",
+            "subscription",
+            "manage billing",
+            "billing plan",
+            "platinum plan",
+            "copper plan",
+            "silver plan",
+            "gold plan",
+            "lifetime family estate",
+        )
+    ):
+        return {
+            "response": (
+                "You can compare all Numista.AI plans — Starter (Free, up to 10 items), "
+                "Copper ($3.99/mo), Silver ($7.99/mo), Platinum ($9.99/mo or $99.00/yr), "
+                "Gold ($15.99/mo), and Lifetime Family Estate ($500.00 one-time) — on the "
+                "Plans & Billing page."
+            ),
+            "actions": [
+                {
+                    "action": "navigate_to",
+                    "route": MorganAllowedRoute.PRICING.value,
+                }
+            ],
+        }
 
     if "microscope" in q:
         actions: List[Dict[str, Any]] = []

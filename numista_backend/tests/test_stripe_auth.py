@@ -86,7 +86,7 @@ def test_stripe_checkout_no_token():
 # ─── MUST 2: Stripe Portal IDOR ───────────────────────────────────────────────
 
 def test_stripe_portal_idor():
-    """Token A + query user_email=B with no entitlements -> 404 no_billing_account, no Stripe calls."""
+    """Token A + query user_email=B with no entitlements -> 200 no_billing_account, no Stripe calls."""
     app.dependency_overrides[get_current_user] = _make_user('uidA', 'userA@numista.ai')
     try:
         with patch('routes.payment_routes.stripe.api_key', 'sk_test_dummy'), \
@@ -105,8 +105,11 @@ def test_stripe_portal_idor():
             response = client.post(
                 '/api/stripe/create-customer-portal?user_email=userB@numista.ai'
             )
-            assert response.status_code == 404, response.text
-            assert response.json()['detail']['error'] == 'no_billing_account'
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert body['has_billing_account'] is False
+            assert body['status'] == 'no_billing_account'
+            assert body['portal_url'] is None
             mock_list.assert_not_called()
             mock_create_cust.assert_not_called()
             mock_portal.assert_not_called()
@@ -156,7 +159,7 @@ def test_stripe_portal_idor_verified_map_uses_own_cus():
             mock_create_cust.assert_not_called()
             mock_portal.assert_called_once_with(
                 customer='cus_A',
-                return_url='https://numista.ai/#/settings',
+                return_url='https://numista.ai/?route=Settings%20%26%20Backup',
             )
     finally:
         app.dependency_overrides.clear()
