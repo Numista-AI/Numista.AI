@@ -14,6 +14,7 @@ import 'terms_screen.dart';
 import 'public_info_screens.dart';
 import '../widgets/auth_gate.dart';
 import '../widgets/morgan_owl_avatar.dart';
+import '../widgets/sba_vetcert_widgets.dart';
 import '../theme/numista_theme.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -361,9 +362,17 @@ class _LoginScreenState extends State<LoginScreen>
                       ),
                     ),
 
+                    // ── SBA VetCert Trust Block (Option A — 2nd in reading order) ──
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+                      child: SbaVetCertTrustBlock(
+                        onAboutTap: () => _openPublicRoute('/about'),
+                      ),
+                    ),
+
                     // ── Auth form ──────────────────────────────────────────
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
                       child: _showResetForm ? _buildResetForm() : _buildAuthForm(),
                     ),
                   ],
@@ -419,7 +428,13 @@ class _LoginScreenState extends State<LoginScreen>
               'Independent platform — not affiliated with Numista.com',
               style: TextStyle(color: Color(0xFF475569), fontSize: 13, fontWeight: FontWeight.w500),
             ),
-            const SizedBox(height: 28),
+            const SizedBox(height: 20),
+
+            // SBA VetCert Trust Block (Option A — 2nd in reading order)
+            SbaVetCertTrustBlock(
+              onAboutTap: () => _openPublicRoute('/about'),
+            ),
+            const SizedBox(height: 24),
 
             // Feature bullets
             ...const [
@@ -590,56 +605,10 @@ class _LoginScreenState extends State<LoginScreen>
         ),
 
         const SizedBox(height: 24),
-        _buildPublicFooter(),
-      ],
-    );
-  }
-
-  Widget _buildPublicFooter() {
-    return Wrap(
-      alignment: WrapAlignment.center,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: 6,
-      runSpacing: 4,
-      children: [
-        _footerLink('About', () => _openPublicRoute('/about')),
-        const Text('•', style: TextStyle(color: _border, fontSize: NumistaTheme.textBodySm)),
-        _footerLink('Features', () => _openPublicRoute('/features')),
-        const Text('•', style: TextStyle(color: _border, fontSize: NumistaTheme.textBodySm)),
-        _footerLink('Pricing', () => _openPublicRoute('/pricing')),
-        const Text('•', style: TextStyle(color: _border, fontSize: NumistaTheme.textBodySm)),
-        _footerLink('FAQ', () => _openPublicRoute('/faq')),
-        const Text('•', style: TextStyle(color: _border, fontSize: NumistaTheme.textBodySm)),
-        _footerLink('Terms', () {
-          Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const TermsScreen()),
-          );
-        }),
-        const Text('•', style: TextStyle(color: _border, fontSize: NumistaTheme.textBodySm)),
-        _footerLink('Privacy', () {
-          Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const PrivacyScreen()),
-          );
-        }),
-      ],
-    );
-  }
-
-  Widget _footerLink(String label, VoidCallback onTap) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(4),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-        child: Text(
-          label,
-          style: const TextStyle(
-            color: _sub,
-            fontSize: NumistaTheme.textBodySm,
-            fontWeight: FontWeight.w500,
-          ),
+        NumistaPublicFooter(
+          onAboutTap: () => _openPublicRoute('/about'),
         ),
-      ),
+      ],
     );
   }
 

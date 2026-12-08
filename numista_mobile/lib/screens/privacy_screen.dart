@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../widgets/auth_gate.dart';
+import '../widgets/sba_vetcert_widgets.dart';
 
 class PrivacyScreen extends StatelessWidget {
   const PrivacyScreen({super.key});
@@ -187,6 +188,8 @@ class PrivacyScreen extends StatelessWidget {
                       'If you have any questions about this Privacy Policy, please contact us at support@numista.ai.',
                       style: TextStyle(color: _sub, fontSize: 13, height: 1.4),
                     ),
+                    SizedBox(height: 24),
+                    NumistaPublicFooter(),
                   ],
                 ),
               ),
