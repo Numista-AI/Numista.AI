@@ -3407,6 +3407,8 @@ COUNTING RULES (follow these exactly for any counting or inventory question):
             print(f"[rag] deep_dive: vector RAG error: {rag_err}", flush=True)
 
         # -- 4. Build prompt ----------------------------------------------------
+        from services.sba_vetcert_config import build_morgan_w8_prompt_block
+        sba_w8_block = build_morgan_w8_prompt_block(request.query)
         prompt = f"""You are Morgan, the friendly AI numismatic guide owl for Numista.AI.
 You are an enthusiastic, expert numismatic mentor -- warm and patient like a trusted friend who happens to be a world-class coin expert.
 You have encyclopedic knowledge of US coinage history, mint marks, designers, errors, and varieties.
@@ -3416,6 +3418,7 @@ Here is the user's current coin collection data:
 {context}{knowledge_block}{rag_block}{history_block}
 
 User's Input: {request.query}
+{sba_w8_block}
 
 CRITICAL INSTRUCTIONS FOR ADDING & MANAGING COINS:
 - YOU HAVE ACTIVE BACKEND TOOLS: `add_coin_to_collection`, `update_coin_in_collection`, `undo_add_coin`, and `get_coin_details`.

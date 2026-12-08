@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import '../config/sba_vetcert_copy.dart';
 import '../services/guest_seed_service.dart';
+import '../widgets/sba_vetcert_widgets.dart';
 import '../services/stripe_service.dart';
 import '../widgets/auth_gate.dart';
 
@@ -183,7 +185,14 @@ class PublicInfoShell extends StatelessWidget {
             constraints: const BoxConstraints(maxWidth: 860),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 40),
-              child: _buildRouteContent(context, signedInUid: signedInUid),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildRouteContent(context, signedInUid: signedInUid),
+                  const SizedBox(height: 40),
+                  const NumistaPublicFooter(),
+                ],
+              ),
             ),
           ),
         ),
@@ -224,7 +233,7 @@ class _AboutView extends StatelessWidget {
         _tagBadge('ABOUT NUMISTA.AI'),
         const SizedBox(height: 12),
         const Text(
-          'Built for Collectors, Powered by Rigorous Inventory Systems',
+          SbaVetCertCopy.w11AboutHeading,
           style: TextStyle(
             color: Color(0xFF0F172A),
             fontSize: 32,
@@ -234,30 +243,32 @@ class _AboutView extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         const Text(
-          'Numista.AI brings structured property management and artificial intelligence to coin collection cataloging.',
+          SbaVetCertCopy.w1,
           style: TextStyle(
-            color: Color(0xFF475569),
-            fontSize: 17,
+            color: Color(0xFF0F172A),
+            fontSize: 18,
+            fontWeight: FontWeight.w600,
             height: 1.5,
           ),
         ),
-        const SizedBox(height: 32),
+        const SizedBox(height: 24),
         _contentCard(
-          child: Column(
+          child: const Column(
             crossAxisAlignment: CrossAxisAlignment.start,
-            children: const [
+            children: [
               Text(
-                'Numista.AI was founded by a retired U.S. Army Supply NCO with over 20 years of military property accountability and large-scale inventory management experience.',
-                style: TextStyle(color: Color(0xFF0F172A), fontSize: 15, height: 1.6),
+                'Numista.AI brings structured military property accountability discipline and artificial intelligence to coin collection cataloging.',
+                style: TextStyle(color: Color(0xFF0F172A), fontSize: 18, height: 1.6),
               ),
               SizedBox(height: 16),
               Text(
-                'As a newer coin collector (entering the hobby within the past year), our founder recognized that traditional collection tracking often relies on fragmented spreadsheets, handwritten notebooks, or disconnected reference binders. Numista.AI applies proven inventory management discipline to numismatics—combining AI photo identification, automated Greysheet-based market value estimates, and organized vault documentation so collectors know exactly what they have, what it\'s worth, and where it is stored.',
-                style: TextStyle(color: Color(0xFF0F172A), fontSize: 15, height: 1.6),
+                'Our founder recognized that traditional collection tracking often relies on fragmented spreadsheets, handwritten notebooks, or disconnected reference binders. Numista.AI applies proven inventory management discipline to numismatics—combining AI photo identification, automated Greysheet-based market value estimates, and organized vault documentation so collectors know exactly what they have, what it\'s worth, and where it is stored.',
+                style: TextStyle(color: Color(0xFF0F172A), fontSize: 18, height: 1.6),
               ),
             ],
           ),
         ),
+        const SbaVetCertAboutSection(),
         const SizedBox(height: 32),
         _actionRow(context),
       ],

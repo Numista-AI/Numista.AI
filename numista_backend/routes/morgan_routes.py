@@ -928,12 +928,15 @@ async def api_morgan_copilot(
         else:
             model_used = MODEL_FLASH
             safe_ctx = wrap_user_data(payload.collection_context or "")
+            from services.sba_vetcert_config import build_morgan_w8_prompt_block
+            sba_w8_block = build_morgan_w8_prompt_block(clean_query)
             system_instruction = (
                 "You are Morgan, a patient, plain-English numismatic Co-Pilot inside Numista.AI. "
                 "Respond with JSON: {\"response\": str, \"actions\": list}. "
                 "Never suggest more than 3 actions. Allowed actions: "
                 f"{[a.value for a in MorganAllowedActionId]}. "
                 f"Allowed routes: {[r.value for r in MorganAllowedRoute]}."
+                f"{sba_w8_block}"
             )
             prompt_text = (
                 f"{system_instruction}\n\n"

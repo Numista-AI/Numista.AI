@@ -2,6 +2,8 @@ import 'package:firebase_ai/firebase_ai.dart';
 import 'package:firebase_remote_config/firebase_remote_config.dart';
 import 'package:flutter/foundation.dart';
 
+import 'sba_vetcert_config.dart';
+
 /// Centralized AI model configuration for Numista.AI mobile/web clients.
 ///
 /// Reads model IDs from Firebase Remote Config so models can be rolled back
@@ -37,11 +39,15 @@ class AiConfig {
       await rc.setConfigSettings(
         RemoteConfigSettings(
           fetchTimeout: const Duration(seconds: 10),
-          minimumFetchInterval: const Duration(hours: 1),
+          minimumFetchInterval: const Duration(seconds: 60),
         ),
       );
-      await rc.setDefaults(_defaults);
+      await rc.setDefaults(<String, Object>{
+        ..._defaults,
+        ...SbaVetCertConfig.defaultValues,
+      });
       await rc.fetchAndActivate();
+      SbaVetCertConfig.instance.refreshFromRemoteConfig(rc);
     } catch (e) {
       debugPrint('AiConfig Remote Config init fallback active: $e');
     }
