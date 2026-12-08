@@ -16,6 +16,7 @@ class WelcomeScreen extends StatefulWidget {
   /// Set by the MorganGreeter tile tap, consumed in BaseLayout.initState.
   static String? pendingRoute;
   static String? pendingTabName;
+  static String? pendingInventoryContainerId;
   static bool pendingShowChooser = false;
 
   @visibleForTesting

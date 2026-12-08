@@ -132,6 +132,9 @@ class AuthService {
   /// Firestore path for this user's world/exonumia items collection.
   static String get worldItemsPath => '$userDocPath/world_items';
 
+  /// Firestore path for this user's physical inventory containers collection.
+  static String get inventoryContainersPath => '$userDocPath/inventory_containers';
+
   static Stream<User?> get authStateChanges => _auth.authStateChanges();
 
   // ─── Sign In with Email + PIN ─────────────────────────────────────────────

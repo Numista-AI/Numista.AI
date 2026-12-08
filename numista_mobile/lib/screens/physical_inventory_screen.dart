@@ -1,0 +1,1961 @@
+import 'dart:async';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../models/inventory_container_model.dart';
+import '../services/auth_service.dart';
+import '../services/guest_seed_service.dart';
+import '../services/physical_inventory_service.dart';
+import '../services/inventory_label_pdf_service.dart';
+import '../utils/inventory_search_parser.dart';
+import '../utils/sold_item.dart';
+import 'supplies_screen.dart';
+
+class PhysicalInventoryScreen extends StatefulWidget {
+  final String? initialContainerId;
+  final VoidCallback? onClearInitialContainer;
+  final PhysicalInventoryService? service;
+  final List<InventoryContainer>? initialContainersForTest;
+  final List<InventoryItemRecord>? initialItemsForTest;
+  final SingleContainerLookupResult? initialSingleContainerLookupForTest;
+  final bool? overrideBrowseDemoModeForTest;
+  final Uri? currentBaseUriForTest;
+
+  const PhysicalInventoryScreen({
+    super.key,
+    this.initialContainerId,
+    this.onClearInitialContainer,
+    this.service,
+    this.initialContainersForTest,
+    this.initialItemsForTest,
+    this.initialSingleContainerLookupForTest,
+    this.overrideBrowseDemoModeForTest,
+    this.currentBaseUriForTest,
+  });
+
+  @override
+  State<PhysicalInventoryScreen> createState() => _PhysicalInventoryScreenState();
+}
+
+class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
+  // High-contrast 60+ palette (WCAG AA >= 4.5:1)
+  static const Color _bg = Color(0xFFF8FAFC);
+  static const Color _surface = Color(0xFFFFFFFF);
+  static const Color _border = Color(0xFF94A3B8);
+  static const Color _ink = Color(0xFF0F172A);
+  static const Color _mutedInk = Color(0xFF334155);
+  static const Color _primary = Color(0xFF0F4C81);
+  static const Color _green = Color(0xFF065F46);
+  static const Color _greenTint = Color(0xFFECFDF5);
+  static const Color _amber = Color(0xFF92400E);
+  static const Color _amberTint = Color(0xFFFEF3C7);
+  static const Color _red = Color(0xFF991B1B);
+  static const Color _redTint = Color(0xFFFEF2F2);
+
+  static const ButtonStyle _primaryBtnStyle = ButtonStyle(
+    backgroundColor: WidgetStatePropertyAll(_primary),
+    foregroundColor: WidgetStatePropertyAll(Colors.white),
+    minimumSize: WidgetStatePropertyAll(Size(56, 56)),
+    padding: WidgetStatePropertyAll(
+      EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+    ),
+    textStyle: WidgetStatePropertyAll(
+      TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+    ),
+  );
+
+  static const ButtonStyle _greenBtnStyle = ButtonStyle(
+    backgroundColor: WidgetStatePropertyAll(_green),
+    foregroundColor: WidgetStatePropertyAll(Colors.white),
+    minimumSize: WidgetStatePropertyAll(Size(56, 56)),
+    padding: WidgetStatePropertyAll(
+      EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+    ),
+    textStyle: WidgetStatePropertyAll(
+      TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+    ),
+  );
+
+  static final ButtonStyle _outlineBtnStyle = OutlinedButton.styleFrom(
+    foregroundColor: _ink,
+    backgroundColor: _surface,
+    side: const BorderSide(color: _ink, width: 1.5),
+    minimumSize: const Size(56, 56),
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+    textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+  );
+
+  late final PhysicalInventoryService _service;
+  final TextEditingController _searchCtrl = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
+
+  int _subTabIndex = 0; // 0 = Physical Inventory, 1 = Supplies
+  bool _showContainersView = false;
+  String _filterMode = 'All';
+  String _query = '';
+
+  // Single-container QR mode state
+  String? _lockedContainerId;
+  bool _loadingLockedContainer = false;
+  SingleContainerLookupResult? _lockedContainerResult;
+
+  // Live full-inventory state
+  bool _loading = true;
+  String? _errorText;
+  List<InventoryContainer> _containers = [];
+  String? _activeContainerId;
+  List<InventoryItemRecord> _coinItems = [];
+  List<InventoryItemRecord> _currencyItems = [];
+  List<InventoryItemRecord> _worldItems = [];
+  List<InventoryItemRecord> _filteredItems = [];
+  final Map<String, int> _partialQtyDrafts = {};
+
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _containersSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _coinsSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _currencySub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _worldSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _service = widget.service ?? PhysicalInventoryService();
+    _lockedContainerId = widget.initialContainerId?.trim();
+    if (_lockedContainerId != null && _lockedContainerId!.isEmpty) {
+      _lockedContainerId = null;
+    }
+
+    if (widget.initialContainersForTest != null ||
+        widget.initialItemsForTest != null ||
+        widget.initialSingleContainerLookupForTest != null) {
+      _containers = List<InventoryContainer>.from(
+        widget.initialContainersForTest ?? const [],
+      );
+      if (_containers.isNotEmpty) {
+        _activeContainerId = _containers.first.id;
+      }
+      final items = widget.initialItemsForTest ?? const [];
+      _coinItems = items.where((i) => i.collection == 'coins').toList();
+      _currencyItems = items.where((i) => i.collection == 'currency').toList();
+      _worldItems = items.where((i) => i.collection == 'world_items').toList();
+      _lockedContainerResult = widget.initialSingleContainerLookupForTest;
+      _loading = false;
+      _loadingLockedContainer = false;
+      _recomputeFiltered();
+      if (_lockedContainerId != null && _lockedContainerResult == null) {
+        _loadSingleContainer(_lockedContainerId!);
+      }
+    } else if (_lockedContainerId != null) {
+      _loading = false;
+      _loadSingleContainer(_lockedContainerId!);
+    } else {
+      _subscribeFullInventory();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant PhysicalInventoryScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialSingleContainerLookupForTest !=
+        oldWidget.initialSingleContainerLookupForTest) {
+      _lockedContainerResult = widget.initialSingleContainerLookupForTest;
+      _loadingLockedContainer = false;
+    }
+    if (widget.initialContainerId != oldWidget.initialContainerId) {
+      final nextId = widget.initialContainerId?.trim();
+      _lockedContainerId = (nextId == null || nextId.isEmpty) ? null : nextId;
+      if (_lockedContainerId != null) {
+        if (widget.initialSingleContainerLookupForTest != null) {
+          _lockedContainerResult = widget.initialSingleContainerLookupForTest;
+          _loadingLockedContainer = false;
+        } else {
+          _loadSingleContainer(_lockedContainerId!);
+        }
+      } else {
+        _lockedContainerResult = null;
+        if (widget.initialItemsForTest == null) {
+          _subscribeFullInventory();
+        }
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _cancelSubscriptions();
+    _searchCtrl.dispose();
+    _searchFocusNode.dispose();
+    super.dispose();
+  }
+
+  void _cancelSubscriptions() {
+    _containersSub?.cancel();
+    _coinsSub?.cancel();
+    _currencySub?.cancel();
+    _worldSub?.cancel();
+  }
+
+  Future<void> _loadSingleContainer(String containerId) async {
+    setState(() {
+      _loadingLockedContainer = true;
+    });
+    final res = await _service.fetchSingleContainerSnapshot(containerId);
+    if (!mounted) return;
+    setState(() {
+      _lockedContainerResult = res;
+      _loadingLockedContainer = false;
+    });
+  }
+
+  void _exitSingleContainerMode() {
+    widget.onClearInitialContainer?.call();
+    setState(() {
+      _lockedContainerId = null;
+      _lockedContainerResult = null;
+    });
+    if (widget.initialItemsForTest == null &&
+        widget.initialContainersForTest == null) {
+      _subscribeFullInventory();
+    }
+  }
+
+  void _subscribeFullInventory() {
+    _cancelSubscriptions();
+
+    if (widget.overrideBrowseDemoModeForTest ?? GuestSeedService.isBrowseDemoMode) {
+      final demoCoins = GuestSeedService.cachedDemoSnapshot.docs
+          .map(
+            (d) => InventoryItemRecord.fromMap(
+              collection: 'coins',
+              id: d.id,
+              data: Map<String, dynamic>.from(d.data()),
+            ),
+          )
+          .where((r) => !r.isVoided)
+          .toList();
+      setState(() {
+        _containers = const [];
+        _coinItems = demoCoins;
+        _currencyItems = const [];
+        _worldItems = const [];
+        _loading = false;
+        _errorText = null;
+        _recomputeFiltered();
+      });
+      return;
+    }
+
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || user.isAnonymous || AuthService.userDocPath.contains('unknown')) {
+      setState(() {
+        _loading = false;
+        _errorText = 'Please sign in to access Physical Inventory.';
+      });
+      return;
+    }
+
+    setState(() {
+      _loading = true;
+      _errorText = null;
+    });
+
+    final db = FirebaseFirestore.instance;
+    _containersSub = db
+        .collection(AuthService.inventoryContainersPath)
+        .snapshots()
+        .listen((snap) {
+      final list = snap.docs
+          .map((d) => InventoryContainer.fromMap(d.id, d.data()))
+          .toList()
+        ..sort((a, b) => a.code.compareTo(b.code));
+      if (!mounted) return;
+      setState(() {
+        _containers = list;
+        if (_activeContainerId == null ||
+            !_containers.any((c) => c.id == _activeContainerId)) {
+          final openFirst = _containers.where((c) => !c.isSealed).toList();
+          _activeContainerId = openFirst.isNotEmpty
+              ? openFirst.first.id
+              : (_containers.isNotEmpty ? _containers.first.id : null);
+        }
+        _loading = false;
+      });
+    }, onError: (_) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _errorText = 'Could not load inventory containers.';
+      });
+    });
+
+    _coinsSub = db.collection(AuthService.coinsPath).snapshots().listen((snap) {
+      final parsed = <InventoryItemRecord>[];
+      for (final d in snap.docs) {
+        final data = d.data();
+        if (isVoidedItem(data)) continue;
+        final itemType =
+            (data['item_type'] ?? data['Item Type'] ?? '').toString().toLowerCase().trim();
+        if (data['is_supply'] == true || itemType == 'supply') continue;
+        parsed.add(
+          InventoryItemRecord.fromMap(collection: 'coins', id: d.id, data: data),
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        _coinItems = parsed;
+        _loading = false;
+        _recomputeFiltered();
+      });
+    }, onError: (_) {});
+
+    _currencySub =
+        db.collection(AuthService.currencyPath).snapshots().listen((snap) {
+      final parsed = snap.docs
+          .map((d) => InventoryItemRecord.fromMap(
+                collection: 'currency',
+                id: d.id,
+                data: d.data(),
+              ))
+          .where((r) => !r.isVoided)
+          .toList();
+      if (!mounted) return;
+      setState(() {
+        _currencyItems = parsed;
+        _recomputeFiltered();
+      });
+    }, onError: (_) {});
+
+    _worldSub =
+        db.collection(AuthService.worldItemsPath).snapshots().listen((snap) {
+      final parsed = snap.docs
+          .map((d) => InventoryItemRecord.fromMap(
+                collection: 'world_items',
+                id: d.id,
+                data: d.data(),
+              ))
+          .where((r) => !r.isVoided)
+          .toList();
+      if (!mounted) return;
+      setState(() {
+        _worldItems = parsed;
+        _recomputeFiltered();
+      });
+    }, onError: (_) {});
+  }
+
+  List<InventoryItemRecord> get _allActiveItems =>
+      [..._coinItems, ..._currencyItems, ..._worldItems]
+          .where((i) => !i.isVoided)
+          .toList();
+
+  InventoryContainer? get _activeContainer {
+    if (_activeContainerId == null) return null;
+    for (final c in _containers) {
+      if (c.id == _activeContainerId) return c;
+    }
+    return null;
+  }
+
+  void _recomputeFiltered() {
+    _filteredItems = InventorySearchParser.filterAndSort(
+      _allActiveItems,
+      query: _query,
+      filterMode: _filterMode,
+      activeContainerId: _activeContainerId,
+    );
+  }
+
+  void _refocusSearch() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _searchFocusNode.canRequestFocus) {
+        _searchFocusNode.requestFocus();
+      }
+    });
+  }
+
+  void _updateLocalItem(InventoryItemRecord updated) {
+    setState(() {
+      if (updated.collection == 'coins') {
+        _coinItems = _coinItems
+            .map((i) => i.id == updated.id ? updated : i)
+            .where((i) => !i.isVoided)
+            .toList();
+      } else if (updated.collection == 'currency') {
+        _currencyItems = _currencyItems
+            .map((i) => i.id == updated.id ? updated : i)
+            .where((i) => !i.isVoided)
+            .toList();
+      } else {
+        _worldItems = _worldItems
+            .map((i) => i.id == updated.id ? updated : i)
+            .where((i) => !i.isVoided)
+            .toList();
+      }
+      _recomputeFiltered();
+    });
+  }
+
+  Future<void> _handleMarkInventoried(
+    InventoryItemRecord item, {
+    int? foundQty,
+  }) async {
+    final container = _activeContainer;
+    if (container == null) {
+      await _openNewContainerDialog();
+      return;
+    }
+    if (item.isReadOnly) return;
+
+    try {
+      final snap = await _service.markItemInventoried(
+        item: item,
+        container: container,
+        foundQty: foundQty,
+      );
+      final qty = (foundQty ?? item.quantity).clamp(1, item.quantity);
+      final nextData = Map<String, dynamic>.from(item.data)
+        ..['Storage Location'] = container.storageLocation
+        ..['inventoried'] = true
+        ..['inventoried_qty'] = qty
+        ..['container_id'] = container.id
+        ..['container_code'] = container.code;
+      _updateLocalItem(
+        InventoryItemRecord.fromMap(
+          collection: item.collection,
+          id: item.id,
+          data: nextData,
+        ),
+      );
+      _refocusSearch();
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Inventoried in ${container.code} (${container.storageLocation})',
+              style: const TextStyle(fontSize: 18),
+            ),
+            action: SnackBarAction(
+              label: 'UNDO',
+              onPressed: () async {
+                await _service.undoItemCheckOff(snap);
+                final reverted = Map<String, dynamic>.from(nextData)
+                  ..['Storage Location'] = snap.priorStorageLocation
+                  ..['inventoried'] = snap.priorInventoried
+                  ..['inventoried_qty'] = snap.priorInventoriedQty
+                  ..['container_id'] = snap.priorContainerId
+                  ..['container_code'] = snap.priorContainerCode;
+                _updateLocalItem(
+                  InventoryItemRecord.fromMap(
+                    collection: item.collection,
+                    id: item.id,
+                    data: reverted,
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not update item: $e',
+              style: const TextStyle(fontSize: 18)),
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleUnmark(InventoryItemRecord item) async {
+    if (item.isReadOnly) return;
+    await _service.unmarkItem(item: item);
+    final nextData = Map<String, dynamic>.from(item.data)
+      ..['inventoried'] = false
+      ..['inventoried_qty'] = 0
+      ..['container_id'] = null
+      ..['container_code'] = null;
+    _updateLocalItem(
+      InventoryItemRecord.fromMap(
+        collection: item.collection,
+        id: item.id,
+        data: nextData,
+      ),
+    );
+    _refocusSearch();
+  }
+
+  void _handleSearchSubmit() {
+    final uninventoried = _filteredItems
+        .where((i) => !i.inventoried && !i.isReadOnly)
+        .toList();
+    if (uninventoried.length == 1 && _activeContainer != null) {
+      _handleMarkInventoried(uninventoried.first);
+      return;
+    }
+    if (_query.trim().isNotEmpty) {
+      _openQuickAddDialog(prefillQuery: _query);
+    }
+  }
+
+  Future<void> _openNewContainerDialog() async {
+    var selectedType = 'Box';
+    final codeCtrl = TextEditingController(
+      text: InventoryContainer.nextContainerCode(
+        selectedType,
+        _containers.map((c) => c.code),
+      ),
+    );
+    final nameCtrl = TextEditingController();
+    final locCtrl = TextEditingController(text: 'Safe 1 - Shelf A');
+    final notesCtrl = TextEditingController();
+
+    final created = await showDialog<InventoryContainer>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text(
+            'New Storage Container',
+            style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                DropdownButtonFormField<String>(
+                  initialValue: selectedType,
+                  decoration: const InputDecoration(
+                    labelText: 'Container Type',
+                    border: OutlineInputBorder(),
+                  ),
+                  style: const TextStyle(fontSize: 18, color: _ink),
+                  items: InventoryContainer.supportedTypes
+                      .map(
+                        (t) => DropdownMenuItem(
+                          value: t.type,
+                          child: Text(t.type, style: const TextStyle(fontSize: 18)),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (v) {
+                    if (v == null) return;
+                    setDlgState(() {
+                      selectedType = v;
+                      codeCtrl.text = InventoryContainer.nextContainerCode(
+                        v,
+                        _containers.map((c) => c.code),
+                      );
+                    });
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: codeCtrl,
+                  style: const TextStyle(fontSize: 18),
+                  decoration: const InputDecoration(
+                    labelText: 'Container Code (e.g., BOX-001)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: nameCtrl,
+                  style: const TextStyle(fontSize: 18),
+                  decoration: const InputDecoration(
+                    labelText: 'Container Label / Contents',
+                    hintText: 'e.g., Morgan Dollars Box #1',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: locCtrl,
+                  style: const TextStyle(fontSize: 18),
+                  decoration: const InputDecoration(
+                    labelText: 'Storage Location',
+                    hintText: 'e.g., Safe 1 - Top Shelf',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: notesCtrl,
+                  style: const TextStyle(fontSize: 18),
+                  decoration: const InputDecoration(
+                    labelText: 'Notes (optional)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            OutlinedButton(
+              style: _outlineBtnStyle,
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: _primaryBtnStyle,
+              onPressed: () async {
+                final c = await _service.createContainer(
+                  code: codeCtrl.text.trim(),
+                  name: nameCtrl.text.trim().isEmpty
+                      ? '${codeCtrl.text.trim()} $selectedType'
+                      : nameCtrl.text.trim(),
+                  type: selectedType,
+                  storageLocation: locCtrl.text.trim(),
+                  notes: notesCtrl.text.trim(),
+                );
+                if (ctx.mounted) Navigator.of(ctx).pop(c);
+              },
+              child: const Text('Create Container'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (created != null && mounted) {
+      setState(() {
+        if (!_containers.any((c) => c.id == created.id)) {
+          _containers = [..._containers, created];
+        }
+        _activeContainerId = created.id;
+      });
+      _refocusSearch();
+    }
+  }
+
+  Future<void> _openSwitchContainerDialog() async {
+    if (_containers.isEmpty) {
+      await _openNewContainerDialog();
+      return;
+    }
+    final picked = await showDialog<InventoryContainer>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text(
+          'Switch Active Container',
+          style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+        ),
+        content: SizedBox(
+          width: 460,
+          child: ListView.separated(
+            shrinkWrap: true,
+            itemCount: _containers.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 8),
+            itemBuilder: (_, i) {
+              final c = _containers[i];
+              return ElevatedButton(
+                style: c.id == _activeContainerId ? _greenBtnStyle : _primaryBtnStyle,
+                onPressed: () => Navigator.of(ctx).pop(c),
+                child: Text(
+                  '${c.code} · ${c.name} (${c.isSealed ? "SEALED" : "OPEN"}) · ${c.storageLocation}',
+                ),
+              );
+            },
+          ),
+        ),
+        actions: [
+          OutlinedButton(
+            style: _outlineBtnStyle,
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _activeContainerId = picked.id;
+        _recomputeFiltered();
+      });
+      _refocusSearch();
+    }
+  }
+
+  Future<void> _openQuickAddDialog({String prefillQuery = ''}) async {
+    if (_activeContainer == null) {
+      await _openNewContainerDialog();
+      if (_activeContainer == null) return;
+    }
+    final activeContainer = _activeContainer!;
+    final parsed = InventorySearchParser.parse(prefillQuery);
+
+    var kind = parsed.itemKind; // 'coin' | 'currency' (world_items scoped out)
+    final yearCtrl = TextEditingController(text: parsed.year);
+    final mintCtrl = TextEditingController(text: parsed.mintMark);
+    final denomCtrl = TextEditingController(text: parsed.denomination);
+    final seriesCtrl = TextEditingController(text: parsed.seriesOrDescription);
+    final condCtrl = TextEditingController(text: 'Circulated');
+    final qtyCtrl = TextEditingController(text: '1');
+    final costCtrl = TextEditingController();
+    final notesCtrl = TextEditingController();
+
+    if (!mounted) return;
+    final added = await showDialog<({String collection, String docId, String label})>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: Text(
+            'Quick Add to ${activeContainer.code}',
+            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Select Item Type:',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    ElevatedButton(
+                      style: kind == 'coin' ? _primaryBtnStyle : _outlineBtnStyle,
+                      onPressed: () => setDlgState(() => kind = 'coin'),
+                      child: const Text('US Coin'),
+                    ),
+                    ElevatedButton(
+                      style: kind == 'currency' ? _primaryBtnStyle : _outlineBtnStyle,
+                      onPressed: () => setDlgState(() => kind = 'currency'),
+                      child: const Text('Currency Note'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: yearCtrl,
+                  style: const TextStyle(fontSize: 18),
+                  decoration: const InputDecoration(
+                    labelText: 'Year',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                if (kind == 'coin') ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: mintCtrl,
+                    style: const TextStyle(fontSize: 18),
+                    decoration: const InputDecoration(
+                      labelText: 'Mint Mark (CC, S, D, O, W, P)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                TextField(
+                  controller: denomCtrl,
+                  style: const TextStyle(fontSize: 18),
+                  decoration: const InputDecoration(
+                    labelText: 'Denomination',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: seriesCtrl,
+                  style: const TextStyle(fontSize: 18),
+                  decoration: InputDecoration(
+                    labelText: kind == 'coin' ? 'Program / Series' : 'Description',
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: condCtrl,
+                  style: const TextStyle(fontSize: 18),
+                  decoration: const InputDecoration(
+                    labelText: 'Condition',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: qtyCtrl,
+                  keyboardType: TextInputType.number,
+                  style: const TextStyle(fontSize: 18),
+                  decoration: const InputDecoration(
+                    labelText: 'Quantity',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: costCtrl,
+                  style: const TextStyle(fontSize: 18),
+                  decoration: const InputDecoration(
+                    labelText: 'Cost (optional)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: notesCtrl,
+                  style: const TextStyle(fontSize: 18),
+                  decoration: const InputDecoration(
+                    labelText: 'Personal Notes (optional)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            OutlinedButton(
+              style: _outlineBtnStyle,
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: _greenBtnStyle,
+              onPressed: () async {
+                final qty = int.tryParse(qtyCtrl.text.trim()) ?? 1;
+                if (kind == 'currency') {
+                  final id = await _service.quickAddCurrency(
+                    container: activeContainer,
+                    year: yearCtrl.text,
+                    denomination: denomCtrl.text,
+                    description: seriesCtrl.text,
+                    condition: condCtrl.text,
+                    quantity: qty,
+                    cost: costCtrl.text,
+                    personalNotes: notesCtrl.text,
+                  );
+                  if (ctx.mounted) {
+                    Navigator.of(ctx).pop((
+                      collection: 'currency',
+                      docId: id,
+                      label: seriesCtrl.text.trim(),
+                    ));
+                  }
+                } else {
+                  final id = await _service.quickAddCoin(
+                    container: activeContainer,
+                    year: yearCtrl.text,
+                    mintMark: mintCtrl.text,
+                    denomination: denomCtrl.text,
+                    programSeries: seriesCtrl.text,
+                    condition: condCtrl.text,
+                    quantity: qty,
+                    cost: costCtrl.text,
+                    personalNotes: notesCtrl.text,
+                  );
+                  if (ctx.mounted) {
+                    Navigator.of(ctx).pop((
+                      collection: 'coins',
+                      docId: id,
+                      label: seriesCtrl.text.trim(),
+                    ));
+                  }
+                }
+              },
+              child: const Text('Save & Mark Inventoried'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (added != null && mounted) {
+      _refocusSearch();
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Quick-Added "${added.label}" to ${activeContainer.code}',
+              style: const TextStyle(fontSize: 18),
+            ),
+            action: SnackBarAction(
+              label: 'UNDO',
+              onPressed: () async {
+                await _service.voidQuickAddedItem(
+                  collection: added.collection,
+                  docId: added.docId,
+                );
+              },
+            ),
+          ),
+        );
+    }
+  }
+
+  Future<void> _openSealDialog(InventoryContainer container) async {
+    final sealCtrl = TextEditingController(
+      text: PhysicalInventoryService.suggestNextSealSerial(_containers),
+    );
+    final locCtrl = TextEditingController(text: container.storageLocation);
+    final noteCtrl = TextEditingController();
+
+    final result = await showDialog<InventoryContainer>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          'Seal & Store Away (${container.code})',
+          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: sealCtrl,
+                style: const TextStyle(fontSize: 18),
+                decoration: const InputDecoration(
+                  labelText: 'Tamper-Evident Seal Serial #',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: locCtrl,
+                style: const TextStyle(fontSize: 18),
+                decoration: const InputDecoration(
+                  labelText: 'Final Storage Location',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: noteCtrl,
+                style: const TextStyle(fontSize: 18),
+                decoration: const InputDecoration(
+                  labelText: 'Seal Note (optional)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          OutlinedButton(
+            style: _outlineBtnStyle,
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: _greenBtnStyle,
+            onPressed: () async {
+              final updated = await _service.sealContainer(
+                container: container,
+                sealSerial: sealCtrl.text.trim(),
+                newStorageLocation: locCtrl.text.trim(),
+                note: noteCtrl.text.trim(),
+              );
+              if (ctx.mounted) Navigator.of(ctx).pop(updated);
+            },
+            child: const Text('Confirm Seal & Lock'),
+          ),
+        ],
+      ),
+    );
+
+    if (result != null && mounted) {
+      setState(() {
+        _containers = _containers
+            .map((c) => c.id == result.id ? result : c)
+            .toList();
+      });
+    }
+  }
+
+  Future<void> _openMoveContainerDialog(InventoryContainer container) async {
+    final locCtrl = TextEditingController(text: container.storageLocation);
+    final newLoc = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          'Move Container (${container.code})',
+          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+        ),
+        content: TextField(
+          controller: locCtrl,
+          style: const TextStyle(fontSize: 18),
+          decoration: const InputDecoration(
+            labelText: 'New Storage Location',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          OutlinedButton(
+            style: _outlineBtnStyle,
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: _primaryBtnStyle,
+            onPressed: () => Navigator.of(ctx).pop(locCtrl.text.trim()),
+            child: const Text('Update Location'),
+          ),
+        ],
+      ),
+    );
+
+    if (newLoc != null && newLoc.isNotEmpty && mounted) {
+      final matching = _allActiveItems
+          .where((i) => i.containerId == container.id)
+          .toList();
+      final res = await _service.moveContainer(
+        container: container,
+        newStorageLocation: newLoc,
+        containerItems: matching,
+      );
+      if (!mounted) return;
+      setState(() {
+        _containers = _containers
+            .map((c) => c.id == container.id
+                ? c.copyWith(storageLocation: newLoc)
+                : c)
+            .toList();
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Moved ${container.code} to $newLoc (${res.updatedCount} updated, ${res.skippedReadOnlyCount} read-only skipped).',
+            style: const TextStyle(fontSize: 18),
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _openPrintLabelDialog(InventoryContainer container) async {
+    var size = ThermalLabelSize.large4x6;
+    var includeValues = false;
+    var usePreviewOrigin = false; // ALWAYS defaults false -> https://numista.ai
+    final containerItems = _allActiveItems
+        .where((i) => i.containerId == container.id)
+        .toList();
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final qrUrl = InventoryLabelPdfService.buildContainerQrUrl(
+            container.id,
+            usePreviewOriginForQa: usePreviewOrigin,
+            currentBaseUri: widget.currentBaseUriForTest ?? Uri.base,
+          );
+          return AlertDialog(
+            title: Text(
+              'Print Thermal QR Label (${container.code})',
+              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Label Size (Jadens Thermal Printer):',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ElevatedButton(
+                        style: size == ThermalLabelSize.small225x125
+                            ? _primaryBtnStyle
+                            : _outlineBtnStyle,
+                        onPressed: () => setDlgState(
+                          () => size = ThermalLabelSize.small225x125,
+                        ),
+                        child: const Text('2.25" x 1.25" Label'),
+                      ),
+                      ElevatedButton(
+                        style: size == ThermalLabelSize.large4x6
+                            ? _primaryBtnStyle
+                            : _outlineBtnStyle,
+                        onPressed: () => setDlgState(
+                          () => size = ThermalLabelSize.large4x6,
+                        ),
+                        child: const Text('4" x 6" Manifest + QR'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  CheckboxListTile(
+                    value: includeValues,
+                    onChanged: (v) =>
+                        setDlgState(() => includeValues = v ?? false),
+                    title: const Text(
+                      'Include Values on Box Label',
+                      style: TextStyle(fontSize: 18),
+                    ),
+                  ),
+                  CheckboxListTile(
+                    value: usePreviewOrigin,
+                    onChanged: (v) =>
+                        setDlgState(() => usePreviewOrigin = v ?? false),
+                    title: const Text(
+                      'Use Preview URL (Test Print Only — Expires)',
+                      style: TextStyle(fontSize: 18),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'QR Destination: $qrUrl',
+                    style: const TextStyle(fontSize: 18, color: _mutedInk),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              OutlinedButton(
+                style: _outlineBtnStyle,
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                style: _greenBtnStyle,
+                onPressed: () async {
+                  final bytes = size == ThermalLabelSize.small225x125
+                      ? await InventoryLabelPdfService.buildSmallLabelPdf(
+                          container: container,
+                          items: containerItems,
+                          usePreviewOriginForQa: usePreviewOrigin,
+                          currentBaseUri:
+                              widget.currentBaseUriForTest ?? Uri.base,
+                          overrideBrowseDemoMode:
+                              widget.overrideBrowseDemoModeForTest,
+                        )
+                      : await InventoryLabelPdfService.buildLargeLabelPdf(
+                          container: container,
+                          items: containerItems,
+                          collectorHeaderRaw: AuthService.displayName,
+                          includeValues: includeValues,
+                          usePreviewOriginForQa: usePreviewOrigin,
+                          currentBaseUri:
+                              widget.currentBaseUriForTest ?? Uri.base,
+                          overrideBrowseDemoMode:
+                              widget.overrideBrowseDemoModeForTest,
+                        );
+                  await InventoryLabelPdfService.printLabelPdf(
+                    bytes,
+                    '${container.code}_label.pdf',
+                  );
+                  if (ctx.mounted) Navigator.of(ctx).pop();
+                },
+                child: const Text('Generate & Print Label'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _openManifestCsvDialog(InventoryContainer container) async {
+    final containerItems = _allActiveItems
+        .where((i) => i.containerId == container.id)
+        .toList();
+    final csv = PhysicalInventoryService.buildContainerManifestCsv(
+      container,
+      containerItems,
+    );
+    await Clipboard.setData(ClipboardData(text: csv));
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          'Container Manifest CSV (${container.code})',
+          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Copied CSV to clipboard. Preview below:',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: _green,
+                ),
+              ),
+              const SizedBox(height: 8),
+              SelectableText(
+                csv,
+                style: const TextStyle(fontSize: 18, fontFamily: 'monospace'),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          ElevatedButton(
+            style: _primaryBtnStyle,
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Done'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSubTabHeader() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 10,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          const Text(
+            'Inventory',
+            style: TextStyle(
+              fontSize: 24,
+              fontWeight: FontWeight.w800,
+              color: _ink,
+            ),
+          ),
+          ElevatedButton(
+            style: _subTabIndex == 0 ? _primaryBtnStyle : _outlineBtnStyle,
+            onPressed: () => setState(() => _subTabIndex = 0),
+            child: const Text('Physical Inventory'),
+          ),
+          ElevatedButton(
+            style: _subTabIndex == 1 ? _primaryBtnStyle : _outlineBtnStyle,
+            onPressed: () => setState(() => _subTabIndex = 1),
+            child: const Text('Supplies'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSingleContainerInspector() {
+    if (_loadingLockedContainer) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final res = _lockedContainerResult;
+    if (res == null || !res.found || res.container == null) {
+      return SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: _redTint,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: _red, width: 2),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Container Not Found or Not Allowed',
+                style: TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                  color: _red,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'The scanned container "${_lockedContainerId ?? ""}" does not exist in this signed-in account or belongs to another account.',
+                style: const TextStyle(fontSize: 18, color: _ink),
+              ),
+              const SizedBox(height: 16),
+              ElevatedButton(
+                style: _primaryBtnStyle,
+                onPressed: _exitSingleContainerMode,
+                child: const Text('Return to All Inventory'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final c = res.container!;
+    return CustomScrollView(
+      slivers: [
+        SliverToBoxAdapter(child: _buildSubTabHeader()),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: _surface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: _primary, width: 2),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${c.code} · ${c.name}',
+                    style: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w800,
+                      color: _ink,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Storage Location: ${c.storageLocation.isEmpty ? "Unassigned" : c.storageLocation}',
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                      color: _ink,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Status: ${c.isSealed ? "SEALED (${c.sealSerial ?? ""})" : "OPEN"} · Items: ${res.items.length}',
+                    style: const TextStyle(fontSize: 18, color: _mutedInk),
+                  ),
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      ElevatedButton(
+                        style: _outlineBtnStyle,
+                        onPressed: _exitSingleContainerMode,
+                        child: const Text('Show Full Inventory'),
+                      ),
+                      ElevatedButton(
+                        style: _primaryBtnStyle,
+                        onPressed: () => _openManifestCsvDialog(c),
+                        child: const Text('Manifest / CSV'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        if (res.items.isEmpty)
+          const SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.all(20),
+              child: Text(
+                'No items recorded in this container yet.',
+                style: TextStyle(fontSize: 18, color: _mutedInk),
+              ),
+            ),
+          )
+        else
+          SliverList.builder(
+            itemCount: res.items.length,
+            itemBuilder: (context, idx) {
+              final item = res.items[idx];
+              return Container(
+                margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: _surface,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: _border),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.title,
+                      style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                        color: _ink,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${item.subtitle} · Inventoried Qty: ${item.inventoriedQty}',
+                      style: const TextStyle(fontSize: 18, color: _mutedInk),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+      ],
+    );
+  }
+
+  Widget _buildProgressStrip() {
+    final all = _allActiveItems;
+    final total = all.length;
+    final invCount = all.where((i) => i.inventoried).length;
+    final remaining = total - invCount;
+    final quickAdded = all.where((i) => i.addedViaInventory).length;
+    final openCnt = _containers.where((c) => !c.isSealed).length;
+    final sealedCnt = _containers.where((c) => c.isSealed).length;
+    final pct = total == 0 ? 0.0 : (invCount / total);
+
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          LinearProgressIndicator(
+            value: pct,
+            minHeight: 10,
+            backgroundColor: const Color(0xFFE2E8F0),
+            valueColor: const AlwaysStoppedAnimation<Color>(_green),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            children: [
+              Text(
+                'Inventoried: $invCount / $total (${(pct * 100).toStringAsFixed(0)}%)',
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: _ink,
+                ),
+              ),
+              Text(
+                'Remaining: $remaining',
+                style: const TextStyle(fontSize: 18, color: _mutedInk),
+              ),
+              Text(
+                'Quick-Added: $quickAdded',
+                style: const TextStyle(fontSize: 18, color: _primary),
+              ),
+              Text(
+                'Containers: $openCnt Open / $sealedCnt Sealed',
+                style: const TextStyle(fontSize: 18, color: _mutedInk),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildActiveContainerBar() {
+    final active = _activeContainer;
+    final activeItemCount = active == null
+        ? 0
+        : _allActiveItems.where((i) => i.containerId == active.id).length;
+
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _primary, width: 2),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (active == null) ...[
+            const Text(
+              'No Active Storage Container Selected',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                color: _ink,
+              ),
+            ),
+            const SizedBox(height: 8),
+            ElevatedButton(
+              style: _primaryBtnStyle,
+              onPressed: _openNewContainerDialog,
+              child: const Text('+ New Container'),
+            ),
+          ] else ...[
+            Wrap(
+              spacing: 10,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  '${active.code} · ${active.name}',
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    color: _ink,
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: active.isSealed ? _amberTint : _greenTint,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                      color: active.isSealed ? _amber : _green,
+                    ),
+                  ),
+                  child: Text(
+                    active.isSealed ? 'SEALED' : 'OPEN',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      color: active.isSealed ? _amber : _green,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Type: ${active.type} · Location: ${active.storageLocation.isEmpty ? "Unassigned" : active.storageLocation} · Items: $activeItemCount',
+              style: const TextStyle(fontSize: 18, color: _mutedInk),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ElevatedButton(
+                  style: _primaryBtnStyle,
+                  onPressed: _openNewContainerDialog,
+                  child: const Text('+ New Container'),
+                ),
+                OutlinedButton(
+                  style: _outlineBtnStyle,
+                  onPressed: _openSwitchContainerDialog,
+                  child: const Text('Switch Container'),
+                ),
+                ElevatedButton(
+                  style: active.isSealed ? _outlineBtnStyle : _greenBtnStyle,
+                  onPressed: active.isSealed
+                      ? () async {
+                          final reopened = await _service.reopenContainer(
+                            container: active,
+                          );
+                          setState(() {
+                            _containers = _containers
+                                .map((c) => c.id == reopened.id ? reopened : c)
+                                .toList();
+                          });
+                        }
+                      : () => _openSealDialog(active),
+                  child: Text(
+                    active.isSealed ? 'Reopen Container' : 'Seal & Store Away',
+                  ),
+                ),
+                OutlinedButton(
+                  style: _outlineBtnStyle,
+                  onPressed: () => _openMoveContainerDialog(active),
+                  child: const Text('Move Container'),
+                ),
+                OutlinedButton(
+                  style: _outlineBtnStyle,
+                  onPressed: () => _openPrintLabelDialog(active),
+                  child: const Text('Print Label'),
+                ),
+                OutlinedButton(
+                  style: _outlineBtnStyle,
+                  onPressed: () => _openManifestCsvDialog(active),
+                  child: const Text('Manifest / CSV'),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSearchAndFilters() {
+    const filters = [
+      'All',
+      'Un-inventoried',
+      'Inventoried',
+      'Coins',
+      'Currency',
+      'World',
+      'In Active Container',
+      'Needs Valuation/Photo',
+    ];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          CallbackShortcuts(
+            bindings: {
+              const SingleActivator(LogicalKeyboardKey.escape): () {
+                _searchCtrl.clear();
+                setState(() {
+                  _query = '';
+                  _recomputeFiltered();
+                });
+                _refocusSearch();
+              },
+            },
+            child: TextField(
+              controller: _searchCtrl,
+              focusNode: _searchFocusNode,
+              autofocus: true,
+              style: const TextStyle(fontSize: 18, color: _ink),
+              decoration: InputDecoration(
+                filled: true,
+                fillColor: _surface,
+                prefixIcon: const Icon(Icons.search, color: _ink, size: 26),
+                hintText: 'Call-out search (e.g. 1899 Morgan Dollar CC)...',
+                hintStyle: const TextStyle(fontSize: 18, color: _mutedInk),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: _ink, width: 1.5),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: _ink, width: 1.5),
+                ),
+              ),
+              onChanged: (v) {
+                setState(() {
+                  _query = v;
+                  _recomputeFiltered();
+                });
+              },
+              onSubmitted: (_) => _handleSearchSubmit(),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final f in filters)
+                OutlinedButton(
+                  style: (!_showContainersView && _filterMode == f)
+                      ? _primaryBtnStyle
+                      : _outlineBtnStyle,
+                  onPressed: () {
+                    setState(() {
+                      _showContainersView = false;
+                      _filterMode = f;
+                      _recomputeFiltered();
+                    });
+                  },
+                  child: Text(f),
+                ),
+              OutlinedButton(
+                style: _showContainersView ? _primaryBtnStyle : _outlineBtnStyle,
+                onPressed: () =>
+                    setState(() => _showContainersView = !_showContainersView),
+                child: Text('Containers (${_containers.length})'),
+              ),
+              ElevatedButton(
+                style: _greenBtnStyle,
+                onPressed: () => _openQuickAddDialog(prefillQuery: _query),
+                child: Text(
+                  _query.trim().isEmpty
+                      ? '+ Quick Add Item'
+                      : '+ Quick Add "${_query.trim()}"',
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildItemCard(InventoryItemRecord item) {
+    final activeCode = _activeContainer?.code ?? 'Container';
+    final draftQty = _partialQtyDrafts[item.id] ?? item.quantity;
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _surface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: item.inventoried ? _green : _border,
+          width: item.inventoried ? 2 : 1,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            item.title,
+            style: const TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w800,
+              color: _ink,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            item.subtitle,
+            style: const TextStyle(fontSize: 18, color: _mutedInk),
+          ),
+          const SizedBox(height: 10),
+          if (item.isReadOnly)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: _amberTint,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: _amber),
+              ),
+              child: const Text(
+                'Read-Only (Sold / Pending Transfer)',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: _amber,
+                ),
+              ),
+            )
+          else if (item.inventoried)
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _greenTint,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: _green),
+                  ),
+                  child: Text(
+                    'Inventoried (${item.containerCode ?? item.storageLocation})',
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      color: _green,
+                    ),
+                  ),
+                ),
+                OutlinedButton(
+                  style: _outlineBtnStyle,
+                  onPressed: () => _handleUnmark(item),
+                  child: const Text('Unmark'),
+                ),
+              ],
+            )
+          else if (item.quantity <= 1)
+            ElevatedButton(
+              style: _greenBtnStyle,
+              onPressed: () => _handleMarkInventoried(item),
+              child: Text('Mark Inventoried ($activeCode)'),
+            )
+          else
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                OutlinedButton(
+                  style: _outlineBtnStyle,
+                  onPressed: draftQty > 1
+                      ? () => setState(() => _partialQtyDrafts[item.id] = draftQty - 1)
+                      : null,
+                  child: const Text('-'),
+                ),
+                Text(
+                  'Found $draftQty of ${item.quantity}',
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: _ink,
+                  ),
+                ),
+                OutlinedButton(
+                  style: _outlineBtnStyle,
+                  onPressed: draftQty < item.quantity
+                      ? () => setState(() => _partialQtyDrafts[item.id] = draftQty + 1)
+                      : null,
+                  child: const Text('+'),
+                ),
+                ElevatedButton(
+                  style: _primaryBtnStyle,
+                  onPressed: () => _handleMarkInventoried(
+                    item,
+                    foundQty: draftQty,
+                  ),
+                  child: Text('Save $draftQty'),
+                ),
+                ElevatedButton(
+                  style: _greenBtnStyle,
+                  onPressed: () => _handleMarkInventoried(
+                    item,
+                    foundQty: item.quantity,
+                  ),
+                  child: Text('All ${item.quantity} in $activeCode'),
+                ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_subTabIndex == 1) {
+      return Scaffold(
+        backgroundColor: _bg,
+        body: FocusTraversalGroup(
+          policy: OrderedTraversalPolicy(),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _buildSubTabHeader(),
+              const Expanded(child: SuppliesScreen()),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (_lockedContainerId != null) {
+      return Scaffold(
+        backgroundColor: _bg,
+        body: FocusTraversalGroup(
+          policy: OrderedTraversalPolicy(),
+          child: _buildSingleContainerInspector(),
+        ),
+      );
+    }
+
+    return Scaffold(
+      backgroundColor: _bg,
+      body: FocusTraversalGroup(
+        policy: OrderedTraversalPolicy(),
+        child: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : _errorText != null
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(
+                        _errorText!,
+                        style: const TextStyle(fontSize: 18, color: _red),
+                      ),
+                    ),
+                  )
+                : CustomScrollView(
+                    slivers: [
+                      SliverToBoxAdapter(
+                        child: FocusTraversalOrder(
+                          order: const NumericFocusOrder(1),
+                          child: _buildSubTabHeader(),
+                        ),
+                      ),
+                      SliverToBoxAdapter(
+                        child: FocusTraversalOrder(
+                          order: const NumericFocusOrder(2),
+                          child: _buildProgressStrip(),
+                        ),
+                      ),
+                      SliverToBoxAdapter(
+                        child: FocusTraversalOrder(
+                          order: const NumericFocusOrder(3),
+                          child: _buildActiveContainerBar(),
+                        ),
+                      ),
+                      SliverToBoxAdapter(
+                        child: FocusTraversalOrder(
+                          order: const NumericFocusOrder(4),
+                          child: _buildSearchAndFilters(),
+                        ),
+                      ),
+                      if (_showContainersView)
+                        SliverList.builder(
+                          itemCount: _containers.length,
+                          itemBuilder: (_, i) {
+                            final c = _containers[i];
+                            return Container(
+                              margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: _surface,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: _border),
+                              ),
+                              child: Wrap(
+                                spacing: 10,
+                                runSpacing: 8,
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '${c.code} · ${c.name}',
+                                        style: const TextStyle(
+                                          fontSize: 20,
+                                          fontWeight: FontWeight.w800,
+                                          color: _ink,
+                                        ),
+                                      ),
+                                      Text(
+                                        '${c.type} · ${c.storageLocation} · ${c.isSealed ? "SEALED (${c.sealSerial ?? ""})" : "OPEN"}',
+                                        style: const TextStyle(
+                                          fontSize: 18,
+                                          color: _mutedInk,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  ElevatedButton(
+                                    style: _primaryBtnStyle,
+                                    onPressed: () => setState(() {
+                                      _activeContainerId = c.id;
+                                      _showContainersView = false;
+                                      _recomputeFiltered();
+                                    }),
+                                    child: const Text('Select Active'),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        )
+                      else if (_filteredItems.isEmpty)
+                        SliverToBoxAdapter(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Text(
+                              _query.trim().isEmpty
+                                  ? 'No inventory items match this filter.'
+                                  : 'No match found for "${_query.trim()}". Use + Quick Add above.',
+                              style: const TextStyle(
+                                fontSize: 18,
+                                color: _mutedInk,
+                              ),
+                            ),
+                          ),
+                        )
+                      else
+                        SliverList.builder(
+                          itemCount: _filteredItems.length,
+                          itemBuilder: (_, idx) =>
+                              _buildItemCard(_filteredItems[idx]),
+                        ),
+                    ],
+                  ),
+      ),
+    );
+  }
+}

@@ -145,17 +145,27 @@ service cloud.firestore {
       // Deletes not allowed from client (would lose all data).
       allow delete: if false;
     }
+    // ── Physical Inventory Containers (owner-only, no client hard delete) ─────
+    match /users/{email}/inventory_containers/{containerId} {
+      allow read: if isOwner(email);
+      allow create, update: if isOwner(email)
+        && (!('status' in request.resource.data)
+            || request.resource.data.status in ['open', 'sealed'])
+        && request.resource.data.keys().hasAll(['code', 'name', 'type']);
+      allow delete: if false;
+    }
+
     // Subcollections the owner CAN read+write (wishlist, review_queue, etc.)
     // coins and profile are excluded because they have more-specific blocks above.
     // server-only subcollections are excluded so writes are blocked.
     match /users/{email}/{sub}/{docId} {
       allow read, write: if isOwner(email)
-        && !(sub in ['settings', 'estate_reports', 'morgan_action_log', 'trash', 'audit_log', 'coins', 'profile', 'morgan_proposals', 'subaccounts', 'subscription', 'transferred_coins', 'transferred_currency', 'wishlist_email_logs', 'banknotes', 'currency']);
+        && !(sub in ['settings', 'estate_reports', 'morgan_action_log', 'trash', 'audit_log', 'coins', 'profile', 'morgan_proposals', 'subaccounts', 'subscription', 'transferred_coins', 'transferred_currency', 'wishlist_email_logs', 'banknotes', 'currency', 'inventory_containers']);
     }
     // Nested docs within writable subcollections
     match /users/{email}/{sub}/{docId}/{rest=**} {
       allow read, write: if isOwner(email)
-        && !(sub in ['settings', 'estate_reports', 'morgan_action_log', 'trash', 'audit_log', 'coins', 'profile', 'morgan_proposals', 'subaccounts', 'subscription', 'transferred_coins', 'transferred_currency', 'wishlist_email_logs', 'banknotes', 'currency']);
+        && !(sub in ['settings', 'estate_reports', 'morgan_action_log', 'trash', 'audit_log', 'coins', 'profile', 'morgan_proposals', 'subaccounts', 'subscription', 'transferred_coins', 'transferred_currency', 'wishlist_email_logs', 'banknotes', 'currency', 'inventory_containers']);
     }
     // Server-only subcollections — owner may read but NOT write (server SA only)
     match /users/{email}/settings/{docId} {

@@ -1068,9 +1068,10 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
       final m = row.data;
       if (m.isEmpty) return false;
 
-      // Transferred items
+      // Transferred & soft-voided items
       final tStatus = m['transferStatus']?.toString() ?? '';
       if (tStatus == 'transferred') return false;
+      if (isVoidedItem(m)) return false;
 
       // Sold items (status == 'sold') are hidden unless "Show sold" is on
       if (isSoldItem(m) && !_showSold) return false;

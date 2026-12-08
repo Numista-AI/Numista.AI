@@ -1,0 +1,21 @@
+/// Shared label/header privacy sanitizer and truncation helpers reused across
+/// Physical Inventory and Cyclic Inventory (`544b0fc5` / `d58ffe31`).
+String sanitizeCollectorHeaderLabel(String? rawLabel) {
+  final trimmed = (rawLabel ?? '').trim();
+  if (trimmed.isEmpty ||
+      trimmed.contains('@') ||
+      RegExp(r'\S+@\S+\.\S+').hasMatch(trimmed)) {
+    return 'My Collection';
+  }
+  return trimmed;
+}
+
+/// Deterministically truncates [value] to [maxChars] with an ASCII ellipsis
+/// when exceeded so thermal PDF rows never wrap or overflow.
+String truncateWithEllipsis(String value, int maxChars) {
+  final clean = value.replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (maxChars <= 0) return '';
+  if (clean.length <= maxChars) return clean;
+  if (maxChars <= 3) return clean.substring(0, maxChars);
+  return '${clean.substring(0, maxChars - 3).trimRight()}...';
+}

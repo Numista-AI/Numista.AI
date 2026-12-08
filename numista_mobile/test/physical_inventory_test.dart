@@ -1,0 +1,728 @@
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:numista_ai/models/inventory_container_model.dart';
+import 'package:numista_ai/screens/physical_inventory_screen.dart';
+import 'package:numista_ai/services/collection_stats_service.dart';
+import 'package:numista_ai/services/inventory_label_pdf_service.dart';
+import 'package:numista_ai/services/physical_inventory_service.dart';
+import 'package:numista_ai/utils/inventory_label_sanitizer.dart';
+import 'package:numista_ai/utils/inventory_search_parser.dart';
+
+class _LoggedOp {
+  final String kind; // 'add' | 'update' | 'set' | 'delete' | 'batch_update'
+  final String path;
+  final Map<String, dynamic> data;
+
+  const _LoggedOp(this.kind, this.path, this.data);
+}
+
+class _FakeInventoryDocStore implements InventoryDocStore {
+  final List<_LoggedOp> ops = [];
+  final List<int> batchSizes = [];
+  int _seq = 1;
+  SingleContainerLookupResult singleLookupResult =
+      const SingleContainerLookupResult.notFoundOrNotAllowed();
+
+  @override
+  Object serverTimestampSentinel() => 'SERVER_TIMESTAMP';
+
+  @override
+  Future<String> addDoc(String collectionPath, Map<String, dynamic> data) async {
+    final id = 'doc_${_seq++}';
+    ops.add(_LoggedOp('add', '$collectionPath/$id', Map<String, dynamic>.from(data)));
+    return id;
+  }
+
+  @override
+  Future<void> updateDoc(
+    String collectionPath,
+    String docId,
+    Map<String, dynamic> data,
+  ) async {
+    ops.add(_LoggedOp('update', '$collectionPath/$docId', Map<String, dynamic>.from(data)));
+  }
+
+  @override
+  Future<void> commitUpdateBatches(
+    List<BatchUpdateOp> opsList, {
+    int maxOpsPerBatch = 400,
+  }) async {
+    final limit = maxOpsPerBatch > 400 ? 400 : maxOpsPerBatch;
+    for (var i = 0; i < opsList.length; i += limit) {
+      final slice = opsList.sublist(
+        i,
+        (i + limit) > opsList.length ? opsList.length : i + limit,
+      );
+      batchSizes.add(slice.length);
+      for (final item in slice) {
+        ops.add(
+          _LoggedOp(
+            'batch_update',
+            '${item.collectionPath}/${item.docId}',
+            Map<String, dynamic>.from(item.data),
+          ),
+        );
+      }
+    }
+  }
+
+  @override
+  Future<SingleContainerLookupResult> fetchSingleContainerSnapshot({
+    required String userDocPath,
+    required String containerId,
+  }) async {
+    return singleLookupResult;
+  }
+}
+
+InventoryContainer _sampleContainer({
+  String id = 'BOX-001',
+  String code = 'BOX-001',
+  String name = 'Morgan Dollars Box #1',
+  String type = 'Box',
+  String storageLocation = 'Safe Box 1',
+  String status = 'open',
+  String? sealSerial,
+  String? sealedAt,
+  String? sealedBy,
+  List<SealHistoryEntry> sealHistory = const [],
+}) {
+  return InventoryContainer(
+    id: id,
+    code: code,
+    name: name,
+    type: type,
+    storageLocation: storageLocation,
+    status: status,
+    sealSerial: sealSerial,
+    sealedAt: sealedAt,
+    sealedBy: sealedBy,
+    sealHistory: sealHistory,
+  );
+}
+
+void main() {
+  test('T2: 5,000-item search <100ms, un-inventoried first, voided excluded + stats filter (GEM Build Note #1)', () {
+    final items = <InventoryItemRecord>[];
+    for (var i = 0; i < 4998; i++) {
+      final isInv = i % 3 == 0;
+      items.add(
+        InventoryItemRecord.fromMap(
+          collection: i % 5 == 0 ? 'currency' : 'coins',
+          id: 'item_$i',
+          data: {
+            'Year': '${1878 + (i % 140)}',
+            'Mint Mark': i % 2 == 0 ? 'S' : 'D',
+            'Denomination': 'Quarter',
+            'Program/Series': 'Washington Quarter',
+            'Condition': 'VF-20',
+            'Quantity': 1,
+            'inventoried': isInv,
+            'container_id': isInv ? 'BOX-001' : null,
+            'container_code': isInv ? 'BOX-001' : null,
+          },
+        ),
+      );
+    }
+    items.add(
+      InventoryItemRecord.fromMap(
+        collection: 'coins',
+        id: 'target_inv',
+        data: {
+          'Year': '1899',
+          'Mint Mark': 'CC',
+          'Denomination': 'Dollar',
+          'Program/Series': 'Morgan Dollar',
+          'Condition': 'MS-63',
+          'Quantity': 1,
+          'inventoried': true,
+          'container_id': 'BOX-001',
+          'container_code': 'BOX-001',
+        },
+      ),
+    );
+    items.add(
+      InventoryItemRecord.fromMap(
+        collection: 'coins',
+        id: 'target_uninv',
+        data: {
+          'Year': '1899',
+          'Mint Mark': 'CC',
+          'Denomination': 'Dollar',
+          'Program/Series': 'Morgan Dollar',
+          'Condition': 'AU-55',
+          'Quantity': 1,
+          'inventoried': false,
+        },
+      ),
+    );
+    items.add(
+      InventoryItemRecord.fromMap(
+        collection: 'coins',
+        id: 'voided_coin',
+        data: {
+          'Year': '1899',
+          'Mint Mark': 'CC',
+          'Denomination': 'Dollar',
+          'Program/Series': 'Morgan Dollar',
+          'status': 'voided',
+          'inventoried': false,
+        },
+      ),
+    );
+
+    final sw = Stopwatch()..start();
+    final found = InventorySearchParser.filterAndSort(
+      items,
+      query: '1899 morgan cc',
+    );
+    sw.stop();
+
+    expect(sw.elapsedMilliseconds, lessThan(100));
+    expect(found.map((e) => e.id).toList(), ['target_uninv', 'target_inv']);
+    expect(found.any((e) => e.id == 'voided_coin'), isFalse);
+
+    // GEM Build Note #1: CollectionStatsService excludes status == 'voided'
+    final voidedCoin = {
+      'status': 'voided',
+      'cpgRetail': 999.0,
+      'cpg_retail': 999.0,
+      'AI Estimated Value': '999',
+      'Cost': '500',
+    };
+    final activeCoin = {
+      'status': 'active',
+      'cpg_retail': 125.0,
+      'Cost': '50',
+    };
+    final voidedNote = {
+      'status': 'voided',
+      'cpg_retail': 300.0,
+      'Cost': '100',
+    };
+    final activeNote = {
+      'status': 'active',
+      'cpg_retail': 75.0,
+      'Cost': '25',
+    };
+
+    expect(CollectionStatsService.isOwnedCoinOrSetDoc(voidedCoin), isFalse);
+    expect(CollectionStatsService.isExcludedFromOwnedTotals(voidedCoin), isTrue);
+
+    final counts = CollectionStatsService.computeUnifiedCounts(
+      coinsDocs: [activeCoin, voidedCoin],
+      currencyDocs: [activeNote, voidedNote],
+      worldDocsCount: 0,
+    );
+    expect(counts.ownedCoinLots, 1);
+    expect(counts.currencyCount, 1);
+    expect(counts.totalOwnedItems, 2);
+
+    final totals = CollectionStatsService.computeTotals(
+      coinsDocs: [activeCoin, voidedCoin],
+      currencyDocs: [activeNote, voidedNote],
+      worldItems: const [],
+    );
+    expect(totals.itemCount, 2);
+    expect(totals.portfolioValue, closeTo(200.0, 0.001));
+    expect(totals.costBasis, closeTo(75.0, 0.001));
+  });
+
+  test('T3: Quick-Add parser, .update() mandate, snake_case & Quick-Add payload', () async {
+    final p1 = InventorySearchParser.parse('1899 Morgan Dollar CC');
+    expect(p1.itemKind, 'coin');
+    expect(p1.year, '1899');
+    expect(p1.mintMark, 'CC');
+    expect(p1.denomination, 'Dollar');
+    expect(p1.seriesOrDescription, 'Morgan Dollar');
+
+    final p2 = InventorySearchParser.parse('1921 Peace Dollar S');
+    expect(p2.itemKind, 'coin');
+    expect(p2.year, '1921');
+    expect(p2.mintMark, 'S');
+    expect(p2.seriesOrDescription, 'Peace Dollar');
+
+    final p3 = InventorySearchParser.parse('1957 \$1 Silver Certificate');
+    expect(p3.itemKind, 'currency');
+    expect(p3.year, '1957');
+    expect(p3.denomination, '\$1');
+    expect(p3.mintMark, '');
+
+    final p4 = InventorySearchParser.parse('1878-S Quarter');
+    expect(p4.itemKind, 'coin');
+    expect(p4.year, '1878');
+    expect(p4.mintMark, 'S');
+    expect(p4.denomination, 'Quarter');
+
+    final store = _FakeInventoryDocStore();
+    final svc = PhysicalInventoryService(
+      store: store,
+      userDocPathProvider: () => 'users/owner@example.com',
+      displayNameProvider: () => 'Safe Manager',
+    );
+    final box = _sampleContainer();
+    final coin = InventoryItemRecord.fromMap(
+      collection: 'coins',
+      id: 'coin_1',
+      data: {'Year': '1899', 'Mint Mark': 'CC', 'Quantity': 1},
+    );
+
+    await svc.markItemInventoried(item: coin, container: box);
+    expect(store.ops.length, 1);
+    expect(store.ops.first.kind, 'update');
+    expect(store.ops.any((o) => o.kind == 'set' || o.kind == 'delete'), isFalse);
+    final updateData = store.ops.first.data;
+    expect(updateData['Storage Location'], 'Safe Box 1');
+    expect(updateData['inventoried'], isTrue);
+    expect(updateData['container_id'], 'BOX-001');
+    expect(updateData['container_code'], 'BOX-001');
+    expect(updateData.containsKey('greysheetBid'), isFalse);
+    expect(updateData.containsKey('greysheetAsk'), isFalse);
+    expect(updateData.containsKey('greysheet_bid'), isFalse);
+    expect(updateData.containsKey('greysheet_ask'), isFalse);
+
+    await svc.quickAddCoin(
+      container: box,
+      year: '1899',
+      mintMark: 'CC',
+      denomination: 'Dollar',
+      programSeries: 'Morgan Dollar',
+    );
+    final addOp = store.ops.last;
+    expect(addOp.kind, 'add');
+    expect(addOp.data['is_demo'], isFalse);
+    expect(addOp.data['is_demo_cleared'], isFalse);
+    expect(addOp.data['cpg_retail'], 0.0);
+    expect(addOp.data.containsKey('cpgRetail'), isFalse);
+    expect(addOp.data['AI Estimated Value'], 'Pending');
+    expect(addOp.data['added_via_inventory'], isTrue);
+    expect(addOp.data['needs_valuation'], isTrue);
+    expect(addOp.data['needs_photo'], isTrue);
+  });
+
+  test('T4: Qty=1 Undo, Qty>1 partial allocation, sold/pending block & soft-void Undo', () async {
+    final store = _FakeInventoryDocStore();
+    final svc = PhysicalInventoryService(
+      store: store,
+      userDocPathProvider: () => 'users/owner@example.com',
+      displayNameProvider: () => 'Safe Manager',
+    );
+    final box = _sampleContainer();
+
+    final qty1 = InventoryItemRecord.fromMap(
+      collection: 'coins',
+      id: 'c1',
+      data: {'Year': '1921', 'Quantity': 1, 'Storage Location': 'Old Shelf'},
+    );
+    final undoSnap = await svc.markItemInventoried(item: qty1, container: box);
+    await svc.undoItemCheckOff(undoSnap);
+    expect(store.ops.last.kind, 'update');
+    expect(store.ops.last.data['Storage Location'], 'Old Shelf');
+    expect(store.ops.last.data['inventoried'], isFalse);
+
+    final qty5 = InventoryItemRecord.fromMap(
+      collection: 'coins',
+      id: 'c5',
+      data: {'Year': '1964', 'Quantity': 5},
+    );
+    await svc.markItemInventoried(item: qty5, container: box, foundQty: 3);
+    expect(store.ops.last.data['inventoried_qty'], 3);
+    final allocs = store.ops.last.data['container_allocations'] as List;
+    expect(allocs.length, 1);
+    expect((allocs.first as Map)['qty'], 3);
+
+    final soldCoin = InventoryItemRecord.fromMap(
+      collection: 'coins',
+      id: 'c_sold',
+      data: {'status': 'sold', 'Quantity': 1},
+    );
+    final pendingCurrency = InventoryItemRecord.fromMap(
+      collection: 'currency',
+      id: 'n_pend',
+      data: {'transferStatus': 'pending', 'Quantity': 1},
+    );
+    await expectLater(
+      () => svc.markItemInventoried(item: soldCoin, container: box),
+      throwsStateError,
+    );
+    await expectLater(
+      () => svc.markItemInventoried(item: pendingCurrency, container: box),
+      throwsStateError,
+    );
+
+    final quickId = await svc.quickAddCurrency(
+      container: box,
+      year: '1957',
+      denomination: '\$1',
+      description: 'Silver Certificate',
+    );
+    await svc.voidQuickAddedItem(collection: 'currency', docId: quickId);
+    expect(store.ops.last.kind, 'update');
+    expect(store.ops.last.data['status'], 'voided');
+    expect(store.ops.last.data['inventoried'], isFalse);
+    expect(store.ops.last.data['container_id'], isNull);
+    expect(store.ops.any((o) => o.kind == 'delete'), isFalse);
+  });
+
+  test('T5: Chunked <=400 moveContainer skipping sold/pending + sequential tamper-seal history', () async {
+    final store = _FakeInventoryDocStore();
+    final svc = PhysicalInventoryService(
+      store: store,
+      userDocPathProvider: () => 'users/owner@example.com',
+      displayNameProvider: () => 'Safe Box Keeper',
+    );
+    final box = _sampleContainer(
+      sealSerial: 'SEAL-000104',
+      status: 'sealed',
+    );
+
+    final items = <InventoryItemRecord>[
+      InventoryItemRecord.fromMap(
+        collection: 'coins',
+        id: 'sold_skip',
+        data: {'status': 'sold', 'container_id': box.id},
+      ),
+      InventoryItemRecord.fromMap(
+        collection: 'currency',
+        id: 'pending_skip',
+        data: {'transferStatus': 'pending', 'container_id': box.id},
+      ),
+    ];
+    for (var i = 0; i < 850; i++) {
+      items.add(
+        InventoryItemRecord.fromMap(
+          collection: 'coins',
+          id: 'm_$i',
+          data: {'status': 'active', 'container_id': box.id},
+        ),
+      );
+    }
+
+    final res = await svc.moveContainer(
+      container: box,
+      newStorageLocation: 'Safe Box 2',
+      containerItems: items,
+    );
+    expect(res.updatedCount, 850);
+    expect(res.skippedReadOnlyCount, 2);
+    expect(res.batchCount, 3);
+    expect(store.batchSizes, [400, 400, 50]);
+    expect(store.batchSizes.every((s) => s <= 400), isTrue);
+
+    expect(PhysicalInventoryService.suggestNextSealSerial([box]), 'SEAL-000105');
+
+    final reopened = await svc.reopenContainer(container: box);
+    expect(reopened.status, 'open');
+    expect(reopened.sealSerial, isNull);
+    expect(reopened.sealHistory.last.action, 'seal_broken_reopened');
+    expect(reopened.sealHistory.last.priorSealSerial, 'SEAL-000104');
+
+    final resealed = await svc.sealContainer(
+      container: reopened,
+      sealSerial: 'SEAL-000105',
+      sealedByRaw: 'owner@example.com',
+    );
+    expect(resealed.status, 'sealed');
+    expect(resealed.sealedBy, 'My Collection');
+    expect(resealed.sealHistory.length, 2);
+    expect(resealed.sealHistory.last.action, 'sealed');
+    expect(resealed.sealHistory.last.sealSerial, 'SEAL-000105');
+  });
+
+  test('T6: Cyclic Inventory shared sanitizeCollectorHeaderLabel & demo-mode PDF block', () async {
+    expect(sanitizeCollectorHeaderLabel('user@example.com'), 'My Collection');
+    expect(sanitizeCollectorHeaderLabel('  '), 'My Collection');
+    expect(sanitizeCollectorHeaderLabel(null), 'My Collection');
+    expect(sanitizeCollectorHeaderLabel('Safe Box 1'), 'Safe Box 1');
+
+    final box = _sampleContainer();
+    await expectLater(
+      () => InventoryLabelPdfService.buildSmallLabelPdf(
+        container: box,
+        items: const [],
+        overrideBrowseDemoMode: true,
+      ),
+      throwsStateError,
+    );
+    await expectLater(
+      () => InventoryLabelPdfService.buildLargeLabelPdf(
+        container: box,
+        items: const [],
+        overrideBrowseDemoMode: true,
+      ),
+      throwsStateError,
+    );
+  });
+
+  test('T7: 2.25x1.25 and 4x6 PDF geometry, min fonts, truncation & zero-dollar privacy default', () async {
+    expect(InventoryLabelPdfService.smallLabelWidthPt, 162.0);
+    expect(InventoryLabelPdfService.smallLabelHeightPt, 90.0);
+    expect(InventoryLabelPdfService.largeLabelWidthPt, 288.0);
+    expect(InventoryLabelPdfService.largeLabelHeightPt, 432.0);
+    expect(InventoryLabelPdfService.smallCodeFontPt, greaterThanOrEqualTo(13.0));
+    expect(InventoryLabelPdfService.smallLocationFontPt, greaterThanOrEqualTo(7.5));
+    expect(InventoryLabelPdfService.largeCodeFontPt, greaterThanOrEqualTo(22.0));
+    expect(InventoryLabelPdfService.largeRowFontPt, greaterThanOrEqualTo(9.0));
+
+    final longBox = _sampleContainer(
+      name: 'Extremely Long Vault Storage Container Description Exceeding Eighty Characters Easily For Testing Truncation Safety',
+      storageLocation: 'Safe Box 1 - Very Long Shelf Location Name That Must Truncate Cleanly With Ellipsis',
+      status: 'sealed',
+      sealSerial: 'SEAL-000105',
+      sealedAt: '2026-12-08T16:00:00Z',
+    );
+    final twoHundredItems = List.generate(
+      200,
+      (i) => InventoryItemRecord.fromMap(
+        collection: 'coins',
+        id: 'row_$i',
+        data: {
+          'Year': '1899',
+          'Mint Mark': 'CC',
+          'Denomination': 'Dollar',
+          'Program/Series': 'Morgan Dollar',
+          'cpg_retail': 950.0,
+          'Quantity': 1,
+          'inventoried': true,
+          'inventoried_qty': 1,
+          'container_id': longBox.id,
+        },
+      ),
+    );
+
+    final smallBytes = await InventoryLabelPdfService.buildSmallLabelPdf(
+      container: longBox,
+      items: twoHundredItems,
+      overrideBrowseDemoMode: false,
+      compressPdf: false,
+    );
+    final smallText = latin1.decode(smallBytes);
+    expect(smallText.startsWith('%PDF'), isTrue);
+    expect(
+      RegExp(r'/MediaBox\s*\[\s*0(?:\.0+)?\s+0(?:\.0+)?\s+162(?:\.0+)?\s+90(?:\.0+)?\s*\]')
+          .hasMatch(smallText),
+      isTrue,
+      reason: 'Expected 162x90 MediaBox in small PDF',
+    );
+    expect(smallText.contains('owner@example.com'), isFalse);
+
+    final largeBytes = await InventoryLabelPdfService.buildLargeLabelPdf(
+      container: longBox,
+      items: twoHundredItems,
+      collectorHeaderRaw: 'owner@example.com',
+      includeValues: false,
+      overrideBrowseDemoMode: false,
+      compressPdf: false,
+    );
+    final largeText = latin1.decode(largeBytes);
+    expect(largeText.startsWith('%PDF'), isTrue);
+    expect(
+      RegExp(r'/MediaBox\s*\[\s*0(?:\.0+)?\s+0(?:\.0+)?\s+288(?:\.0+)?\s+432(?:\.0+)?\s*\]')
+          .hasMatch(largeText),
+      isTrue,
+      reason: 'Expected 288x432 MediaBox in large PDF',
+    );
+    final manifestLines = InventoryLabelPdfService.buildLargeManifestLines(
+      twoHundredItems,
+      includeValues: false,
+    );
+    expect(manifestLines.length, 17);
+    expect(
+      manifestLines.last,
+      '+ 184 more items -- scan QR for full live list',
+    );
+    expect(manifestLines.any((l) => l.startsWith('17.')), isFalse);
+    expect(manifestLines.any((l) => l.contains(r'$')), isFalse);
+
+    final pdfTokens = RegExp(r'\(([^()\\]*)\)')
+        .allMatches(largeText)
+        .map((m) => m.group(1)!)
+        .join(' ');
+    expect(pdfTokens.contains('My'), isTrue);
+    expect(pdfTokens.contains('Collection'), isTrue);
+    expect(pdfTokens.contains('184'), isTrue);
+    expect(pdfTokens.contains('more'), isTrue);
+    expect(pdfTokens.contains('items'), isTrue);
+    expect(pdfTokens.contains('17.'), isFalse);
+    expect(largeText.contains('owner@example.com'), isFalse);
+    expect(largeText.contains(r'$950'), isFalse);
+    expect(pdfTokens.contains(r'$'), isFalse);
+  });
+
+  test('T8: Canonical https://numista.ai QR default vs QA preview toggle', () {
+    final previewBase = Uri.parse('https://numista-vault--phys-inv-preview.web.app/?route=Inventory');
+    expect(
+      InventoryLabelPdfService.buildContainerQrUrl(
+        'BOX-001',
+        currentBaseUri: previewBase,
+      ),
+      'https://numista.ai/?route=Inventory&container=BOX-001',
+    );
+    expect(
+      InventoryLabelPdfService.buildContainerQrUrl(
+        'BOX-001',
+        usePreviewOriginForQa: true,
+        currentBaseUri: previewBase,
+      ),
+      'https://numista-vault--phys-inv-preview.web.app/?route=Inventory&container=BOX-001',
+    );
+  });
+
+  testWidgets('T9: Single-container QR deep-link isolation & Not Found state', (tester) async {
+    final store = _FakeInventoryDocStore();
+    final box1 = _sampleContainer(
+      id: 'BOX-001',
+      code: 'BOX-001',
+      name: 'Morgan Dollars Box #1',
+      storageLocation: 'Safe Box 1',
+      status: 'sealed',
+      sealSerial: 'SEAL-000105',
+    );
+    final box1Item = InventoryItemRecord.fromMap(
+      collection: 'coins',
+      id: 'c_box1',
+      data: {
+        'Year': '1899',
+        'Mint Mark': 'CC',
+        'Program/Series': 'Morgan Dollar',
+        'Quantity': 1,
+        'inventoried': true,
+        'inventoried_qty': 1,
+        'container_id': 'BOX-001',
+      },
+    );
+    final svc = PhysicalInventoryService(
+      store: store,
+      userDocPathProvider: () => 'users/owner@example.com',
+      displayNameProvider: () => 'Safe Manager',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PhysicalInventoryScreen(
+          initialContainerId: 'BOX-001',
+          service: svc,
+          initialSingleContainerLookupForTest: SingleContainerLookupResult(
+            found: true,
+            container: box1,
+            items: [box1Item],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('BOX-001'), findsWidgets);
+    expect(find.textContaining('Morgan Dollar'), findsWidgets);
+    expect(find.textContaining('Other Container Leak'), findsNothing);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PhysicalInventoryScreen(
+          initialContainerId: 'BOX-999',
+          service: svc,
+          initialSingleContainerLookupForTest:
+              const SingleContainerLookupResult.notFoundOrNotAllowed(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Container Not Found or Not Allowed'), findsOneWidget);
+    expect(find.text('Return to All Inventory'), findsOneWidget);
+  });
+
+  testWidgets('T10: 60+ typography (>=18px body, >=56px buttons), OrderedTraversalPolicy & 1.6x TextScaler zero overflow', (tester) async {
+    final store = _FakeInventoryDocStore();
+    final svc = PhysicalInventoryService(
+      store: store,
+      userDocPathProvider: () => 'users/owner@example.com',
+      displayNameProvider: () => 'Safe Manager',
+    );
+    final box = _sampleContainer();
+    final items = [
+      InventoryItemRecord.fromMap(
+        collection: 'coins',
+        id: 't10_item',
+        data: {
+          'Year': '1899',
+          'Mint Mark': 'CC',
+          'Denomination': 'Dollar',
+          'Program/Series': 'Morgan Dollar',
+          'Condition': 'MS-63',
+          'Quantity': 1,
+          'inventoried': false,
+        },
+      ),
+      InventoryItemRecord.fromMap(
+        collection: 'coins',
+        id: 't10_qty',
+        data: {
+          'Year': '1964',
+          'Mint Mark': 'D',
+          'Denomination': 'Half Dollar',
+          'Program/Series': 'Kennedy Half Dollar',
+          'Quantity': 5,
+          'inventoried': false,
+        },
+      ),
+    ];
+
+    final errors = <FlutterErrorDetails>[];
+    final prevOnError = FlutterError.onError;
+    FlutterError.onError = (details) => errors.add(details);
+    try {
+      for (final width in [1440.0, 1024.0, 390.0, 360.0]) {
+        await tester.binding.setSurfaceSize(Size(width, 900));
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MediaQuery(
+              data: MediaQueryData(
+                size: Size(width, 900),
+                textScaler: const TextScaler.linear(1.6),
+              ),
+              child: PhysicalInventoryScreen(
+                service: svc,
+                initialContainersForTest: [box],
+                initialItemsForTest: items,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byWidgetPredicate(
+            (w) =>
+                w is FocusTraversalGroup && w.policy is OrderedTraversalPolicy,
+          ),
+          findsWidgets,
+        );
+
+        final buttonFinder = find.widgetWithText(
+          ElevatedButton,
+          'Mark Inventoried (BOX-001)',
+        );
+        await tester.scrollUntilVisible(
+          buttonFinder,
+          250,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(buttonFinder, findsOneWidget);
+        expect(tester.getSize(buttonFinder).height, greaterThanOrEqualTo(56.0));
+
+        final textWidget = tester.widget<Text>(
+          find.textContaining('Morgan Dollar').first,
+        );
+        expect(textWidget.style?.fontSize ?? 0, greaterThanOrEqualTo(18.0));
+        await tester.drag(find.byType(CustomScrollView).first, const Offset(0, 1200));
+        await tester.pumpAndSettle();
+      }
+      expect(errors, isEmpty);
+    } finally {
+      FlutterError.onError = prevOnError;
+      await tester.binding.setSurfaceSize(null);
+    }
+  });
+}

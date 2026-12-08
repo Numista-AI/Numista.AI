@@ -25,7 +25,7 @@ import 'customer_service_screen.dart';
 import 'ai_chat_screen.dart';
 import '../utils/sold_item.dart';
 import 'admin_grade_flags_screen.dart';
-import 'supplies_screen.dart';
+import 'physical_inventory_screen.dart';
 import 'currency_collection_screen.dart';
 import 'welcome_screen.dart';  // for WelcomeScreen.pendingRoute
 import 'add_world_item_screen.dart';
@@ -95,6 +95,7 @@ class _BaseLayoutState extends State<BaseLayout> {
   String? _catalogInitialNacCode;
   String? _addCoinsInitialTabName;
   String? _programManagerInitialId;
+  String? _pendingInventoryContainerId;
   bool _isMorganPopoutOpen = false;
   bool _isMorganDocked = true;
   String? _popoutInitialQuery;
@@ -267,10 +268,13 @@ class _BaseLayoutState extends State<BaseLayout> {
     final cameFromChooser = MorganGreeter.lastActionFromChooser;
     MorganGreeter.lastActionFromChooser = false;
     final morganRoute = WelcomeScreen.pendingRoute;
+    final pendingContainerId = WelcomeScreen.pendingInventoryContainerId;
+    WelcomeScreen.pendingInventoryContainerId = null;
     if (morganRoute != null) {
       WelcomeScreen.pendingRoute = null;  // consume once
       final resolved = _resolveRouteAlias(morganRoute);
       _activeRoute = resolved;
+      _pendingInventoryContainerId = pendingContainerId;
       _addCoinsInitialTabName = WelcomeScreen.pendingTabName;
       WelcomeScreen.pendingTabName = null;
       _routeHistory
@@ -279,6 +283,12 @@ class _BaseLayoutState extends State<BaseLayout> {
           resolved,
           fromChooser: cameFromChooser,
         ));
+    } else if (pendingContainerId != null && pendingContainerId.isNotEmpty) {
+      _activeRoute = 'Inventory';
+      _pendingInventoryContainerId = pendingContainerId;
+      _routeHistory
+        ..clear()
+        ..addAll(AppHistoryHelper.buildInitialRouteHistory('Inventory'));
     }
 
     // Claim link (#/claim?t=TOKEN): after sign-in, open the Claim tab. The token stays in memory only.
@@ -682,7 +692,14 @@ class _BaseLayoutState extends State<BaseLayout> {
         return const SupportPortalScreen();
 
       case 'Inventory':
-        return const SuppliesScreen();
+        return PhysicalInventoryScreen(
+          initialContainerId: _pendingInventoryContainerId,
+          onClearInitialContainer: () {
+            if (_pendingInventoryContainerId != null && mounted) {
+              setState(() => _pendingInventoryContainerId = null);
+            }
+          },
+        );
       case 'Catalog of American Numismatics':
       case 'Coin Search':
         final catTab = _catalogInitialTab;

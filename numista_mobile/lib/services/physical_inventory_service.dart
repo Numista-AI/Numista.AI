@@ -1,0 +1,687 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import '../models/inventory_container_model.dart';
+import '../utils/inventory_label_sanitizer.dart';
+import 'auth_service.dart';
+
+class InventoryUndoSnapshot {
+  final String collection;
+  final String docId;
+  final String priorStorageLocation;
+  final bool priorInventoried;
+  final dynamic priorInventoriedAt;
+  final int priorInventoriedQty;
+  final String? priorContainerId;
+  final String? priorContainerCode;
+  final List<Map<String, dynamic>> priorAllocations;
+
+  const InventoryUndoSnapshot({
+    required this.collection,
+    required this.docId,
+    required this.priorStorageLocation,
+    required this.priorInventoried,
+    required this.priorInventoriedAt,
+    required this.priorInventoriedQty,
+    required this.priorContainerId,
+    required this.priorContainerCode,
+    required this.priorAllocations,
+  });
+}
+
+class ContainerMoveResult {
+  final int updatedCount;
+  final int skippedReadOnlyCount;
+  final int batchCount;
+
+  const ContainerMoveResult({
+    required this.updatedCount,
+    required this.skippedReadOnlyCount,
+    required this.batchCount,
+  });
+}
+
+class SingleContainerLookupResult {
+  final bool found;
+  final InventoryContainer? container;
+  final List<InventoryItemRecord> items;
+
+  const SingleContainerLookupResult({
+    required this.found,
+    required this.container,
+    required this.items,
+  });
+
+  const SingleContainerLookupResult.notFoundOrNotAllowed()
+      : found = false,
+        container = null,
+        items = const [];
+}
+
+class BatchUpdateOp {
+  final String collectionPath;
+  final String docId;
+  final Map<String, dynamic> data;
+
+  const BatchUpdateOp({
+    required this.collectionPath,
+    required this.docId,
+    required this.data,
+  });
+}
+
+/// Abstract document write/read boundary so unit tests can deterministically
+/// verify `.update()` vs `.add()` vs `.set()` and zero `.delete()` calls.
+abstract class InventoryDocStore {
+  Object serverTimestampSentinel();
+
+  Future<String> addDoc(String collectionPath, Map<String, dynamic> data);
+
+  Future<void> updateDoc(
+    String collectionPath,
+    String docId,
+    Map<String, dynamic> data,
+  );
+
+  Future<void> commitUpdateBatches(
+    List<BatchUpdateOp> ops, {
+    int maxOpsPerBatch = 400,
+  });
+
+  Future<SingleContainerLookupResult> fetchSingleContainerSnapshot({
+    required String userDocPath,
+    required String containerId,
+  });
+}
+
+class FirestoreInventoryDocStore implements InventoryDocStore {
+  final FirebaseFirestore _db;
+
+  FirestoreInventoryDocStore({FirebaseFirestore? firestore})
+      : _db = firestore ?? FirebaseFirestore.instance;
+
+  @override
+  Object serverTimestampSentinel() => FieldValue.serverTimestamp();
+
+  @override
+  Future<String> addDoc(String collectionPath, Map<String, dynamic> data) async {
+    final ref = await _db.collection(collectionPath).add(data);
+    return ref.id;
+  }
+
+  @override
+  Future<void> updateDoc(
+    String collectionPath,
+    String docId,
+    Map<String, dynamic> data,
+  ) {
+    return _db.collection(collectionPath).doc(docId).update(data);
+  }
+
+  @override
+  Future<void> commitUpdateBatches(
+    List<BatchUpdateOp> ops, {
+    int maxOpsPerBatch = 400,
+  }) async {
+    if (ops.isEmpty) return;
+    final limit = maxOpsPerBatch > 400 ? 400 : maxOpsPerBatch;
+    for (var i = 0; i < ops.length; i += limit) {
+      final slice = ops.sublist(
+        i,
+        (i + limit) > ops.length ? ops.length : i + limit,
+      );
+      final batch = _db.batch();
+      for (final op in slice) {
+        batch.update(_db.collection(op.collectionPath).doc(op.docId), op.data);
+      }
+      await batch.commit();
+    }
+  }
+
+  @override
+  Future<SingleContainerLookupResult> fetchSingleContainerSnapshot({
+    required String userDocPath,
+    required String containerId,
+  }) async {
+    final cleanId = containerId.trim();
+    if (cleanId.isEmpty || userDocPath.contains('unknown')) {
+      return const SingleContainerLookupResult.notFoundOrNotAllowed();
+    }
+    try {
+      final containerSnap = await _db
+          .collection('$userDocPath/inventory_containers')
+          .doc(cleanId)
+          .get();
+      if (!containerSnap.exists || containerSnap.data() == null) {
+        return const SingleContainerLookupResult.notFoundOrNotAllowed();
+      }
+      final container = InventoryContainer.fromMap(
+        containerSnap.id,
+        containerSnap.data()!,
+      );
+      final items = <InventoryItemRecord>[];
+      for (final sub in const ['coins', 'currency', 'world_items']) {
+        final qSnap = await _db
+            .collection('$userDocPath/$sub')
+            .where('container_id', isEqualTo: cleanId)
+            .get();
+        for (final doc in qSnap.docs) {
+          final rec = InventoryItemRecord.fromMap(
+            collection: sub,
+            id: doc.id,
+            data: doc.data(),
+          );
+          if (!rec.isVoided) {
+            items.add(rec);
+          }
+        }
+      }
+      items.sort((a, b) => a.title.compareTo(b.title));
+      return SingleContainerLookupResult(
+        found: true,
+        container: container,
+        items: items,
+      );
+    } catch (_) {
+      return const SingleContainerLookupResult.notFoundOrNotAllowed();
+    }
+  }
+}
+
+class PhysicalInventoryService {
+  static const int maxBatchOps = 400;
+
+  final InventoryDocStore _store;
+  final String Function() _userDocPathProvider;
+  final String? Function() _displayNameProvider;
+
+  PhysicalInventoryService({
+    InventoryDocStore? store,
+    String Function()? userDocPathProvider,
+    String? Function()? displayNameProvider,
+  })  : _store = store ?? FirestoreInventoryDocStore(),
+        _userDocPathProvider =
+            userDocPathProvider ?? (() => AuthService.userDocPath),
+        _displayNameProvider = displayNameProvider ??
+            (() => FirebaseAuth.instance.currentUser?.displayName);
+
+  String get _userDocPath => _userDocPathProvider();
+
+  String _collectionPath(String sub) => '$_userDocPath/$sub';
+
+  static String suggestNextSealSerial(Iterable<InventoryContainer> containers) {
+    var maxNumber = 0;
+    var bestPrefix = 'SEAL-';
+    var bestWidth = 6;
+    final regex = RegExp(r'^([A-Za-z-]+?)(\d+)$');
+
+    for (final c in containers) {
+      final candidates = <String?>[
+        c.sealSerial,
+        ...c.sealHistory.map((h) => h.sealSerial),
+        ...c.sealHistory.map((h) => h.priorSealSerial),
+      ];
+      for (final raw in candidates) {
+        final s = (raw ?? '').trim();
+        if (s.isEmpty) continue;
+        final m = regex.firstMatch(s);
+        if (m != null) {
+          final prefix = m.group(1)!;
+          final digits = m.group(2)!;
+          final val = int.tryParse(digits) ?? 0;
+          if (val >= maxNumber) {
+            maxNumber = val;
+            bestPrefix = prefix;
+            bestWidth = digits.length < 4 ? 6 : digits.length;
+          }
+        }
+      }
+    }
+
+    final nextVal = (maxNumber + 1).toString().padLeft(bestWidth, '0');
+    return '$bestPrefix$nextVal';
+  }
+
+  Future<InventoryContainer> createContainer({
+    required String code,
+    required String name,
+    required String type,
+    required String storageLocation,
+    String notes = '',
+  }) async {
+    final cleanCode = code.trim();
+    final cleanName = name.trim();
+    final cleanType = type.trim();
+    final cleanLoc = storageLocation.trim();
+    if (cleanCode.isEmpty || cleanName.isEmpty || cleanType.isEmpty) {
+      throw ArgumentError('Container code, name, and type are required.');
+    }
+    final ts = _store.serverTimestampSentinel();
+    final payload = <String, dynamic>{
+      'code': cleanCode,
+      'name': cleanName,
+      'type': cleanType,
+      'storage_location': cleanLoc,
+      'status': 'open',
+      'seal_serial': null,
+      'sealed_at': null,
+      'sealed_by': null,
+      'seal_history': <Map<String, dynamic>>[],
+      'notes': notes.trim(),
+      'created_at': ts,
+      'updated_at': ts,
+    };
+    final id = await _store.addDoc(_collectionPath('inventory_containers'), payload);
+    return InventoryContainer(
+      id: id,
+      code: cleanCode,
+      name: cleanName,
+      type: cleanType,
+      storageLocation: cleanLoc,
+      status: 'open',
+      sealHistory: const [],
+      notes: notes.trim(),
+    );
+  }
+
+  Future<InventoryUndoSnapshot> markItemInventoried({
+    required InventoryItemRecord item,
+    required InventoryContainer container,
+    int? foundQty,
+  }) async {
+    if (item.isReadOnly) {
+      throw StateError(
+        'Item ${item.id} is sold or pending transfer and is read-only.',
+      );
+    }
+    final qty = (foundQty ?? item.quantity).clamp(1, item.quantity);
+    final priorAllocs = item.allocations.map((e) => e.toMap()).toList();
+    final snapshot = InventoryUndoSnapshot(
+      collection: item.collection,
+      docId: item.id,
+      priorStorageLocation: item.storageLocation,
+      priorInventoried: item.inventoried,
+      priorInventoriedAt: item.data['inventoried_at'],
+      priorInventoriedQty: item.inventoriedQty,
+      priorContainerId: item.containerId,
+      priorContainerCode: item.containerCode,
+      priorAllocations: priorAllocs,
+    );
+
+    final updatedAllocs = List<Map<String, dynamic>>.from(
+      priorAllocs.where((a) => a['container_id'] != container.id),
+    )..add(
+        ContainerAllocation(
+          containerId: container.id,
+          containerCode: container.code,
+          qty: qty,
+          storageLocation: container.storageLocation,
+          at: DateTime.now().toUtc().toIso8601String(),
+        ).toMap(),
+      );
+
+    final ts = _store.serverTimestampSentinel();
+    await _store.updateDoc(_collectionPath(item.collection), item.id, {
+      'Storage Location': container.storageLocation,
+      'inventoried': true,
+      'inventoried_at': ts,
+      'inventoried_qty': qty,
+      'container_id': container.id,
+      'container_code': container.code,
+      'container_allocations': updatedAllocs,
+      'updated_at': ts,
+    });
+
+    return snapshot;
+  }
+
+  Future<void> unmarkItem({required InventoryItemRecord item}) async {
+    if (item.isReadOnly) {
+      throw StateError(
+        'Item ${item.id} is sold or pending transfer and is read-only.',
+      );
+    }
+    final ts = _store.serverTimestampSentinel();
+    await _store.updateDoc(_collectionPath(item.collection), item.id, {
+      'inventoried': false,
+      'inventoried_at': null,
+      'inventoried_qty': 0,
+      'container_id': null,
+      'container_code': null,
+      'container_allocations': <Map<String, dynamic>>[],
+      'updated_at': ts,
+    });
+  }
+
+  Future<void> undoItemCheckOff(InventoryUndoSnapshot snapshot) async {
+    final ts = _store.serverTimestampSentinel();
+    await _store.updateDoc(_collectionPath(snapshot.collection), snapshot.docId, {
+      'Storage Location': snapshot.priorStorageLocation,
+      'inventoried': snapshot.priorInventoried,
+      'inventoried_at': snapshot.priorInventoriedAt,
+      'inventoried_qty': snapshot.priorInventoriedQty,
+      'container_id': snapshot.priorContainerId,
+      'container_code': snapshot.priorContainerCode,
+      'container_allocations': snapshot.priorAllocations,
+      'updated_at': ts,
+    });
+  }
+
+  Future<String> quickAddCoin({
+    required InventoryContainer container,
+    required String year,
+    required String mintMark,
+    required String denomination,
+    required String programSeries,
+    String condition = 'Circulated',
+    int quantity = 1,
+    String cost = '',
+    String personalNotes = '',
+  }) async {
+    final qty = quantity < 1 ? 1 : quantity;
+    final ts = _store.serverTimestampSentinel();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final payload = <String, dynamic>{
+      'is_demo': false,
+      'is_demo_cleared': false,
+      'status': 'active',
+      'transferStatus': 'none',
+      'cpg_retail': 0.0,
+      'estimated_value': 0.0,
+      'AI Estimated Value': 'Pending',
+      'valuation_source': 'inventory_quick_add_pending',
+      'added_via_inventory': true,
+      'needs_valuation': true,
+      'needs_photo': true,
+      'inventoried': true,
+      'inventoried_at': ts,
+      'inventoried_qty': qty,
+      'container_id': container.id,
+      'container_code': container.code,
+      'container_allocations': [
+        ContainerAllocation(
+          containerId: container.id,
+          containerCode: container.code,
+          qty: qty,
+          storageLocation: container.storageLocation,
+          at: nowIso,
+        ).toMap(),
+      ],
+      'Year': year.trim(),
+      'Mint Mark': mintMark.trim().toUpperCase(),
+      'Denomination': denomination.trim(),
+      'Program/Series': programSeries.trim(),
+      'Condition': condition.trim().isEmpty ? 'Circulated' : condition.trim(),
+      'Quantity': qty,
+      'Cost': cost.trim(),
+      'Personal Notes': personalNotes.trim(),
+      'Storage Location': container.storageLocation,
+      'created_at': ts,
+      'updated_at': ts,
+    };
+    return _store.addDoc(_collectionPath('coins'), payload);
+  }
+
+  Future<String> quickAddCurrency({
+    required InventoryContainer container,
+    required String year,
+    required String denomination,
+    required String description,
+    String condition = 'Circulated',
+    int quantity = 1,
+    String cost = '',
+    String personalNotes = '',
+  }) async {
+    final qty = quantity < 1 ? 1 : quantity;
+    final ts = _store.serverTimestampSentinel();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final payload = <String, dynamic>{
+      'status': 'active',
+      'transferStatus': 'none',
+      'cpg_retail': 0.0,
+      'estimated_value': 0.0,
+      'AI Estimated Value': 'Pending',
+      'valuation_source': 'inventory_quick_add_pending',
+      'added_via_inventory': true,
+      'needs_valuation': true,
+      'needs_photo': true,
+      'inventoried': true,
+      'inventoried_at': ts,
+      'inventoried_qty': qty,
+      'container_id': container.id,
+      'container_code': container.code,
+      'container_allocations': [
+        ContainerAllocation(
+          containerId: container.id,
+          containerCode: container.code,
+          qty: qty,
+          storageLocation: container.storageLocation,
+          at: nowIso,
+        ).toMap(),
+      ],
+      'Year': year.trim(),
+      'Denomination': denomination.trim(),
+      'Description': description.trim(),
+      'Condition': condition.trim().isEmpty ? 'Circulated' : condition.trim(),
+      'Quantity': qty,
+      'Cost': cost.trim(),
+      'Personal Notes': personalNotes.trim(),
+      'Storage Location': container.storageLocation,
+      'created_at': ts,
+      'updated_at': ts,
+    };
+    return _store.addDoc(_collectionPath('currency'), payload);
+  }
+
+  /// Soft-void Undo for a mistyped Quick-Add item (never calls `.delete()`).
+  Future<void> voidQuickAddedItem({
+    required String collection,
+    required String docId,
+  }) async {
+    final ts = _store.serverTimestampSentinel();
+    await _store.updateDoc(_collectionPath(collection), docId, {
+      'status': 'voided',
+      'inventoried': false,
+      'inventoried_qty': 0,
+      'container_id': null,
+      'container_code': null,
+      'container_allocations': <Map<String, dynamic>>[],
+      'updated_at': ts,
+    });
+  }
+
+  Future<ContainerMoveResult> moveContainer({
+    required InventoryContainer container,
+    required String newStorageLocation,
+    required List<InventoryItemRecord> containerItems,
+  }) async {
+    final cleanLoc = newStorageLocation.trim();
+    if (cleanLoc.isEmpty) {
+      throw ArgumentError('New storage location is required.');
+    }
+    final ts = _store.serverTimestampSentinel();
+    await _store.updateDoc(
+      _collectionPath('inventory_containers'),
+      container.id,
+      {
+        'storage_location': cleanLoc,
+        'updated_at': ts,
+      },
+    );
+
+    final ops = <BatchUpdateOp>[];
+    var skipped = 0;
+    for (final item in containerItems) {
+      if (item.isVoided) continue;
+      if (item.isReadOnly) {
+        skipped++;
+        continue;
+      }
+      ops.add(
+        BatchUpdateOp(
+          collectionPath: _collectionPath(item.collection),
+          docId: item.id,
+          data: {
+            'Storage Location': cleanLoc,
+            'updated_at': ts,
+          },
+        ),
+      );
+    }
+
+    await _store.commitUpdateBatches(ops, maxOpsPerBatch: maxBatchOps);
+    final batchCount = ops.isEmpty ? 0 : ((ops.length - 1) ~/ maxBatchOps) + 1;
+    return ContainerMoveResult(
+      updatedCount: ops.length,
+      skippedReadOnlyCount: skipped,
+      batchCount: batchCount,
+    );
+  }
+
+  Future<InventoryContainer> sealContainer({
+    required InventoryContainer container,
+    required String sealSerial,
+    String? newStorageLocation,
+    String? sealedByRaw,
+    String note = '',
+  }) async {
+    final cleanSerial = sealSerial.trim();
+    if (cleanSerial.isEmpty) {
+      throw ArgumentError('Tamper-evident seal serial is required.');
+    }
+    final loc = (newStorageLocation ?? container.storageLocation).trim();
+    final safeSealedBy =
+        sanitizeCollectorHeaderLabel(sealedByRaw ?? _displayNameProvider());
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final newEntry = SealHistoryEntry(
+      action: 'sealed',
+      sealSerial: cleanSerial,
+      priorSealSerial: container.sealSerial,
+      storageLocation: loc,
+      at: nowIso,
+      note: note.trim(),
+    );
+    final updatedHistory = [...container.sealHistory, newEntry];
+    final ts = _store.serverTimestampSentinel();
+    await _store.updateDoc(
+      _collectionPath('inventory_containers'),
+      container.id,
+      {
+        'status': 'sealed',
+        'seal_serial': cleanSerial,
+        'sealed_at': ts,
+        'sealed_by': safeSealedBy,
+        'storage_location': loc,
+        'seal_history': updatedHistory.map((e) => e.toMap()).toList(),
+        'updated_at': ts,
+      },
+    );
+    return container.copyWith(
+      status: 'sealed',
+      sealSerial: cleanSerial,
+      sealedAt: nowIso,
+      sealedBy: safeSealedBy,
+      storageLocation: loc,
+      sealHistory: updatedHistory,
+    );
+  }
+
+  Future<InventoryContainer> reopenContainer({
+    required InventoryContainer container,
+    String note = 'Seal broken to reopen',
+  }) async {
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final newEntry = SealHistoryEntry(
+      action: 'seal_broken_reopened',
+      sealSerial: null,
+      priorSealSerial: container.sealSerial,
+      storageLocation: container.storageLocation,
+      at: nowIso,
+      note: note.trim(),
+    );
+    final updatedHistory = [...container.sealHistory, newEntry];
+    final ts = _store.serverTimestampSentinel();
+    await _store.updateDoc(
+      _collectionPath('inventory_containers'),
+      container.id,
+      {
+        'status': 'open',
+        'seal_serial': null,
+        'seal_history': updatedHistory.map((e) => e.toMap()).toList(),
+        'updated_at': ts,
+      },
+    );
+    return InventoryContainer(
+      id: container.id,
+      code: container.code,
+      name: container.name,
+      type: container.type,
+      storageLocation: container.storageLocation,
+      status: 'open',
+      sealSerial: null,
+      sealedAt: container.sealedAt,
+      sealedBy: container.sealedBy,
+      sealHistory: updatedHistory,
+      notes: container.notes,
+      createdAt: container.createdAt,
+      updatedAt: container.updatedAt,
+    );
+  }
+
+  Future<SingleContainerLookupResult> fetchSingleContainerSnapshot(
+    String containerId,
+  ) {
+    return _store.fetchSingleContainerSnapshot(
+      userDocPath: _userDocPath,
+      containerId: containerId,
+    );
+  }
+
+  static String _csvCell(String raw) {
+    final escaped = raw.replaceAll('"', '""');
+    if (escaped.contains(',') ||
+        escaped.contains('"') ||
+        escaped.contains('\n') ||
+        escaped.contains('\r')) {
+      return '"$escaped"';
+    }
+    return escaped;
+  }
+
+  static String buildContainerManifestCsv(
+    InventoryContainer container,
+    List<InventoryItemRecord> items,
+  ) {
+    final sb = StringBuffer();
+    sb.writeln(
+      'Code,Name,Storage Location,Seal Serial,Collection,Year,Mint,Denomination,Series/Description,Condition,Qty,Inventoried Qty,Notes',
+    );
+    for (final item in items) {
+      if (item.isVoided) continue;
+      final d = item.data;
+      final yr = (d['Year'] ?? '').toString();
+      final mint = (d['Mint Mark'] ?? '').toString();
+      final denom = (d['Denomination'] ?? '').toString();
+      final seriesOrDesc =
+          (d['Program/Series'] ?? d['Description'] ?? d['Title'] ?? '').toString();
+      final cond = (d['Condition'] ?? '').toString();
+      final notes = (d['Personal Notes'] ?? '').toString();
+      final row = [
+        container.code,
+        container.name,
+        container.storageLocation,
+        container.sealSerial ?? '',
+        item.collection,
+        yr,
+        mint,
+        denom,
+        seriesOrDesc,
+        cond,
+        item.quantity.toString(),
+        item.inventoriedQty.toString(),
+        notes,
+      ].map(_csvCell).join(',');
+      sb.writeln(row);
+    }
+    return sb.toString();
+  }
+}

@@ -82,7 +82,7 @@ class CollectionStatsService {
   /// Non-destructive read fallback: classifies whether a doc in users/{uid}/coins
   /// belongs to coin counts/melt math vs legacy misfiled currency/world_items (AI-3 / AI-4).
   static bool isOwnedCoinOrSetDoc(Map<String, dynamic> d) {
-    if (isSoldItem(d)) return false;
+    if (isSoldItem(d) || isVoidedItem(d)) return false;
     final itemType = (d['item_type'] ?? d['Item Type'] ?? '').toString().toLowerCase().trim();
     if (d['is_supply'] == true || itemType == 'supply') return false;
     if (nonCoinItemTypes.contains(itemType)) return false;
@@ -114,7 +114,7 @@ class CollectionStatsService {
 
     for (int i = 0; i < coinsDocs.length; i++) {
       final d = coinsDocs[i];
-      if (isSoldItem(d)) continue;
+      if (isSoldItem(d) || isVoidedItem(d)) continue;
       final itemType = (d['item_type'] ?? d['Item Type'] ?? '').toString().toLowerCase().trim();
       if (d['is_supply'] == true || itemType == 'supply') {
         supplyCount++;
@@ -133,8 +133,10 @@ class CollectionStatsService {
       coinOnlyIds.add((d['id'] ?? 'c_$i').toString());
     }
 
+    final activeCurrencyCount =
+        currencyDocs.where((d) => !isSoldItem(d) && !isVoidedItem(d)).length;
     final expansion = expandCollection(coinOnlyDocs, coinOnlyIds);
-    final currencyCount = currencyDocs.length + fallbackCurrency;
+    final currencyCount = activeCurrencyCount + fallbackCurrency;
     final otherItemsCount = worldDocsCount + fallbackWorld + supplyCount;
     final totalOwnedItems = ownedCoinLots + currencyCount + otherItemsCount;
 
@@ -184,8 +186,10 @@ class CollectionStatsService {
 
     final db = FirebaseFirestore.instance;
     final allSnap = await db.collection(AuthService.coinsPath).get();  // no .limit(500)
-    // R3: Sold items keep their doc but are not part of the owned collection.
-    final liveDocs = allSnap.docs.where((d) => !isSoldItem(d.data())).toList();
+    // R3: Sold & soft-voided items keep their doc but are not part of the owned collection.
+    final liveDocs = allSnap.docs
+        .where((d) => !isSoldItem(d.data()) && !isVoidedItem(d.data()))
+        .toList();
 
     // Build expansion-aware counts
     final docs = liveDocs.map((d) => d.data()).toList();
@@ -259,9 +263,9 @@ class CollectionStatsService {
   static bool isTransferredItem(Map<String, dynamic> data) =>
       (data['transferStatus'] ?? '').toString() == 'transferred';
 
-  /// Sold, supply, and transferred items are left out of owned counts and value.
+  /// Sold, voided, supply, and transferred items are left out of owned counts and value.
   static bool isExcludedFromOwnedTotals(Map<String, dynamic> data) {
-    if (isSoldItem(data)) return true;
+    if (isSoldItem(data) || isVoidedItem(data)) return true;
     if (isTransferredItem(data)) return true;
     final itemType = itemTypeOf(data);
     if (data['is_supply'] == true || itemType == 'supply') return true;

@@ -235,6 +235,20 @@ Future<void> main() async {
   if (uri.queryParameters.containsKey('route') && uri.queryParameters['route']!.isNotEmpty) {
     WelcomeScreen.pendingRoute = uri.queryParameters['route'];
   }
+  String? containerDeepLink = uri.queryParameters['container'];
+  if ((containerDeepLink == null || containerDeepLink.trim().isEmpty) &&
+      uri.fragment.contains('container=')) {
+    final fragPath =
+        uri.fragment.startsWith('/') ? uri.fragment : '/${uri.fragment}';
+    containerDeepLink = Uri.tryParse(fragPath)?.queryParameters['container'];
+  }
+  if (containerDeepLink != null && containerDeepLink.trim().isNotEmpty) {
+    WelcomeScreen.pendingInventoryContainerId = containerDeepLink.trim();
+    if (WelcomeScreen.pendingRoute == null ||
+        WelcomeScreen.pendingRoute!.trim().isEmpty) {
+      WelcomeScreen.pendingRoute = 'Inventory';
+    }
+  }
 
   // ITEM 10: kApiBaseUrl guard — prevents silent empty-URL HTTP calls.
   // This is a compile-time const so it will never be empty in production,

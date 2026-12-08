@@ -8,6 +8,7 @@ import '../services/guest_seed_service.dart';
 import '../services/currency_image_service.dart';
 import '../services/collection_stats_service.dart';
 import '../utils/collection_item_labels.dart';
+import '../utils/sold_item.dart';
 
 /// ─────────────────────────────────────────────────────────────────────────────
 ///  CurrencyCollectionScreen
@@ -144,6 +145,7 @@ class _CurrencyCollectionScreenState extends State<CurrencyCollectionScreen> {
           .snapshots()
           .listen((snap) {
         _currencyNotes = snap.docs
+            .where((d) => !isVoidedItem(d.data()))
             .map((d) => {'id': d.id, '_storage': 'currency', ...d.data()})
             .toList();
         _currencySeen = true;
@@ -495,6 +497,8 @@ class _NoteCard extends StatelessWidget {
     final cond    = (note['Condition'] ?? '').toString();
     final cost    = (note['Cost'] ?? '').toString();
     final refNo   = (note['Personal Ref #'] ?? '').toString();
+    final storageLoc = (note['Storage Location'] ?? '').toString().trim();
+    final isInv = note['inventoried'] == true;
     final imgObv  = (note['image_url_obverse'] ?? '').toString();
     // Some records have Description in the Year field — validate year before displaying
     final isValidYear = yr.isNotEmpty && yr.length <= 8 && !yr.startsWith(r'$');
@@ -592,6 +596,15 @@ class _NoteCard extends StatelessWidget {
                           SizedBox(width: 6),
                         if (cond.isNotEmpty)
                           _chip(cond, kSubtext),
+                        if (isInv || storageLoc.isNotEmpty) ...[
+                          SizedBox(width: 6),
+                          _chip(
+                            storageLoc.isNotEmpty
+                                ? 'Loc: $storageLoc'
+                                : 'Inventoried',
+                            Color(0xFF10B981),
+                          ),
+                        ],
                         Spacer(),
                         if (cost.isNotEmpty && cost != r'$0.00')
                           Text(cost,
@@ -680,6 +693,9 @@ class NoteDetailDialog extends StatelessWidget {
     final series     = (note['Series/Issuer'] ?? '').toString();
     final pNotes     = (note['Personal Notes'] ?? '').toString();
     final refNo      = (note['Personal Ref #'] ?? '').toString();
+    final storageLoc = (note['Storage Location'] ?? '').toString().trim();
+    final containerCode = (note['container_code'] ?? '').toString().trim();
+    final isInv      = note['inventoried'] == true;
     final sourceFile = (note['source_file'] ?? '').toString();
     final imgObv     = (note['image_url_obverse'] ?? '').toString();
     final imgRev     = (note['image_url_reverse'] ?? '').toString();
@@ -785,6 +801,18 @@ class NoteDetailDialog extends StatelessWidget {
                           _infoChip('Purchased', purchDate, kText, kSurface, kBorder),
                         if (series.isNotEmpty)
                           _infoChip('Series', series, kText, kSurface, kBorder),
+                        if (storageLoc.isNotEmpty)
+                          _infoChip('Storage Location', storageLoc, kGreen, kSurface, kBorder),
+                        if (isInv)
+                          _infoChip(
+                            'Inventory',
+                            containerCode.isNotEmpty
+                                ? 'Inventoried ($containerCode)'
+                                : 'Inventoried',
+                            kGreen,
+                            kSurface,
+                            kBorder,
+                          ),
                       ],
                     ),
 

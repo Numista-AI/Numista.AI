@@ -4,3 +4,8 @@ bool isSoldItem(Map<String, dynamic> data) => data['status']?.toString() == 'sol
 
 /// Free-tier overflow lock set by the server after a claim or a downgrade.
 bool isLockedItem(Map<String, dynamic> data) => data['locked_pending_upgrade'] == true;
+
+/// Soft-voided Quick-Add items (status == "voided") are kept for audit safety
+/// and excluded from owned views and dashboard totals.
+bool isVoidedItem(Map<String, dynamic> data) =>
+    (data['status'] ?? '').toString().toLowerCase().trim() == 'voided';
