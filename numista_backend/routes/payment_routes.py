@@ -201,14 +201,16 @@ async def api_stripe_checkout(
 
         ent_snap = db.collection("entitlements").document(user_uid).get()
         ent_d = (ent_snap.to_dict() or {}) if ent_snap.exists else {}
-        if ent_d.get("stripe_subscription_id"):
+        existing_tier = str(ent_d.get("stripe_tier") or "").strip().lower()
+        if ent_d.get("stripe_subscription_id") or existing_tier in ("pro", "numismatist", "dealer", "estate"):
             profile, _ = load_entitlement_profile(db, user_uid, user_email, with_auth_facts=False)
             if profile.get("subscription_status") in ("active", "trialing", "past_due"):
                 raise HTTPException(
                     status_code=409,
                     detail={
                         "error": "already_subscribed",
-                        "message": "You already have a plan. To change it, cancel in Manage Billing; you can choose a new plan when the current period ends.",
+                        "current_tier": existing_tier or str(profile.get("stripe_tier") or ""),
+                        "message": "You already have an active paid plan. Open Settings -> Manage Subscription & Receipts to change or cancel your plan.",
                     },
                 )
 
