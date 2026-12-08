@@ -126,37 +126,43 @@ class PublicInfoShell extends StatelessWidget {
                     }
                   },
                 ),
-                const SizedBox(width: 8),
-                InkWell(
-                  onTap: () {
-                    AuthGate.navigateTo(context);
-                  },
-                  borderRadius: BorderRadius.circular(8),
-                  child: Row(
-                    children: [
-                      Image.asset(
-                        'assets/logo_owl.png',
-                        height: 36,
-                        errorBuilder: (ctx, err, st) => const Icon(
-                          Icons.account_balance_rounded,
-                          color: _bronze,
-                          size: 32,
+                const SizedBox(width: 4),
+                Expanded(
+                  child: InkWell(
+                    onTap: () {
+                      AuthGate.navigateTo(context);
+                    },
+                    borderRadius: BorderRadius.circular(8),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Image.asset(
+                          'assets/logo_owl.png',
+                          height: 36,
+                          errorBuilder: (ctx, err, st) => const Icon(
+                            Icons.account_balance_rounded,
+                            color: _bronze,
+                            size: 32,
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      const Text(
-                        'NUMISTA.AI',
-                        style: TextStyle(
-                          color: _text,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 1.2,
+                        const SizedBox(width: 8),
+                        const Flexible(
+                          child: Text(
+                            'NUMISTA.AI',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: _text,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 1.2,
+                            ),
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
-                const Spacer(),
+                const SizedBox(width: 8),
                 if (isSignedIn)
                   ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(
@@ -606,12 +612,17 @@ class _PricingViewState extends State<_PricingView> {
     required bool isStatusLoading,
     required bool isFoundingBeta,
     required bool isLifetime,
+    required bool hasActiveSub,
+    required bool isCurrentPlan,
+    required bool isLifetimeCard,
     required String signedOutLabel,
     required String eligibleLabel,
   }) {
     if (!_isSignedIn) return signedOutLabel;
     if (isStatusLoading) return 'Checking account...';
     if (isLifetime) return 'Included with Lifetime';
+    if (!isLifetimeCard && isCurrentPlan) return 'Current Plan';
+    if (!isLifetimeCard && hasActiveSub) return 'Manage Subscription & Receipts';
     if (isFoundingBeta && !widget.allowFoundingBetaPurchase) {
       return 'Included with Founding Beta';
     }
@@ -620,11 +631,17 @@ class _PricingViewState extends State<_PricingView> {
 
   VoidCallback? _paidCtaOnPressed({
     required bool canCheckout,
+    required bool hasActiveSub,
+    required bool isCurrentPlan,
     required String tier,
     required bool isLifetime,
   }) {
     if (!_isSignedIn) {
       return () => AuthGate.navigateTo(context, initialAuthTab: 1);
+    }
+    if (!isLifetime && isCurrentPlan) return null;
+    if (!isLifetime && hasActiveSub) {
+      return _submitting ? null : _handleManageBilling;
     }
     if (!canCheckout) return null;
     return () => _handleCheckout(tier: tier, isLifetime: isLifetime);
@@ -637,9 +654,12 @@ class _PricingViewState extends State<_PricingView> {
     }
     final blockedByBeta =
         _status != null && _status!.isFoundingBeta && !widget.allowFoundingBetaPurchase;
+    final blockedByActiveSub =
+        !isLifetime && _status != null && _status!.hasActiveRecurringSubscription;
     if (_statusState != _PricingStatusState.loaded ||
         _status == null ||
         blockedByBeta ||
+        blockedByActiveSub ||
         _status!.lifetimeFamilyEstate) {
       return;
     }
@@ -713,6 +733,9 @@ class _PricingViewState extends State<_PricingView> {
         _isSignedIn && _statusState == _PricingStatusState.loaded && _status != null;
     final isFoundingBeta = isStatusLoaded && _status!.isFoundingBeta;
     final isLifetime = isStatusLoaded && _status!.lifetimeFamilyEstate;
+    final hasActiveSub =
+        isStatusLoaded && !isLifetime && _status!.hasActiveRecurringSubscription;
+    final activeTier = hasActiveSub ? _status!.normalizedTier : '';
     final isBlockedByOwnership =
         isLifetime || (isFoundingBeta && !widget.allowFoundingBetaPurchase);
     final hasPaidOrLifetime =
@@ -740,6 +763,52 @@ class _PricingViewState extends State<_PricingView> {
           style: TextStyle(color: Color(0xFF475569), fontSize: 15, height: 1.5),
         ),
         const SizedBox(height: 20),
+
+        // Active Paid Subscription Banner (R5-07: prevent duplicate subscriptions)
+        if (_isSignedIn && hasActiveSub) ...[
+          Container(
+            key: const Key('pricing_active_sub_banner'),
+            width: double.infinity,
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: const Color(0xFFECFDF5),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFF059669)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Current Plan: ${_status!.planDisplayName}',
+                  style: const TextStyle(
+                    color: Color(0xFF065F46),
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '${_status!.planLimitsSummary}. To switch plans, update your payment method, view invoices, or cancel, open Manage Subscription & Receipts.',
+                  style: const TextStyle(color: Color(0xFF065F46), fontSize: 13.5, height: 1.5),
+                ),
+                const SizedBox(height: 12),
+                ElevatedButton.icon(
+                  key: const Key('pricing_banner_manage_billing_btn'),
+                  onPressed: _submitting ? null : _handleManageBilling,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF065F46),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  icon: const Icon(Icons.receipt_long_outlined, size: 18),
+                  label: const Text('Manage Subscription & Receipts'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
+        ],
 
         // Founding Beta Banner (R5-01 / R5-05)
         if (_isSignedIn && isFoundingBeta) ...[
@@ -855,7 +924,7 @@ class _PricingViewState extends State<_PricingView> {
                 key: const Key('pricing_manage_billing_btn'),
                 onPressed: _submitting ? null : _handleManageBilling,
                 icon: const Icon(Icons.manage_accounts_outlined, size: 16),
-                label: const Text('Manage Billing'),
+                label: const Text('Manage Subscription & Receipts'),
               ),
           ],
         ),
@@ -1008,16 +1077,23 @@ class _PricingViewState extends State<_PricingView> {
             '100 items in your vault',
             '25 AI deep dives / day · 15 invoice scans / day',
           ],
+          isCurrentPlan: activeTier == 'pro',
+          currentBadgeKey: const Key('current_plan_badge_pro'),
           ctaKey: const Key('plan_cta_pro'),
           ctaLabel: _paidCtaLabel(
             isStatusLoading: isStatusLoading,
             isFoundingBeta: isFoundingBeta,
             isLifetime: isLifetime,
+            hasActiveSub: hasActiveSub,
+            isCurrentPlan: activeTier == 'pro',
+            isLifetimeCard: false,
             signedOutLabel: 'Sign in to Subscribe',
             eligibleLabel: 'Subscribe',
           ),
           onPressed: _paidCtaOnPressed(
             canCheckout: canCheckout,
+            hasActiveSub: hasActiveSub,
+            isCurrentPlan: activeTier == 'pro',
             tier: 'pro',
             isLifetime: false,
           ),
@@ -1038,16 +1114,23 @@ class _PricingViewState extends State<_PricingView> {
             '249 items in your vault',
             '50 AI deep dives / day · 30 invoice scans / day',
           ],
+          isCurrentPlan: activeTier == 'numismatist',
+          currentBadgeKey: const Key('current_plan_badge_numismatist'),
           ctaKey: const Key('plan_cta_numismatist'),
           ctaLabel: _paidCtaLabel(
             isStatusLoading: isStatusLoading,
             isFoundingBeta: isFoundingBeta,
             isLifetime: isLifetime,
+            hasActiveSub: hasActiveSub,
+            isCurrentPlan: activeTier == 'numismatist',
+            isLifetimeCard: false,
             signedOutLabel: 'Sign in to Subscribe',
             eligibleLabel: 'Subscribe',
           ),
           onPressed: _paidCtaOnPressed(
             canCheckout: canCheckout,
+            hasActiveSub: hasActiveSub,
+            isCurrentPlan: activeTier == 'numismatist',
             tier: 'numismatist',
             isLifetime: false,
           ),
@@ -1068,16 +1151,23 @@ class _PricingViewState extends State<_PricingView> {
             '500 items in your vault',
             '100 AI deep dives / day · 50 invoice scans / day',
           ],
+          isCurrentPlan: activeTier == 'dealer',
+          currentBadgeKey: const Key('current_plan_badge_dealer'),
           ctaKey: const Key('plan_cta_dealer'),
           ctaLabel: _paidCtaLabel(
             isStatusLoading: isStatusLoading,
             isFoundingBeta: isFoundingBeta,
             isLifetime: isLifetime,
+            hasActiveSub: hasActiveSub,
+            isCurrentPlan: activeTier == 'dealer',
+            isLifetimeCard: false,
             signedOutLabel: 'Sign in to Subscribe',
             eligibleLabel: 'Subscribe',
           ),
           onPressed: _paidCtaOnPressed(
             canCheckout: canCheckout,
+            hasActiveSub: hasActiveSub,
+            isCurrentPlan: activeTier == 'dealer',
             tier: 'dealer',
             isLifetime: false,
           ),
@@ -1101,16 +1191,23 @@ class _PricingViewState extends State<_PricingView> {
                 ? 'Legal Estate Suite is included with your Founding Beta membership (not part of standalone Gold)'
                 : 'Legal Estate Suite is not included in Gold (included with Lifetime Family Estate and Founding Beta)',
           ],
+          isCurrentPlan: activeTier == 'estate',
+          currentBadgeKey: const Key('current_plan_badge_estate'),
           ctaKey: const Key('plan_cta_estate'),
           ctaLabel: _paidCtaLabel(
             isStatusLoading: isStatusLoading,
             isFoundingBeta: isFoundingBeta,
             isLifetime: isLifetime,
+            hasActiveSub: hasActiveSub,
+            isCurrentPlan: activeTier == 'estate',
+            isLifetimeCard: false,
             signedOutLabel: 'Sign in to Subscribe',
             eligibleLabel: 'Subscribe',
           ),
           onPressed: _paidCtaOnPressed(
             canCheckout: canCheckout,
+            hasActiveSub: hasActiveSub,
+            isCurrentPlan: activeTier == 'estate',
             tier: 'estate',
             isLifetime: false,
           ),
@@ -1129,16 +1226,23 @@ class _PricingViewState extends State<_PricingView> {
             'Unlimited items forever + full Legal Estate Suite (PDF reports, fiduciary custody, spot checks)',
             'Good standing rule: Open accounts in good standing can keep updating Estate Plans.',
           ],
+          isCurrentPlan: isLifetime,
+          currentBadgeKey: const Key('current_plan_badge_family_estate'),
           ctaKey: const Key('plan_cta_family_estate'),
           ctaLabel: _paidCtaLabel(
             isStatusLoading: isStatusLoading,
             isFoundingBeta: isFoundingBeta,
             isLifetime: isLifetime,
+            hasActiveSub: hasActiveSub,
+            isCurrentPlan: isLifetime,
+            isLifetimeCard: true,
             signedOutLabel: 'Sign in to Buy',
             eligibleLabel: r'Buy Lifetime ($500.00)',
           ),
           onPressed: _paidCtaOnPressed(
             canCheckout: canCheckout,
+            hasActiveSub: hasActiveSub,
+            isCurrentPlan: isLifetime,
             tier: 'family_estate',
             isLifetime: true,
           ),
@@ -1185,49 +1289,83 @@ class _PricingViewState extends State<_PricingView> {
     required Key ctaKey,
     required String ctaLabel,
     required VoidCallback? onPressed,
+    bool isCurrentPlan = false,
+    Key? currentBadgeKey,
   }) {
-    return _contentCard(
+    final card = _contentCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF8C7355).withAlpha(22),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: const Color(0xFF8C7355).withAlpha(90)),
-                ),
-                child: Text(
-                  badge,
-                  style: const TextStyle(
-                    color: Color(0xFF8C7355),
-                    fontWeight: FontWeight.bold,
-                    fontSize: 11,
-                    letterSpacing: 0.9,
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF8C7355).withAlpha(22),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: const Color(0xFF8C7355).withAlpha(90)),
+                  ),
+                  child: Text(
+                    badge,
+                    style: const TextStyle(
+                      color: Color(0xFF8C7355),
+                      fontWeight: FontWeight.bold,
+                      fontSize: 11,
+                      letterSpacing: 0.9,
+                    ),
                   ),
                 ),
-              ),
-              const Spacer(),
+                Text(
+                  priceText,
+                  style: const TextStyle(
+                    color: Color(0xFF0F172A),
+                    fontSize: 20,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 10,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
               Text(
-                priceText,
+                displayName,
                 style: const TextStyle(
                   color: Color(0xFF0F172A),
                   fontSize: 20,
-                  fontWeight: FontWeight.w900,
+                  fontWeight: FontWeight.bold,
                 ),
               ),
+              if (isCurrentPlan)
+                Container(
+                  key: currentBadgeKey,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFECFDF5),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: const Color(0xFF059669)),
+                  ),
+                  child: const Text(
+                    'CURRENT PLAN',
+                    style: TextStyle(
+                      color: Color(0xFF065F46),
+                      fontWeight: FontWeight.w800,
+                      fontSize: 11,
+                      letterSpacing: 0.8,
+                    ),
+                  ),
+                ),
             ],
-          ),
-          const SizedBox(height: 12),
-          Text(
-            displayName,
-            style: const TextStyle(
-              color: Color(0xFF0F172A),
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-            ),
           ),
           if (promoNote != null) ...[
             const SizedBox(height: 6),
@@ -1262,6 +1400,14 @@ class _PricingViewState extends State<_PricingView> {
           ),
         ],
       ),
+    );
+    if (!isCurrentPlan) return card;
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFF059669), width: 2),
+      ),
+      child: card,
     );
   }
 }

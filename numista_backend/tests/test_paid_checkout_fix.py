@@ -387,3 +387,27 @@ def test_GEM_polish_4_analytics_free_monthly_cap_10():
         assert "10" in detail["message"]
     finally:
         app.dependency_overrides.clear()
+
+
+# ── R5-07: Active subscriber cannot create duplicate subscription (409) ──────
+
+def test_R5_07_active_platinum_blocks_duplicate_checkout_409(monkeypatch):
+    fdb = _FakeDB({
+        "entitlements/uid_test_buyer": {"stripe_tier": "dealer", "stripe_customer_id": "cus_plat_1"},
+        "users/uid_test_buyer": {"stripe_tier": "dealer", "subscription_status": "active"},
+    })
+    client, app = _payment_client(fdb)
+    monkeypatch.setenv("STRIPE_EXPECTED_MODE", "test")
+    try:
+        with patch.object(payment_routes, "db", fdb), \
+             patch.object(payment_routes.stripe, "api_key", "sk_test_fake"), \
+             patch("routes.payment_routes.stripe.checkout.Session.create") as spy:
+            r = client.post("/api/stripe/create-checkout-session", json={"tier": "dealer", "interval": "month"})
+        assert r.status_code == 409
+        detail = r.json()["detail"]
+        assert detail["error"] == "already_subscribed"
+        assert detail["current_tier"] == "dealer"
+        assert "Manage Subscription & Receipts" in detail["message"]
+        spy.assert_not_called()
+    finally:
+        app.dependency_overrides.clear()

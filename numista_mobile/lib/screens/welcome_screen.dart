@@ -17,6 +17,9 @@ class WelcomeScreen extends StatefulWidget {
   static String? pendingRoute;
   static String? pendingTabName;
   static bool pendingShowChooser = false;
+  /// R5-08: Captures Stripe Checkout return status ('success' | 'cancel') from
+  /// initial URL before BaseLayout syncs browser history to ?route=Settings.
+  static String? pendingStripeStatus;
 
   @visibleForTesting
   final bool? initialShowSubMenu;

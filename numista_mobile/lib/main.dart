@@ -241,10 +241,20 @@ Future<void> main() async {
   } else if (qRouteRaw.isNotEmpty) {
     WelcomeScreen.pendingRoute = qRouteRaw;
   }
-  // GEM Polish #1: Handle #/settings?stripe=success|cancel return from Stripe Checkout
+  // GEM Polish #1 + R5-08: Handle #/settings?stripe=success|cancel return from Stripe Checkout
+  // Capture stripe status before BaseLayout rewrites browser history to ?route=Settings.
+  final directStripeStatus = (uri.queryParameters['stripe'] ?? '').trim().toLowerCase();
+  if (directStripeStatus == 'success' || directStripeStatus == 'cancel') {
+    WelcomeScreen.pendingStripeStatus = directStripeStatus;
+  }
   final frag = uri.fragment.trim();
   if (frag.startsWith('/settings') || frag.startsWith('settings')) {
     WelcomeScreen.pendingRoute = 'Settings & Backup';
+    final fragUri = Uri.tryParse(frag);
+    final fragStripeStatus = (fragUri?.queryParameters['stripe'] ?? '').trim().toLowerCase();
+    if (fragStripeStatus == 'success' || fragStripeStatus == 'cancel') {
+      WelcomeScreen.pendingStripeStatus = fragStripeStatus;
+    }
   }
 
   // ITEM 10: kApiBaseUrl guard — prevents silent empty-URL HTTP calls.

@@ -56,14 +56,61 @@ class SubscriptionStatusSnapshot {
     this.coinLimit,
   });
 
-  bool get isFoundingBeta => foundingBeta || stripeTier == 'founding_beta';
+  static const Set<String> recurringPaidTiers = {'pro', 'numismatist', 'dealer', 'estate'};
+
+  String get normalizedTier => stripeTier.trim().toLowerCase();
+
+  bool get isFoundingBeta => foundingBeta || normalizedTier == 'founding_beta';
 
   bool get hasPaidSubscription =>
-      stripeTier != 'free' &&
-      stripeTier != 'founding_beta' &&
+      normalizedTier != 'free' &&
+      normalizedTier != 'founding_beta' &&
       (subscriptionStatus == 'active' ||
           subscriptionStatus == 'trialing' ||
           subscriptionStatus == 'past_due');
+
+  /// True only when the user holds an active recurring Stripe plan
+  /// (Copper, Silver, Platinum, or Gold). Excludes legacy non-Stripe tiers
+  /// such as 'sovereign' and one-time Lifetime.
+  bool get hasActiveRecurringSubscription =>
+      recurringPaidTiers.contains(normalizedTier) &&
+      (subscriptionStatus == 'active' ||
+          subscriptionStatus == 'trialing' ||
+          subscriptionStatus == 'past_due');
+
+  String get planDisplayName {
+    if (lifetimeFamilyEstate) return 'Lifetime Family Estate';
+    switch (normalizedTier) {
+      case 'pro':
+        return 'Copper';
+      case 'numismatist':
+        return 'Silver';
+      case 'dealer':
+        return 'Platinum';
+      case 'estate':
+        return 'Gold';
+      default:
+        return isFoundingBeta ? 'Founding Beta' : 'Starter';
+    }
+  }
+
+  String get planLimitsSummary {
+    if (lifetimeFamilyEstate || isFoundingBeta) {
+      return 'Unlimited items · Legal Estate Suite';
+    }
+    switch (normalizedTier) {
+      case 'pro':
+        return 'Up to 100 items · 25 AI deep dives/day · 15 invoice scans/day';
+      case 'numismatist':
+        return 'Up to 249 items · 50 AI deep dives/day · 30 invoice scans/day';
+      case 'dealer':
+        return 'Up to 500 items · 100 AI deep dives/day · 50 invoice scans/day';
+      case 'estate':
+        return 'Unlimited items · 500 AI deep dives/day · 250 invoice scans/day';
+      default:
+        return 'Free — up to 10 items · 3 AI deep dives/day · 1 invoice scan/day';
+    }
+  }
 }
 
 class StripeService {

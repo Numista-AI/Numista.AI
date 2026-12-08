@@ -89,7 +89,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Current Plan: Founding Beta (Unlimited + Estate)'), findsOneWidget);
+    expect(find.text('Current Plan: Founding Beta (Unlimited items · Legal Estate Suite)'), findsOneWidget);
     expect(find.text('Compare Plans & Upgrade'), findsOneWidget);
     expect(find.text('Manage Subscription & Receipts'), findsOneWidget);
     expect(find.text('View all plans, vault limits, pricing, and upgrade options'), findsOneWidget);
@@ -344,5 +344,129 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('CHRISTMAS2026 Holiday Sale'), findsOneWidget);
     expect(find.textContaining('Excluded from CHRISTMAS2026 50% off launch sale'), findsOneWidget);
+  });
+
+  testWidgets('R5-07: Active Platinum subscriber sees Current Plan disabled on Platinum and Manage Subscription & Receipts on other paid tiers (no duplicate Subscribe)', (tester) async {
+    tester.view.physicalSize = const Size(1280, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    var checkoutCalls = 0;
+    var portalCalls = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PublicInfoShell(
+          targetRoute: '/pricing',
+          isSignedInOverride: true,
+          uidOverride: 'uid_active_platinum',
+          nowUtcOverride: PublicInfoShell.christmasStartUtc.subtract(const Duration(days: 7)),
+          statusFetcherOverride: (_) async => const SubscriptionStatusSnapshot(
+            stripeTier: 'dealer',
+            subscriptionStatus: 'active',
+            foundingBeta: false,
+            hasBillingAccount: true,
+            coinLimit: 500,
+          ),
+          checkoutStarterOverride: ({required String tier, String interval = 'month', String? promoCode}) async {
+            checkoutCalls++;
+            return const CheckoutLaunchResult(ok: true, statusCode: 200);
+          },
+          portalResultStarterOverride: () async {
+            portalCalls++;
+            return const CustomerPortalResult(opened: true, hasBillingAccount: true);
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Active-sub banner shown with Platinum limits & Manage Subscription & Receipts button
+    expect(find.byKey(const Key('pricing_active_sub_banner')), findsOneWidget);
+    expect(find.text('Current Plan: Platinum'), findsOneWidget);
+    expect(find.byKey(const Key('current_plan_badge_dealer')), findsOneWidget);
+    expect(find.text('CURRENT PLAN'), findsOneWidget);
+
+    // Zero "Subscribe" buttons offered to an active subscriber
+    expect(find.text('Subscribe'), findsNothing);
+
+    // Platinum CTA is labeled "Current Plan" and disabled
+    final platBtn = tester.widget<ElevatedButton>(find.byKey(const Key('plan_cta_dealer')));
+    expect(platBtn.onPressed, isNull);
+    expect(find.descendant(of: find.byKey(const Key('plan_cta_dealer')), matching: find.text('Current Plan')), findsOneWidget);
+
+    // Other recurring tiers route to Manage Subscription & Receipts (Customer Portal), never checkout
+    for (final otherKey in const ['plan_cta_pro', 'plan_cta_numismatist', 'plan_cta_estate']) {
+      expect(
+        find.descendant(of: find.byKey(Key(otherKey)), matching: find.text('Manage Subscription & Receipts')),
+        findsOneWidget,
+      );
+    }
+
+    await tester.tap(find.byKey(const Key('plan_cta_estate')));
+    await tester.pumpAndSettle();
+    expect(portalCalls, 1);
+    expect(checkoutCalls, 0);
+
+    // Mobile 390x844 layout check: zero RenderFlex overflow on active Platinum subscriber
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('R5-08: SettingsPlanBillingCard shows clear in-app checkout success confirmation and plan limits for Platinum, Copper, Silver, Gold, Starter', (tester) async {
+    tester.view.physicalSize = const Size(1280, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: SettingsPlanBillingCard(
+              initialStripeStatusOverride: 'success',
+              statusFetcherOverride: (_) async => const SubscriptionStatusSnapshot(
+                stripeTier: 'dealer',
+                subscriptionStatus: 'active',
+                foundingBeta: false,
+                hasBillingAccount: true,
+                coinLimit: 500,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('checkout_success_banner')), findsOneWidget);
+    expect(find.text("You're now on Platinum!"), findsOneWidget);
+    expect(
+      find.text('Current Plan: Platinum (Up to 500 items · 100 AI deep dives/day · 50 invoice scans/day)'),
+      findsOneWidget,
+    );
+
+    // Dismissing the banner clears it cleanly
+    await tester.tap(find.byKey(const Key('checkout_banner_dismiss_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('checkout_success_banner')), findsNothing);
+
+    // Verify Copper, Silver, Gold, Starter limits formatting
+    expect(
+      const SubscriptionStatusSnapshot(stripeTier: 'pro').planLimitsSummary,
+      contains('Up to 100 items'),
+    );
+    expect(
+      const SubscriptionStatusSnapshot(stripeTier: 'numismatist').planLimitsSummary,
+      contains('Up to 249 items'),
+    );
+    expect(
+      const SubscriptionStatusSnapshot(stripeTier: 'estate').planLimitsSummary,
+      contains('Unlimited items'),
+    );
+    expect(
+      const SubscriptionStatusSnapshot(stripeTier: 'free').planLimitsSummary,
+      contains('up to 10 items'),
+    );
   });
 }

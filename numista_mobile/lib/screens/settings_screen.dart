@@ -15,6 +15,7 @@ import '../services/inspector_service.dart';
 import '../services/valuation_mode_service.dart';
 import '../services/stripe_service.dart';
 import 'public_info_screens.dart';
+import 'welcome_screen.dart';
 
 import '../services/epn_service.dart';
 import '../services/theme_provider.dart';
@@ -70,40 +71,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _desktopHotkeysEnabled = true;
   bool _microscopeEnabled = false;
   String _defaultCollectionView = 'All';
-  String? _stripeReturnStatus;
-
-  static String? _extractStripeStatus(Uri uri) {
-    final direct = uri.queryParameters['stripe'];
-    if (direct != null && direct.isNotEmpty) return direct;
-    if (uri.fragment.contains('stripe=')) {
-      final fragUri = Uri.tryParse(uri.fragment);
-      final fragVal = fragUri?.queryParameters['stripe'];
-      if (fragVal != null && fragVal.isNotEmpty) return fragVal;
-    }
-    return null;
-  }
+  String? _initialStripeReturnStatus;
 
   @override
   void initState() {
     super.initState();
     DisplayPreferencesService.instance.ensureLoaded();
-    _stripeReturnStatus = _extractStripeStatus(Uri.base);
-    if (_stripeReturnStatus == 'success' || _stripeReturnStatus == 'cancel') {
-      final statusVal = _stripeReturnStatus;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              statusVal == 'success'
-                  ? 'Checkout complete! Your plan access is updating.'
-                  : 'Checkout canceled. No charges were made.',
-            ),
-            duration: const Duration(seconds: 5),
-          ),
-        );
-      });
-    }
+    _initialStripeReturnStatus =
+        WelcomeScreen.pendingStripeStatus ?? SettingsPlanBillingCard.extractStripeStatus(Uri.base);
+    WelcomeScreen.pendingStripeStatus = null;
     if (widget.testSkipInitialLoad) {
       _isLoading = false;
       return;
@@ -230,6 +206,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 8),
           Text('Manage your account preferences and export data.', style: TextStyle(color: descColor, fontSize: 14)),
+          if (_initialStripeReturnStatus == 'success' || _initialStripeReturnStatus == 'cancel') ...[
+            const SizedBox(height: 20),
+            SettingsPlanBillingCard(
+              key: const Key('settings_top_checkout_return_card'),
+              initialStripeStatusOverride: _initialStripeReturnStatus,
+              statusFetcherOverride: widget.statusFetcherOverride,
+              portalStarterOverride: widget.portalStarterOverride,
+              onOpenPricingOverride: widget.onOpenPricingOverride,
+            ),
+          ],
           const SizedBox(height: 32),
           
           // ── Morgan Settings Section ───────────────────────────────────
@@ -540,12 +526,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
 
-          const SizedBox(height: 16),
-          SettingsPlanBillingCard(
-            statusFetcherOverride: widget.statusFetcherOverride,
-            portalStarterOverride: widget.portalStarterOverride,
-            onOpenPricingOverride: widget.onOpenPricingOverride,
-          ),
+          if (_initialStripeReturnStatus != 'success' && _initialStripeReturnStatus != 'cancel') ...[
+            const SizedBox(height: 16),
+            SettingsPlanBillingCard(
+              statusFetcherOverride: widget.statusFetcherOverride,
+              portalStarterOverride: widget.portalStarterOverride,
+              onOpenPricingOverride: widget.onOpenPricingOverride,
+            ),
+          ],
  
           // ── Developer & Auditing Tools ─────────────────────────────────────
           const SizedBox(height: 32),
@@ -3147,12 +3135,26 @@ class SettingsPlanBillingCard extends StatefulWidget {
   final Future<CustomerPortalResult> Function()? portalStarterOverride;
   @visibleForTesting
   final VoidCallback? onOpenPricingOverride;
+  @visibleForTesting
+  final String? initialStripeStatusOverride;
+
+  static String? extractStripeStatus(Uri uri) {
+    final direct = (uri.queryParameters['stripe'] ?? '').trim().toLowerCase();
+    if (direct == 'success' || direct == 'cancel') return direct;
+    if (uri.fragment.contains('stripe=')) {
+      final fragUri = Uri.tryParse(uri.fragment);
+      final fragVal = (fragUri?.queryParameters['stripe'] ?? '').trim().toLowerCase();
+      if (fragVal == 'success' || fragVal == 'cancel') return fragVal;
+    }
+    return null;
+  }
 
   const SettingsPlanBillingCard({
     super.key,
     this.statusFetcherOverride,
     this.portalStarterOverride,
     this.onOpenPricingOverride,
+    this.initialStripeStatusOverride,
   });
 
   @override
@@ -3162,10 +3164,16 @@ class SettingsPlanBillingCard extends StatefulWidget {
 class _SettingsPlanBillingCardState extends State<SettingsPlanBillingCard> {
   SubscriptionStatusSnapshot? _subscriptionStatus;
   bool _openingBillingPortal = false;
+  String? _stripeReturnStatus;
+  bool _retriedAfterSuccess = false;
 
   @override
   void initState() {
     super.initState();
+    _stripeReturnStatus = widget.initialStripeStatusOverride ??
+        WelcomeScreen.pendingStripeStatus ??
+        SettingsPlanBillingCard.extractStripeStatus(Uri.base);
+    WelcomeScreen.pendingStripeStatus = null;
     _loadStatus();
   }
 
@@ -3184,6 +3192,17 @@ class _SettingsPlanBillingCardState extends State<SettingsPlanBillingCard> {
       final snap = await fetcher(uid);
       if (mounted && snap != null) {
         setState(() => _subscriptionStatus = snap);
+        // R5-08: If Stripe redirected before webhook finished writing, retry once.
+        if (_stripeReturnStatus == 'success' &&
+            !_retriedAfterSuccess &&
+            !snap.hasPaidSubscription &&
+            !snap.lifetimeFamilyEstate &&
+            widget.statusFetcherOverride == null) {
+          _retriedAfterSuccess = true;
+          Future<void>.delayed(const Duration(seconds: 2), () {
+            if (mounted) _loadStatus();
+          });
+        }
       }
     } catch (_) {}
   }
@@ -3191,20 +3210,96 @@ class _SettingsPlanBillingCardState extends State<SettingsPlanBillingCard> {
   String _currentPlanSummaryLabel() {
     final s = _subscriptionStatus;
     if (s == null) return 'Account Plan & Billing';
-    if (s.lifetimeFamilyEstate) return 'Current Plan: Lifetime Family Estate';
-    if (s.isFoundingBeta) return 'Current Plan: Founding Beta (Unlimited + Estate)';
-    switch (s.stripeTier.toLowerCase()) {
-      case 'pro':
-        return 'Current Plan: Copper';
-      case 'numismatist':
-        return 'Current Plan: Silver';
-      case 'dealer':
-        return 'Current Plan: Platinum';
-      case 'estate':
-        return 'Current Plan: Gold';
-      default:
-        return 'Current Plan: Starter (Free — up to 10 items)';
+    if (s.lifetimeFamilyEstate) {
+      return 'Current Plan: ${s.planDisplayName} (${s.planLimitsSummary})';
     }
+    if (s.isFoundingBeta && s.hasActiveRecurringSubscription) {
+      return 'Current Plan: ${s.planDisplayName} + Founding Beta (Unlimited items · Legal Estate Suite)';
+    }
+    if (s.isFoundingBeta) {
+      return 'Current Plan: Founding Beta (Unlimited items · Legal Estate Suite)';
+    }
+    return 'Current Plan: ${s.planDisplayName} (${s.planLimitsSummary})';
+  }
+
+  Widget _buildStripeReturnBanner() {
+    if (_stripeReturnStatus != 'success' && _stripeReturnStatus != 'cancel') {
+      return const SizedBox.shrink();
+    }
+    final isSuccess = _stripeReturnStatus == 'success';
+    final s = _subscriptionStatus;
+    final String title;
+    final String subtitle;
+    if (isSuccess) {
+      if (s != null && (s.hasPaidSubscription || s.lifetimeFamilyEstate)) {
+        title = "You're now on ${s.planDisplayName}!";
+        subtitle = '${s.planLimitsSummary}. Your subscription is active.';
+      } else {
+        title = 'Checkout complete!';
+        subtitle = 'Confirming your new plan access now...';
+      }
+    } else {
+      title = 'Checkout canceled';
+      subtitle = 'No charges were made. You can choose a plan anytime.';
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Container(
+        key: Key(isSuccess ? 'checkout_success_banner' : 'checkout_cancel_banner'),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: isSuccess ? const Color(0xFFECFDF5) : const Color(0xFFF8FAFC),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: isSuccess ? const Color(0xFF059669) : const Color(0xFFCBD5E1),
+          ),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              isSuccess ? Icons.check_circle_outline_rounded : Icons.info_outline_rounded,
+              color: isSuccess ? const Color(0xFF059669) : const Color(0xFF475569),
+              size: 22,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      color: isSuccess ? const Color(0xFF065F46) : const Color(0xFF0F172A),
+                      fontWeight: FontWeight.w800,
+                      fontSize: 15,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      color: isSuccess ? const Color(0xFF065F46) : const Color(0xFF475569),
+                      fontSize: 13,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              key: const Key('checkout_banner_dismiss_btn'),
+              icon: const Icon(Icons.close, size: 18),
+              tooltip: 'Dismiss',
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              onPressed: () => setState(() => _stripeReturnStatus = null),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _openPricingPage() {
@@ -3297,6 +3392,7 @@ class _SettingsPlanBillingCardState extends State<SettingsPlanBillingCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          _buildStripeReturnBanner(),
           Row(
             children: [
               Icon(Icons.workspace_premium_outlined,
