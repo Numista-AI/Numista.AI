@@ -20,6 +20,7 @@ import '../utils/slot_resolver.dart';
 import '../services/display_preferences_service.dart';
 import '../services/morgan_test_harness.dart';
 import '../services/stt_voice_service.dart';
+import '../widgets/morgan_intro_video.dart';
 import '../widgets/morgan_owl_avatar.dart';
 
 class HomeDashboard extends StatefulWidget {
@@ -391,6 +392,13 @@ class _HomeDashboardState extends State<HomeDashboard> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (GuestSeedService.isBrowseDemoMode) ...[
+                      const MorganIntroVideo(
+                        surface: MorganIntroVideoSurface.demoVault,
+                        variant: MorganIntroVideoVariant.compact,
+                      ),
+                      const SizedBox(height: 16),
+                    ],
                     if (isNativePhone) ...[
                       ElevatedButton.icon(
                         onPressed: widget.onAddCoin,

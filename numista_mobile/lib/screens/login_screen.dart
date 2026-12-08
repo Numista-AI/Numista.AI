@@ -13,6 +13,7 @@ import 'privacy_screen.dart';
 import 'terms_screen.dart';
 import 'public_info_screens.dart';
 import '../widgets/auth_gate.dart';
+import '../widgets/morgan_intro_video.dart';
 import '../widgets/morgan_owl_avatar.dart';
 import '../theme/numista_theme.dart';
 
@@ -53,6 +54,8 @@ class _LoginScreenState extends State<LoginScreen>
   final List<String> _pinDigits = List.filled(6, '');
   bool _pinBoxVisible = false;
   final FocusNode _pinKeyboardFocus = FocusNode();
+  final FocusNode _emailCreateFocus = FocusNode();
+  final GlobalKey _authFormKey = GlobalKey();
 
   void _onKeypadDigit(String d) {
     // Re-request focus so physical keyboard continues to work after on-screen keypad tap
@@ -121,7 +124,31 @@ class _LoginScreenState extends State<LoginScreen>
     _pinCreateCtrl.dispose();
     _resetEmailCtrl.dispose();
     _pinKeyboardFocus.dispose();
+    _emailCreateFocus.dispose();
     super.dispose();
+  }
+
+  void _openFreeSignup() {
+    setState(() {
+      _showResetForm = false;
+      _error = null;
+      _successMsg = null;
+    });
+    if (_tabCtrl.index != 1) {
+      _tabCtrl.animateTo(1);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = _authFormKey.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOut,
+        );
+      }
+      _emailCreateFocus.requestFocus();
+    });
   }
 
   // ─── Actions ─────────────────────────────────────────────────────────────
@@ -257,6 +284,7 @@ class _LoginScreenState extends State<LoginScreen>
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 440),
                           child: Container(
+                            key: _authFormKey,
                             padding: const EdgeInsets.all(24),
                             decoration: BoxDecoration(
                               color: _surface,
@@ -361,8 +389,20 @@ class _LoginScreenState extends State<LoginScreen>
                       ),
                     ),
 
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
+                      child: MorganIntroVideo(
+                        surface: MorganIntroVideoSurface.landing,
+                        variant: MorganIntroVideoVariant.inline,
+                        maxWidth: 220,
+                        centered: true,
+                        onStartFree: _openFreeSignup,
+                      ),
+                    ),
+
                     // ── Auth form ──────────────────────────────────────────
                     Padding(
+                      key: _authFormKey,
                       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
                       child: _showResetForm ? _buildResetForm() : _buildAuthForm(),
                     ),
@@ -470,6 +510,16 @@ class _LoginScreenState extends State<LoginScreen>
                 ],
               ),
             )),
+
+            Center(
+              child: MorganIntroVideo(
+                surface: MorganIntroVideoSurface.landing,
+                variant: MorganIntroVideoVariant.inline,
+                maxWidth: 220,
+                centered: true,
+                onStartFree: _openFreeSignup,
+              ),
+            ),
 
             const SizedBox(height: 32),
 
@@ -788,7 +838,7 @@ class _LoginScreenState extends State<LoginScreen>
           const SizedBox(height: 10),
           _label('Email Address'),
           const SizedBox(height: 6),
-          _textField(controller: _emailCreateCtrl, hint: 'your@email.com', keyboardType: TextInputType.emailAddress, autofillHints: const [AutofillHints.username, AutofillHints.email]),
+          _textField(controller: _emailCreateCtrl, hint: 'your@email.com', keyboardType: TextInputType.emailAddress, focusNode: _emailCreateFocus, autofillHints: const [AutofillHints.username, AutofillHints.email]),
           const SizedBox(height: 10),
           _label(_usePasswordCreate ? 'Choose a Password' : 'Choose a 6-Digit PIN'),
           const SizedBox(height: 6),
@@ -1047,10 +1097,11 @@ class _LoginScreenState extends State<LoginScreen>
   Widget _label(String text) => Text(text,
       style: const TextStyle(color: _sub, fontSize: NumistaTheme.textBodySm, fontWeight: FontWeight.w600, letterSpacing: 0.5));
 
-  Widget _textField({required TextEditingController controller, required String hint, TextInputType? keyboardType, List<String>? autofillHints}) =>
+  Widget _textField({required TextEditingController controller, required String hint, TextInputType? keyboardType, FocusNode? focusNode, List<String>? autofillHints}) =>
       TextField(
         controller: controller,
         keyboardType: keyboardType,
+        focusNode: focusNode,
         autofillHints: autofillHints,
         style: const TextStyle(color: _text, fontSize: 14),
         decoration: InputDecoration(
