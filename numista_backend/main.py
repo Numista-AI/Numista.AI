@@ -43,7 +43,71 @@ from services.mint_helpers import (
 from services.document_classifier_service import classify_document_bytes
 from services.us_mint_catalog_service import enrich_us_mint_item, expand_us_mint_truncation
 from set_pricing import get_set_valuation
-from tier_gatekeeper import check_and_enforce_coin_limit
+from tier_gatekeeper import (
+    AuthFactsUnavailable,
+    TIER_DISPLAY_NAMES,
+    check_and_enforce_coin_limit,
+    check_and_increment_daily_usage,
+    effective_limit,
+    get_user_tier,
+    load_entitlement_profile,
+)
+
+
+def _enforce_tier_daily_limit(
+    caller_uid: str,
+    email: Optional[str],
+    feature_type: str,
+    *,
+    is_admin: bool = False,
+) -> None:
+    """Enforce per-tier daily AI allowances (deepdive / invoice_scan) via tier_gatekeeper."""
+    if is_admin:
+        return
+    try:
+        allowed = check_and_increment_daily_usage(caller_uid, feature_type, email=email)
+    except AuthFactsUnavailable:
+        raise HTTPException(status_code=503, detail="Account check unavailable, try again")
+    if allowed:
+        return
+    tier = "free"
+    limit: Optional[int] = None
+    try:
+        profile, ent = load_entitlement_profile(
+            db,
+            caller_uid if caller_uid and "@" not in caller_uid else None,
+            email,
+            with_auth_facts=bool(caller_uid and "@" not in caller_uid),
+        )
+        tier = get_user_tier(profile)
+        limit = effective_limit(profile, ent, time.time(), item=feature_type)
+    except Exception:
+        pass
+    display_tier = TIER_DISPLAY_NAMES.get(tier, tier.replace("_", " ").title())
+    if feature_type == "deepdive":
+        msg = (
+            f"You've reached today's {limit} AI deep-dive limit on your {display_tier} plan. "
+            "Upgrade for more daily deep dives."
+            if limit is not None
+            else "You've reached today's AI deep-dive limit. Upgrade for more daily deep dives."
+        )
+    else:
+        msg = (
+            f"You've reached today's {limit} invoice scan limit on your {display_tier} plan. "
+            "Upgrade to scan more invoices today."
+            if limit is not None
+            else "You've reached today's invoice scan limit. Upgrade to scan more invoices today."
+        )
+    raise HTTPException(
+        status_code=429,
+        detail={
+            "error": "daily_limit_exceeded",
+            "feature": feature_type,
+            "tier": tier,
+            "limit": limit,
+            "message": msg,
+        },
+    )
 from services.denomination_normalizer import normalize_denomination, normalize_coin_fields
 from services.email_service import send_welcome_email
 from wishlist_email_service import (
@@ -2046,6 +2110,13 @@ async def process_invoice(
         if user_email.strip().lower() != caller_email and user_email.strip() != caller_uid:
             raise HTTPException(status_code=403, detail="Forbidden")
 
+    _enforce_tier_daily_limit(
+        caller_uid or caller_email,
+        caller_email or user_email,
+        "invoice_scan",
+        is_admin=bool(_user.get("admin") or is_dev_guest),
+    )
+
     contents = await file.read()
     
     # 1. Document AI Extraction (Standard Form Parser)
@@ -3219,8 +3290,8 @@ async def deep_dive(request: DeepDiveRequest, authorization: str = Header(None))
         caller_uid = (decoded_token.get("uid") or owner_key).strip()
         is_admin = decoded_token.get("admin") is True
 
-        # G0-5: Blocking Rate Cap on Morgan chat turns (30/user/day, fail-closed, admin exempt)
-        _check_and_increment_rate_cap(caller_uid, "deep_dive", 30, is_admin=is_admin)
+        # Tier-aware daily deep-dive cap (Free 3 / Copper 25 / Silver 50 / Platinum 100 / Gold 500 / Beta 1500; admin exempt)
+        _enforce_tier_daily_limit(caller_uid, owner_key, "deepdive", is_admin=is_admin)
 
         # Log mismatch if body email disagrees with token owner
         if request.user_email and request.user_email.strip().lower() != owner_key:
@@ -8195,6 +8266,13 @@ async def import_process(
     session_snap = session_ref.get()
     if not session_snap.exists:
         raise HTTPException(status_code=404, detail="Session not found")
+
+    _enforce_tier_daily_limit(
+        caller_uid or caller_email,
+        caller_email or user_email,
+        "invoice_scan",
+        is_admin=bool(_user.get("admin") or is_dev_guest),
+    )
 
     session_ref.update({"status": "processing"})
     background_tasks.add_task(_execute_import_process_worker, user_email, session_id, mask_pii)

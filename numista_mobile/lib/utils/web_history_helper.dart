@@ -65,6 +65,18 @@ class AppHistoryHelper {
     }
   }
 
+  /// Pushes a raw path/query URL (e.g. '/pricing') onto browser history.
+  static void pushRawUrl(String url) {
+    testHistoryRecorder?.call(url, false);
+    impl.pushWebHistoryState(url);
+  }
+
+  /// Replaces the current browser history entry with a raw path/query URL.
+  static void replaceRawUrl(String url) {
+    testHistoryRecorder?.call(url, true);
+    impl.replaceWebHistoryState(url);
+  }
+
   /// Registers a browser `popstate` listener and returns a disposer callback.
   static VoidCallback addPopStateListener(VoidCallback onPopState) {
     return impl.addWebPopStateListener(onPopState);

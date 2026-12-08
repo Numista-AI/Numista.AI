@@ -21,6 +21,20 @@ class CheckoutLaunchResult {
   });
 }
 
+class CustomerPortalResult {
+  final bool opened;
+  final bool hasBillingAccount;
+  final String? portalUrl;
+  final String? errorMessage;
+
+  const CustomerPortalResult({
+    required this.opened,
+    required this.hasBillingAccount,
+    this.portalUrl,
+    this.errorMessage,
+  });
+}
+
 class SubscriptionStatusSnapshot {
   final String stripeTier;
   final String subscriptionStatus;
@@ -28,6 +42,7 @@ class SubscriptionStatusSnapshot {
   final bool unlimited;
   final bool estateAccess;
   final bool lifetimeFamilyEstate;
+  final bool hasBillingAccount;
   final int? coinLimit;
 
   const SubscriptionStatusSnapshot({
@@ -37,6 +52,7 @@ class SubscriptionStatusSnapshot {
     this.unlimited = false,
     this.estateAccess = false,
     this.lifetimeFamilyEstate = false,
+    this.hasBillingAccount = false,
     this.coinLimit,
   });
 
@@ -196,6 +212,7 @@ class StripeService {
         unlimited: data['unlimited'] == true,
         estateAccess: data['estate_access'] == true,
         lifetimeFamilyEstate: data['lifetime_family_estate'] == true,
+        hasBillingAccount: data['has_billing_account'] == true,
         coinLimit: rawLimit is num ? rawLimit.toInt() : null,
       );
     } catch (e) {
@@ -204,32 +221,87 @@ class StripeService {
     }
   }
 
-  /// Launches Stripe Customer Portal for self-serve payment method and subscription management.
-  /// The server reads the user from the Bearer token — the user_email query param is NOT sent
-  /// to prevent the IDOR where any signed-in user could manage another user's billing.
-  static Future<bool> launchCustomerPortal({http.Client? client}) async {
+  /// Opens the Stripe Customer Portal and returns structured status distinguishing
+  /// expected `no_billing_account` (HTTP 200 has_billing_account=false or legacy 404)
+  /// from real server/network errors (403/502/exception).
+  static Future<CustomerPortalResult> openCustomerPortal({http.Client? client}) async {
     try {
       final response = await HttpAuthClient.post(
         Uri.parse('$_baseUrl/api/stripe/create-customer-portal'),
         client: client,
       );
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final urlString = data['portal_url'] as String?;
+      Map<String, dynamic>? decoded;
+      try {
+        final raw = jsonDecode(response.body);
+        if (raw is Map) {
+          decoded = Map<String, dynamic>.from(raw);
+        }
+      } catch (_) {}
+
+      if (response.statusCode == 200 && decoded != null) {
+        if (decoded['has_billing_account'] == false ||
+            decoded['status'] == 'no_billing_account') {
+          return CustomerPortalResult(
+            opened: false,
+            hasBillingAccount: false,
+            errorMessage: decoded['message']?.toString() ??
+                "You don't have a billing account yet. Choose a plan to start a subscription.",
+          );
+        }
+        final urlString = decoded['portal_url'] as String?;
         if (urlString != null && urlString.isNotEmpty) {
           final uri = Uri.parse(urlString);
           if (await canLaunchUrl(uri)) {
             await launchUrl(uri, mode: LaunchMode.externalApplication);
-            return true;
+            return CustomerPortalResult(
+              opened: true,
+              hasBillingAccount: true,
+              portalUrl: urlString,
+            );
           }
+          return CustomerPortalResult(
+            opened: false,
+            hasBillingAccount: true,
+            portalUrl: urlString,
+            errorMessage: 'Unable to open Stripe billing portal in this browser.',
+          );
         }
       }
-      return false;
+
+      if (response.statusCode == 404) {
+        final detail = decoded?['detail'];
+        final errCode = detail is Map ? detail['error']?.toString() : null;
+        if (errCode == null || errCode == 'no_billing_account') {
+          return const CustomerPortalResult(
+            opened: false,
+            hasBillingAccount: false,
+            errorMessage:
+                "You don't have a billing account yet. Choose a plan to start a subscription.",
+          );
+        }
+      }
+
+      return const CustomerPortalResult(
+        opened: false,
+        hasBillingAccount: true,
+        errorMessage: 'Unable to open Stripe billing portal right now. Please try again.',
+      );
     } catch (e) {
       debugPrint('[StripeService] Customer Portal launch failed: $e');
-      return false;
+      return const CustomerPortalResult(
+        opened: false,
+        hasBillingAccount: true,
+        errorMessage: 'Unable to reach Stripe billing portal right now. Please try again.',
+      );
     }
+  }
+
+  /// Launches Stripe Customer Portal for self-serve payment method and subscription management.
+  /// Thin compatibility wrapper around [openCustomerPortal].
+  static Future<bool> launchCustomerPortal({http.Client? client}) async {
+    final res = await openCustomerPortal(client: client);
+    return res.opened;
   }
 
   /// NET-827 v2.0.6: asks the server whether this signed-in account may open Estate.

@@ -170,12 +170,25 @@ async def api_morgan_analytics(
     if not uid:
         raise HTTPException(status_code=401, detail="Authentication required.")
 
-    # Enforce starter quota for free users (Pro / Founding bypass handled via user claims/tier)
+    # Enforce starter quota for free users (ANALYTICS_FREE_MONTHLY_CAP = 10/month;
+    # Paid tiers & Founding Beta are unlimited via tier_gatekeeper or verified claims).
     is_pro = bool(
         user.get("is_pro")
         or user.get("founding_member")
-        or str(user.get("tier") or "").lower() in {"pro", "founding", "admin"}
+        or user.get("admin")
+        or str(user.get("tier") or "").lower()
+        in {"pro", "numismatist", "dealer", "estate", "family_estate", "founding", "founding_beta", "power_user", "admin"}
     )
+    if not is_pro:
+        try:
+            from tier_gatekeeper import get_user_profile, get_user_tier, is_founding_beta
+            sign_in_provider = (user.get("firebase") or {}).get("sign_in_provider")
+            profile = get_user_profile(uid, uid_for_auth=uid, sign_in_provider=sign_in_provider)
+            resolved_tier = get_user_tier(profile)
+            if is_founding_beta(profile) or resolved_tier != "free":
+                is_pro = True
+        except Exception as exc:
+            logger.debug("Morgan Analytics tier check fell back to claims: %s", type(exc).__name__)
     if not is_pro:
         allowed, remaining = check_and_increment_dual_rate_cap(
             uid=uid,
@@ -186,7 +199,15 @@ async def api_morgan_analytics(
         if not allowed:
             raise HTTPException(
                 status_code=429,
-                detail="Monthly starter quota reached for Morgan Analytics. Upgrade to Pro for unlimited queries.",
+                detail={
+                    "error": "daily_limit_exceeded",
+                    "feature": "morgan_analytics",
+                    "limit": ANALYTICS_FREE_MONTHLY_CAP,
+                    "message": (
+                        f"You've reached the Free plan cap of {ANALYTICS_FREE_MONTHLY_CAP} Morgan Analytics "
+                        "queries per month. Upgrade your plan for unlimited Morgan Analytics queries."
+                    ),
+                },
             )
 
     vault_snapshot = _load_vault_snapshot(uid, advanced_mode=req.advanced_mode)

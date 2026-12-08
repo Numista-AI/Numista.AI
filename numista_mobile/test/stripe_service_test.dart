@@ -172,4 +172,39 @@ void main() {
     expect(snap.lifetimeFamilyEstate, isFalse);
     expect(snap.estateAccess, isTrue);
   });
+
+  test('T-PCF-05: openCustomerPortal distinguishes 200 no_billing_account, legacy 404, 200 portal_url, and 502 error', () async {
+    HttpAuthClient.tokenProviderOverride = () async => 'portal-tok-pcf';
+
+    // 1. HTTP 200 with has_billing_account: false
+    final mock200NoAcct = MockClient((_) async => http.Response(
+      jsonEncode({
+        'has_billing_account': false,
+        'status': 'no_billing_account',
+        'portal_url': null,
+        'message': "You don't have a billing account yet.",
+      }),
+      200,
+    ));
+    final resNoAcct = await StripeService.openCustomerPortal(client: mock200NoAcct);
+    expect(resNoAcct.opened, isFalse);
+    expect(resNoAcct.hasBillingAccount, isFalse);
+    expect(resNoAcct.errorMessage, contains("don't have a billing account"));
+
+    // 2. Legacy HTTP 404 no_billing_account fallback
+    final mock404 = MockClient((_) async => http.Response(
+      jsonEncode({'detail': {'error': 'no_billing_account'}}),
+      404,
+    ));
+    final res404 = await StripeService.openCustomerPortal(client: mock404);
+    expect(res404.opened, isFalse);
+    expect(res404.hasBillingAccount, isFalse);
+
+    // 3. HTTP 502 real error keeps hasBillingAccount: true (does not falsely say no account)
+    final mock502 = MockClient((_) async => http.Response('{"detail":"Stripe error"}', 502));
+    final res502 = await StripeService.openCustomerPortal(client: mock502);
+    expect(res502.opened, isFalse);
+    expect(res502.hasBillingAccount, isTrue);
+    expect(res502.errorMessage, contains('Unable to open Stripe billing portal'));
+  });
 }

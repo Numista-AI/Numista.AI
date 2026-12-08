@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../constants.dart';
+import '../screens/public_info_screens.dart';
 import '../services/http_auth_client.dart';
+import '../widgets/upgrade_prompt_dialog.dart';
 import '../services/morgan_action_bus.dart';
 
 class MorganAnalyticsMessage {
@@ -86,8 +88,31 @@ class _MorganAnalyticsPanelState extends State<MorganAnalyticsPanel> {
           }),
         );
         if (resp.statusCode == 429) {
-          throw Exception(
-              'Monthly starter quota reached for Morgan Analytics. Upgrade to Pro for unlimited queries.');
+          String quotaMsg =
+              "You've reached the Free plan cap of 10 Morgan Analytics queries per month. Upgrade your plan for unlimited queries.";
+          try {
+            final dec = jsonDecode(resp.body);
+            if (dec is Map) {
+              final rawDetail = dec['detail'];
+              if (rawDetail is Map && rawDetail['message'] is String) {
+                quotaMsg = rawDetail['message'] as String;
+              } else if (rawDetail is String && rawDetail.trim().isNotEmpty) {
+                quotaMsg = rawDetail.trim();
+              }
+            }
+          } catch (_) {}
+          if (mounted) {
+            UpgradePromptDialog.show(
+              context,
+              title: 'Morgan Analytics Quota Reached',
+              message: quotaMsg,
+              onSeePlans: () => PublicInfoShell.openPricing(
+                context,
+                returnRoute: 'Analytics',
+              ),
+            );
+          }
+          throw Exception(quotaMsg);
         }
         if (resp.statusCode == 401) {
           throw Exception('Please sign in to ask Morgan Analytics.');

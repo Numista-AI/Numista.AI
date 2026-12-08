@@ -15,6 +15,7 @@ import 'analytics_screen.dart';
 import 'microscope_scan_screen.dart';
 import 'program_manager_screen.dart';
 import 'settings_screen.dart';
+import 'public_info_screens.dart';
 import 'our_team_screen.dart';
 import 'review_hub_screen.dart';
 import 'add_coins_hub.dart';
@@ -414,6 +415,10 @@ class _BaseLayoutState extends State<BaseLayout> {
   }) {
     MorganProactiveRescueObserver.instance.recordUserActivity();
     final aliased = _resolveRouteAlias(route);
+    if (aliased == 'Pricing' || aliased == 'Plans & Billing' || aliased == '/pricing') {
+      PublicInfoShell.openPricing(context, returnRoute: _activeRoute);
+      return;
+    }
     String resolvedRoute = aliased;
     final String resolvedSubTab = subTab ?? '';
 
@@ -555,6 +560,7 @@ class _BaseLayoutState extends State<BaseLayout> {
             onTakePhoto: () => _navigateTo('Take a photo'),
             onOpenReview: () => _navigateTo('Review Hub'),
             onOpenPrograms: () => _navigateTo('Coin Programs'),
+            onOpenPricing: () => PublicInfoShell.openPricing(context, returnRoute: 'Home Dashboard'),
             reviewQueueCount: _reviewQueueCount,
             isReviewCountLoading: _isReviewCountLoading,
           ),
@@ -637,6 +643,7 @@ class _BaseLayoutState extends State<BaseLayout> {
           initialNacCode: _aiInitialNacCode,
           testSkipFirebase: widget.testSkipFirebase,
           onNavigateToCollection: () => _navigateTo('My Collection'),
+          onOpenPricing: () => PublicInfoShell.openPricing(context, returnRoute: 'AI Deepdive'),
           onOpenCatalogNac: (nacCode) {
             setState(() {
               _catalogInitialNacCode = nacCode;
@@ -1154,6 +1161,13 @@ class _BaseLayoutState extends State<BaseLayout> {
                               displayLabel: 'Review',
                               icon: Icons.fact_check_outlined,
                               badgeCount: badgeCount),
+                          _buildNavItem('Plans & Billing',
+                              displayLabel: 'Plans & Billing',
+                              icon: Icons.workspace_premium_outlined,
+                              itemKey: const Key('nav_plans_billing'),
+                              onCustomTap: () => PublicInfoShell.openPricing(
+                                  context,
+                                  returnRoute: _activeRoute)),
                           const SizedBox(height: 6),
                           if (!_isSidebarCollapsed) ...[
                             SidebarAccordionGroup(
@@ -1480,6 +1494,8 @@ class _BaseLayoutState extends State<BaseLayout> {
     bool isSubItem = false,
     String? subItemKey,
     VoidCallback? onCustomTap,
+    Key? itemKey,
+    String? disabledReason,
   }) {
     final String label = displayLabel ?? title;
     final bool isActive = subItemKey != null
@@ -1494,7 +1510,9 @@ class _BaseLayoutState extends State<BaseLayout> {
             'Home Dashboard',
             'My Collection',
             'Currency Collection',
+            'Analytics',
             'Review Hub',
+            'Plans & Billing',
             'Take a photo',
             'AI Photo Identification',
             'Microscope Scanner',
@@ -1528,18 +1546,27 @@ class _BaseLayoutState extends State<BaseLayout> {
     final IconData effectiveIcon = icon ?? Icons.circle_outlined;
 
     if (_isSidebarCollapsed) {
+      final tipMsg = isEnabled ? label : (disabledReason ?? '$label — Coming soon');
       return Tooltip(
-        message: title,
+        message: tipMsg,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 4),
           child: InkWell(
+            key: itemKey,
             onTap: isEnabled
                 ? (onCustomTap ??
                     () => _navigateTo(
                           subItemKey != null ? 'My Collection' : title,
                           subTab: subItemKey,
                         ))
-                : null,
+                : () {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(tipMsg),
+                        duration: const Duration(seconds: 3),
+                      ),
+                    );
+                  },
             borderRadius: BorderRadius.circular(8),
             child: Container(
               constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
@@ -1564,16 +1591,25 @@ class _BaseLayoutState extends State<BaseLayout> {
       );
     }
 
-    return Opacity(
+    final String disabledTip = disabledReason ?? '$label — Coming soon';
+    final Widget navRow = Opacity(
       opacity: isEnabled ? 1.0 : 0.45,
       child: InkWell(
+        key: itemKey,
         onTap: isEnabled
             ? (onCustomTap ??
                 () => _navigateTo(
                       subItemKey != null ? 'My Collection' : title,
                       subTab: subItemKey,
                     ))
-            : null,
+            : () {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(disabledTip),
+                    duration: const Duration(seconds: 3),
+                  ),
+                );
+              },
         borderRadius: BorderRadius.circular(10),
         child: Container(
           constraints: const BoxConstraints(minHeight: 56),
@@ -1643,6 +1679,17 @@ class _BaseLayoutState extends State<BaseLayout> {
         ),
       ),
     );
+    return isEnabled
+        ? (title == 'Analytics'
+            ? Tooltip(
+                message: 'Vault analytics, spot simulator & duplicate finder (Morgan AI: 10 Free queries/mo, unlimited on paid plans)',
+                child: navRow,
+              )
+            : navRow)
+        : Tooltip(
+            message: disabledTip,
+            child: navRow,
+          );
   }
 
   // ─── Sign-out confirmation ────────────────────────────────────────────────
@@ -1872,6 +1919,7 @@ class PhoneMenuOverlay extends StatelessWidget {
   });
 
   Widget _buildMenuRow({
+    Key? rowKey,
     required String label,
     required IconData icon,
     required bool isActive,
@@ -1880,6 +1928,7 @@ class PhoneMenuOverlay extends StatelessWidget {
     bool showChevron = false,
   }) {
     return InkWell(
+      key: rowKey,
       onTap: onTap,
       borderRadius: BorderRadius.circular(10),
       child: Container(
@@ -1991,6 +2040,20 @@ class PhoneMenuOverlay extends StatelessWidget {
         isActive: false,
         showChevron: true,
         onTap: () => onOpenGroup('Settings & Help'),
+      ),
+      const SizedBox(height: 6),
+      _buildMenuRow(
+        label: 'Analytics',
+        icon: Icons.insights_rounded,
+        isActive: activeRoute == 'Analytics',
+        onTap: () => onSelectRoute('Analytics'),
+      ),
+      _buildMenuRow(
+        rowKey: const Key('phone_nav_plans_billing'),
+        label: 'Plans & Billing',
+        icon: Icons.workspace_premium_outlined,
+        isActive: activeRoute == 'Plans & Billing',
+        onTap: () => onSelectRoute('Plans & Billing'),
       ),
     ];
   }

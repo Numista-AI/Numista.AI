@@ -464,11 +464,7 @@ class _EstatePlanningScreenState extends State<EstatePlanningScreen>
                   child: ElevatedButton(
                     onPressed: () {
                       Navigator.pop(ctx);
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const PublicInfoShell(targetRoute: '/pricing'),
-                        ),
-                      );
+                      PublicInfoShell.openPricing(context, returnRoute: 'Estate Planning');
                     },
                     style: ElevatedButton.styleFrom(
                       backgroundColor: _kGold,

@@ -24,6 +24,8 @@ import '../utils/sold_item.dart';
 import '../services/coin_data_normalizer.dart';
 import '../widgets/roll_entry_dialog.dart';
 import '../widgets/morgan_guide_flow.dart';
+import '../widgets/upgrade_prompt_dialog.dart';
+import 'public_info_screens.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../constants.dart';
 import '../theme/numista_theme.dart';
@@ -5907,6 +5909,32 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
         if (mounted) {
           _showPhotoSavedDialog();
           _resetCameraScanner();
+        }
+      } else if (streamedResponse.statusCode == 403 &&
+          (responseBody.contains('tier_limit_exceeded') ||
+              responseBody.contains('QUOTA_EXCEEDED'))) {
+        String limitMsg =
+            'You have reached your current vault item limit. Upgrade your plan to add more items.';
+        try {
+          final dec = jsonDecode(responseBody);
+          if (dec is Map && dec['detail'] is Map && dec['detail']['message'] is String) {
+            limitMsg = dec['detail']['message'] as String;
+          }
+        } catch (_) {}
+        setState(() {
+          _camError = limitMsg;
+          _camSaving = false;
+        });
+        if (mounted) {
+          UpgradePromptDialog.show(
+            context,
+            title: 'Vault Limit Reached',
+            message: limitMsg,
+            onSeePlans: () => PublicInfoShell.openPricing(
+              context,
+              returnRoute: 'Add New Coins',
+            ),
+          );
         }
       } else {
         setState(() {

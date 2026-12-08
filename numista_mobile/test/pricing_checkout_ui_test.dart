@@ -112,7 +112,7 @@ void main() {
       expect(find.textContaining(r'$75.00/yr'), findsWidgets);
       expect(find.textContaining('Offer ends January 15, 2027'), findsOneWidget);
       expect(find.textContaining('renews at full regular price'), findsWidgets);
-      expect(find.textContaining(r'Lifetime Family Estate ($500) is excluded'), findsOneWidget);
+      expect(find.textContaining(r'Lifetime Family Estate ($500.00) is excluded'), findsOneWidget);
     });
 
     testWidgets('T-UI-4: Before Dec 15 (1 Dec test day), CHRISTMAS2026 banner does not auto-show while promo input remains available', (tester) async {
@@ -213,7 +213,7 @@ void main() {
       expect(body.containsKey('user_email'), isFalse);
     });
 
-    testWidgets('T-UI-7: Signed-in founding_beta user sees Founding Beta banner and no Subscribe prompt', (tester) async {
+    testWidgets('T-UI-7: Signed-in founding_beta user sees Founding Beta banner and can still optionally subscribe (AUTH default)', (tester) async {
       tester.view.physicalSize = const Size(1280, 2000);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -235,11 +235,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.text('Founding Beta Member — Lifetime Access (including Estate) Included'),
+        find.text('Founding Beta Member — Unlimited Vault & Legal Estate Suite Included'),
         findsOneWidget,
       );
-      expect(find.text('Included with Founding Beta'), findsWidgets);
-      expect(find.text('Subscribe'), findsNothing);
+      expect(find.text('Subscribe'), findsNWidgets(4));
+      expect(find.text(r'Buy Lifetime ($500.00)'), findsOneWidget);
     });
 
     testWidgets('T-UI-8: 409 already_subscribed and 502 show inline message without throwing', (tester) async {
@@ -400,7 +400,7 @@ void main() {
       expect(find.byKey(const Key('pricing_status_loading_banner')), findsOneWidget);
       expect(find.text('Checking your account...'), findsOneWidget);
       expect(find.text('Subscribe'), findsNothing);
-      expect(find.text(r'Buy Lifetime ($500)'), findsNothing);
+      expect(find.text(r'Buy Lifetime ($500.00)'), findsNothing);
 
       for (final keyName in <String>[
         'plan_cta_pro',
@@ -421,7 +421,7 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
-    testWidgets('T-UI-12 (Subscribe-gap 4b): Founding Beta transitions from disabled loading state to disabled Included with Founding Beta after 200', (tester) async {
+    testWidgets('T-UI-12 (Subscribe-gap 4b): Founding Beta transitions from disabled loading state to Founding Beta banner + enabled opt-in CTAs after 200', (tester) async {
       tester.view.physicalSize = const Size(1280, 2200);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -460,10 +460,9 @@ void main() {
 
       expect(find.byKey(const Key('pricing_status_loading_banner')), findsNothing);
       expect(
-        find.text('Founding Beta Member — Lifetime Access (including Estate) Included'),
+        find.text('Founding Beta Member — Unlimited Vault & Legal Estate Suite Included'),
         findsOneWidget,
       );
-      expect(find.text('Included with Founding Beta'), findsNWidgets(5));
       for (final keyName in <String>[
         'plan_cta_pro',
         'plan_cta_numismatist',
@@ -471,7 +470,7 @@ void main() {
         'plan_cta_estate',
         'plan_cta_family_estate',
       ]) {
-        expect(tester.widget<ElevatedButton>(find.byKey(Key(keyName))).onPressed, isNull);
+        expect(tester.widget<ElevatedButton>(find.byKey(Key(keyName))).onPressed, isNotNull);
       }
     });
 
@@ -646,10 +645,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.text('Founding Beta Member — Lifetime Access (including Estate) Included'),
+        find.text('Founding Beta Member — Unlimited Vault & Legal Estate Suite Included'),
         findsOneWidget,
       );
-      expect(find.text('Included with Founding Beta'), findsNWidgets(5));
       for (final keyName in <String>[
         'plan_cta_pro',
         'plan_cta_numismatist',
@@ -657,7 +655,7 @@ void main() {
         'plan_cta_estate',
         'plan_cta_family_estate',
       ]) {
-        expect(tester.widget<ElevatedButton>(find.byKey(Key(keyName))).onPressed, isNull);
+        expect(tester.widget<ElevatedButton>(find.byKey(Key(keyName))).onPressed, isNotNull);
       }
       expect(find.textContaining('10 items in your vault'), findsOneWidget);
       expect(
@@ -702,7 +700,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.text('Founding Beta Member — Lifetime Access (including Estate) Included'),
+        find.text('Founding Beta Member — Unlimited Vault & Legal Estate Suite Included'),
         findsNothing,
       );
       expect(find.text('Included with Founding Beta'), findsNothing);
@@ -754,7 +752,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.text('Founding Beta Member — Lifetime Access (including Estate) Included'),
+        find.text('Founding Beta Member — Unlimited Vault & Legal Estate Suite Included'),
         findsNothing,
       );
       expect(find.text('Included with Founding Beta'), findsNothing);
@@ -768,7 +766,7 @@ void main() {
       ]) {
         expect(tester.widget<ElevatedButton>(find.byKey(Key(keyName))).onPressed, isNotNull);
       }
-      expect(find.text(r'Buy Lifetime ($500)'), findsOneWidget);
+      expect(find.text(r'Buy Lifetime ($500.00)'), findsOneWidget);
       expect(find.textContaining('Sign in required to subscribe or buy Lifetime'), findsNothing);
     });
 

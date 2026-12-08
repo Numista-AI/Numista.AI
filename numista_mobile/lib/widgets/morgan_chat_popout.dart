@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../screens/ai_chat_screen.dart';
+import '../screens/public_info_screens.dart';
 import '../services/morgan_action_bus.dart';
 import '../widgets/morgan_settings_panel.dart';
 
@@ -13,6 +14,7 @@ class MorganChatPopout extends StatefulWidget {
   final VoidCallback onClose;
   final VoidCallback? onToggleDock;
   final VoidCallback? onNavigateToCollection;
+  final VoidCallback? onOpenPricing;
   final Widget? childOverride;
   @visibleForTesting
   final bool testSkipFirebase;
@@ -26,6 +28,7 @@ class MorganChatPopout extends StatefulWidget {
     required this.onClose,
     this.onToggleDock,
     this.onNavigateToCollection,
+    this.onOpenPricing,
     this.childOverride,
     this.testSkipFirebase = false,
   });
@@ -211,6 +214,8 @@ class _MorganChatPopoutState extends State<MorganChatPopout> {
                     onToggleDock: widget.onToggleDock,
                     onClose: widget.onClose,
                     onNavigateToCollection: widget.onNavigateToCollection,
+                    onOpenPricing: widget.onOpenPricing ??
+                        () => PublicInfoShell.openPricing(context),
                     testSkipFirebase: widget.testSkipFirebase,
                   ),
             ),
@@ -260,6 +265,8 @@ class _MorganChatPopoutState extends State<MorganChatPopout> {
                       onMinimize: _toggleMinimize,
                       onClose: widget.onClose,
                       onNavigateToCollection: widget.onNavigateToCollection,
+                      onOpenPricing: widget.onOpenPricing ??
+                          () => PublicInfoShell.openPricing(context),
                       testSkipFirebase: widget.testSkipFirebase,
                       onDragUpdate: (details) {
                         setState(() {

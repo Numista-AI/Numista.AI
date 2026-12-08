@@ -19,7 +19,8 @@ enum MorganAllowedRoute {
   attorneyPortal('Attorney Portal'),
   lateralTransfer('Lateral Transfer'),
   settingsBackup('Settings & Backup'),
-  customerService('Customer Service');
+  customerService('Customer Service'),
+  pricing('Pricing');
 
   final String routeName;
   const MorganAllowedRoute(this.routeName);

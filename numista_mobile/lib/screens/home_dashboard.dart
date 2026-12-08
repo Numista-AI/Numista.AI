@@ -34,6 +34,7 @@ class HomeDashboard extends StatefulWidget {
   final VoidCallback? onTakePhoto;
   final VoidCallback? onOpenReview;
   final VoidCallback? onOpenPrograms;
+  final VoidCallback? onOpenPricing;
   final int reviewQueueCount;
   final bool isReviewCountLoading;
   final Stream<CombinedDashboardData>? testStream;
@@ -47,6 +48,7 @@ class HomeDashboard extends StatefulWidget {
     this.onTakePhoto,
     this.onOpenReview,
     this.onOpenPrograms,
+    this.onOpenPricing,
     this.reviewQueueCount = 0,
     this.isReviewCountLoading = false,
     this.testStream,
@@ -438,6 +440,8 @@ class _HomeDashboardState extends State<HomeDashboard> {
                     const SizedBox(height: 16),
                     _buildYourNextActionCard(totalItems),
                     const SizedBox(height: 16),
+                    _buildPlansUpgradeCard(isNativePhone),
+                    const SizedBox(height: 16),
                     _buildRecentlyAddedCard(last5, isNativePhone),
                   ],
                 ),
@@ -450,6 +454,112 @@ class _HomeDashboardState extends State<HomeDashboard> {
           },
         );
       },
+    );
+  }
+
+  Widget _buildPlansUpgradeCard(bool isPhone) {
+    return Container(
+      key: const Key('home_upgrade_card'),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFFFFF),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFD5DEEA)),
+      ),
+      child: isPhone
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.workspace_premium_outlined,
+                        color: Color(0xFF1D4F91), size: 24),
+                    SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Plans & Billing',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF0B1A2E),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  r'Compare vault limits, daily AI allowances, Platinum ($9.99/mo), and Lifetime Family Estate.',
+                  style: TextStyle(fontSize: 18, color: Color(0xFF334155), height: 1.4),
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    key: const Key('home_see_plans_btn'),
+                    onPressed: widget.onOpenPricing,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF1D4F91),
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(double.infinity, 56),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      elevation: 0,
+                    ),
+                    child: const Text(
+                      'See Plans',
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+              ],
+            )
+          : Row(
+              children: [
+                const Icon(Icons.workspace_premium_outlined,
+                    color: Color(0xFF1D4F91), size: 28),
+                const SizedBox(width: 14),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Plans & Billing',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF0B1A2E),
+                        ),
+                      ),
+                      SizedBox(height: 4),
+                      Text(
+                        r'Compare vault limits, daily AI allowances, Platinum ($9.99/mo), and Lifetime Family Estate.',
+                        style: TextStyle(fontSize: 18, color: Color(0xFF334155)),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 16),
+                ElevatedButton(
+                  key: const Key('home_see_plans_btn'),
+                  onPressed: widget.onOpenPricing,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF1D4F91),
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(148, 56),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    elevation: 0,
+                  ),
+                  child: const Text(
+                    'See Plans',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
     );
   }
 

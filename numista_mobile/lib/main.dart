@@ -232,8 +232,19 @@ Future<void> main() async {
   if (uri.queryParameters['view'] == 'add_chooser') {
     WelcomeScreen.pendingShowChooser = true;
   }
-  if (uri.queryParameters.containsKey('route') && uri.queryParameters['route']!.isNotEmpty) {
-    WelcomeScreen.pendingRoute = uri.queryParameters['route'];
+  final qRouteRaw = (uri.queryParameters['route'] ?? '').trim();
+  final qRouteLower = qRouteRaw.toLowerCase();
+  if (qRouteLower == 'pricing' ||
+      qRouteLower == 'plans & billing' ||
+      qRouteLower == 'plans') {
+    pendingPublicRoute = '/pricing';
+  } else if (qRouteRaw.isNotEmpty) {
+    WelcomeScreen.pendingRoute = qRouteRaw;
+  }
+  // GEM Polish #1: Handle #/settings?stripe=success|cancel return from Stripe Checkout
+  final frag = uri.fragment.trim();
+  if (frag.startsWith('/settings') || frag.startsWith('settings')) {
+    WelcomeScreen.pendingRoute = 'Settings & Backup';
   }
 
   // ITEM 10: kApiBaseUrl guard — prevents silent empty-URL HTTP calls.
