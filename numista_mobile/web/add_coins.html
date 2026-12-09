@@ -1396,8 +1396,13 @@ async function viewReceipt(receiptId, e) {
       { headers: authHeader }
     );
     if (r.status === 401 || r.status === 403) { showError(SIGN_IN_AGAIN_MSG); return; }
+    if (!r.ok) {
+      const errBody = await r.text().catch(() => '');
+      alert('Could not retrieve receipt URL (HTTP ' + r.status + ')' + (errBody ? ': ' + errBody : ''));
+      return;
+    }
     const data = await r.json();
-    if (data.signed_url) window.open(data.signed_url, '_blank');
+    if (data.signed_url) window.open(data.signed_url, '_blank', 'noopener,noreferrer');
     else alert('Could not retrieve receipt URL.');
   } catch(err) {
     alert('Error loading receipt: ' + err.message);

@@ -373,6 +373,11 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
+    // Server-only short-lived receipt view tickets (Admin SDK only).
+    match /receipt_view_tickets/{ticketId} {
+      allow read, write: if false;
+    }
+
     // ── Deny everything else ──────────────────────────────────────────────────
     match /{document=**} {
       allow read, write: if false;

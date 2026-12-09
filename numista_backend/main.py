@@ -46,6 +46,12 @@ from set_pricing import get_set_valuation
 from tier_gatekeeper import check_and_enforce_coin_limit
 from services.denomination_normalizer import normalize_denomination, normalize_coin_fields
 from services.email_service import send_welcome_email
+from services.receipt_link_service import (
+    RECEIPT_LINK_TTL_SECONDS,
+    create_receipt_ticket,
+    resolve_trusted_base_url,
+    verify_receipt_ticket_token,
+)
 from wishlist_email_service import (
     EMAIL_REGEX,
     EmailProviderNotConfiguredError,
@@ -248,6 +254,7 @@ def _is_public(path: str) -> bool:
         "/api/estate/attorney-report/",
         "/api/coin_search/",
         "/api/v1/catalog/",
+        "/api/receipts/signed/",
     ):
         if path.startswith(pub):
             return True
@@ -10008,85 +10015,18 @@ def _resolve_receipt_blob(user_email: str, receipt_id: str, gcs_path: str):
     return file_bytes, blob_name, blob_ct
 
 
-@app.get("/api/receipts/{user_email}/{receipt_id}/view_url")
-def receipt_view_url(
-    request: Request,
+def _build_receipt_inline_response(
     user_email: str,
+    owner_key: str,
     receipt_id: str,
-    authorization: Optional[str] = Header(None),
-    _user: dict = Depends(get_current_user),
 ):
-    """
-    Return a reliable streaming URL for viewing original PDF, JPG, or PNG receipt documents inline.
-    Looks up receipt metadata across receipts collection, review_queue, and coins.
-    """
-    import urllib.parse
-    owner_key = _authenticate_request(authorization, user_email, current_user=_user)
-    user_email = owner_key
-
-    gcs_path, original_filename = _get_receipt_metadata(user_email, receipt_id)
-
-    # Sniff file extension from metadata or gcs_path
-    ext = ""
-    if original_filename and "." in original_filename:
-        ext = original_filename.rsplit(".", 1)[-1].lower()
-    elif gcs_path and "." in gcs_path:
-        ext = gcs_path.rsplit(".", 1)[-1].lower()
-
-    if not original_filename:
-        original_filename = f"{receipt_id}.{ext or 'pdf'}"
-
-    # Determine base host: in pytest or local dev, use request.base_url; in Cloud Run, fallback
-    base_url = "https://numista-backend-568985927038.us-central1.run.app"
-    if request:
-        try:
-            req_base = str(request.base_url).rstrip("/")
-            if req_base and ("localhost" in req_base or "127.0.0.1" in req_base or "testserver" in req_base):
-                base_url = req_base
-        except Exception:
-            pass
-
-    quoted_user = urllib.parse.quote(user_email, safe='@')
-    quoted_id = urllib.parse.quote(receipt_id, safe='')
-    stream_url = f"{base_url}/api/receipts/{quoted_user}/{quoted_id}/stream"
-    if authorization and authorization.startswith("Bearer "):
-        token = authorization.split("Bearer ", 1)[1].strip()
-        stream_url += f"?token={token}"
-
-    return {
-        "receipt_id":      receipt_id,
-        "signed_url":      stream_url,
-        "filename":        original_filename,
-        "file_type":       ext or "pdf",
-        "expires_seconds": 86400,
-    }
-
-
-@app.get("/api/receipts/{user_email}/{receipt_id}/stream")
-def receipt_stream(
-    user_email: str,
-    receipt_id: str,
-    authorization: Optional[str] = Header(None),
-    token: Optional[str] = Query(None),
-    _user: dict = Depends(get_current_user),
-):
-    """
-    Direct document stream endpoint that reads receipt bytes (PDF, JPG, PNG, etc.)
-    from GCS using Cloud Run ADC and streams directly to the browser with accurate MIME headers.
-    """
+    """Resolve, authorize owner prefix, detect MIME, and return sandboxed inline Response."""
     import urllib.parse
     from fastapi.responses import Response
 
-    auth_header = authorization or (f"Bearer {token}" if token else None)
-    owner_key = _authenticate_request(auth_header, user_email, current_user=_user)
-    user_email = owner_key
-
     gcs_path, original_filename = _get_receipt_metadata(user_email, receipt_id)
-
-    # Locate and download blob bytes
     file_bytes, blob_name, blob_ct = _resolve_receipt_blob(user_email, receipt_id, gcs_path)
 
-    # Enforce owner-folder check on blob_name
     clean_user = user_email.strip().lower()
     clean_owner = owner_key.strip().lower()
     expected_prefixes = (
@@ -10099,7 +10039,6 @@ def receipt_stream(
         logger.warning(f"Blob path '{blob_name}' does not match user folder for '{owner_key}'")
         raise HTTPException(status_code=403, detail="Access denied: storage path outside user folder")
 
-    # Detect MIME type and extension
     media_type, download_ext = _detect_receipt_mime(file_bytes, original_filename, blob_name, blob_ct)
 
     if original_filename and "." in original_filename:
@@ -10107,19 +10046,112 @@ def receipt_stream(
     else:
         out_filename = f"{receipt_id}.{download_ext}"
 
-    # Strip quotes, CR, and LF for standard quoted-string filename parameter; add RFC 5987 filename*
     clean_ascii_filename = out_filename.replace('"', '').replace('\r', '').replace('\n', '').strip()
     encoded_filename = urllib.parse.quote(out_filename, safe='')
 
     headers = {
         "Content-Disposition": f'inline; filename="{clean_ascii_filename}"; filename*=UTF-8\'\'{encoded_filename}',
-        "Cache-Control": "private, max-age=3600",
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "sandbox",
     }
     return Response(
         content=file_bytes,
         media_type=media_type,
         headers=headers,
     )
+
+
+@app.get("/api/receipts/{user_email}/{receipt_id}/view_url")
+def receipt_view_url(
+    request: Request,
+    user_email: str,
+    receipt_id: str,
+    authorization: Optional[str] = Header(None),
+    _user: dict = Depends(get_current_user),
+):
+    """
+    Return an opaque short-lived HMAC-signed URL (no ID token, no email in URL)
+    for viewing original PDF, JPG, or PNG receipt documents inline.
+    """
+    owner_key = _authenticate_request(authorization, user_email, current_user=_user)
+    user_email = owner_key
+
+    gcs_path, original_filename = _get_receipt_metadata(user_email, receipt_id)
+
+    ext = ""
+    if original_filename and "." in original_filename:
+        ext = original_filename.rsplit(".", 1)[-1].lower()
+    elif gcs_path and "." in gcs_path:
+        ext = gcs_path.rsplit(".", 1)[-1].lower()
+
+    if not original_filename:
+        original_filename = f"{receipt_id}.{ext or 'pdf'}"
+
+    ticket_id, exp_unix, ticket = create_receipt_ticket()
+    owner_uid = (_user.get("uid") or _user.get("user_id") or "") if isinstance(_user, dict) else ""
+    db.collection("receipt_view_tickets").document(ticket_id).set({
+        "ticket_id": ticket_id,
+        "owner_email": user_email,
+        "owner_uid": owner_uid,
+        "receipt_id": receipt_id,
+        "exp_unix": exp_unix,
+        "expire_at": datetime.fromtimestamp(exp_unix, tz=timezone.utc),
+        "created_at": datetime.now(timezone.utc),
+    })
+
+    base_url = resolve_trusted_base_url(request)
+    signed_url = f"{base_url}/api/receipts/signed/{ticket}"
+
+    return {
+        "receipt_id":      receipt_id,
+        "signed_url":      signed_url,
+        "filename":        original_filename,
+        "file_type":       ext or "pdf",
+        "expires_seconds": RECEIPT_LINK_TTL_SECONDS,
+    }
+
+
+@app.get("/api/receipts/signed/{ticket}")
+def receipt_signed_stream(ticket: str):
+    """
+    Stream a private receipt inline using a short-lived opaque HMAC-signed ticket.
+    Validates signature and expiry prior to Firestore lookup and verifies stored ticket claims.
+    """
+    ticket_id, exp_unix = verify_receipt_ticket_token(ticket)
+
+    snap = db.collection("receipt_view_tickets").document(ticket_id).get()
+    if not snap or not snap.exists:
+        raise HTTPException(status_code=401, detail="Receipt link invalid or expired")
+
+    data = snap.to_dict() or {}
+    stored_exp = data.get("exp_unix")
+    owner_email = (data.get("owner_email") or "").strip()
+    receipt_id = (data.get("receipt_id") or "").strip()
+    try:
+        stored_exp_int = int(stored_exp)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=401, detail="Receipt link invalid or expired") from exc
+
+    if stored_exp_int != exp_unix or stored_exp_int <= int(time.time()) or not owner_email or not receipt_id:
+        raise HTTPException(status_code=401, detail="Receipt link invalid or expired")
+
+    return _build_receipt_inline_response(owner_email, owner_email, receipt_id)
+
+
+@app.get("/api/receipts/{user_email}/{receipt_id}/stream")
+def receipt_stream(
+    user_email: str,
+    receipt_id: str,
+    authorization: Optional[str] = Header(None),
+    _user: dict = Depends(get_current_user),
+):
+    """
+    Direct document stream endpoint requiring Authorization: Bearer authentication.
+    """
+    owner_key = _authenticate_request(authorization, user_email, current_user=_user)
+    return _build_receipt_inline_response(owner_key, owner_key, receipt_id)
 
 
 

@@ -93,7 +93,10 @@ def test_receipt_view_url_jpg_and_pdf(monkeypatch):
     assert data_jpg["receipt_id"] == "rec_jpg"
     assert data_jpg["file_type"] == "jpg"
     assert data_jpg["filename"] == "store_receipt.jpg"
-    assert "/api/receipts/tester@numista.ai/rec_jpg/stream" in data_jpg["signed_url"]
+    assert "/api/receipts/signed/" in data_jpg["signed_url"]
+    assert "tester@numista.ai" not in data_jpg["signed_url"]
+    assert "token=" not in data_jpg["signed_url"]
+    assert data_jpg["expires_seconds"] == 300
 
     # 2. Test PDF view_url
     resp_pdf = client.get("/api/receipts/tester@numista.ai/rec_pdf/view_url", headers={"Authorization": "Bearer test-token"})
@@ -102,7 +105,10 @@ def test_receipt_view_url_jpg_and_pdf(monkeypatch):
     assert data_pdf["receipt_id"] == "rec_pdf"
     assert data_pdf["file_type"] == "pdf"
     assert data_pdf["filename"] == "invoice_doc.pdf"
-    assert "/api/receipts/tester@numista.ai/rec_pdf/stream" in data_pdf["signed_url"]
+    assert "/api/receipts/signed/" in data_pdf["signed_url"]
+    assert "tester@numista.ai" not in data_pdf["signed_url"]
+    assert "token=" not in data_pdf["signed_url"]
+    assert data_pdf["expires_seconds"] == 300
 
 
 def test_receipt_stream_jpeg_serves_image_jpeg(monkeypatch):
@@ -134,8 +140,14 @@ def test_receipt_stream_jpeg_serves_image_jpeg(monkeypatch):
     monkeypatch.setattr(main, "gcs_client", mock_gcs)
     monkeypatch.setattr(main, "IMPORT_BUCKET", "test-bucket")
 
-    # Stream request with query token
-    resp = client.get("/api/receipts/tester@numista.ai/rec_jpg_123/stream?token=test_token")
+    # Legacy /stream requires Authorization Bearer header (?token= query param removed)
+    monkeypatch.delenv("ALLOW_UNAUTHENTICATED", raising=False)
+    resp_no_hdr = client.get("/api/receipts/tester@numista.ai/rec_jpg_123/stream?token=test_token")
+    assert resp_no_hdr.status_code == 401
+
+    # Stream request with Bearer header serves image/jpeg inline
+    monkeypatch.setenv("ALLOW_UNAUTHENTICATED", "1")
+    resp = client.get("/api/receipts/tester@numista.ai/rec_jpg_123/stream", headers={"Authorization": "Bearer test_token"})
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "image/jpeg"
     assert 'inline; filename="receipt_photo.jpg"' in resp.headers["content-disposition"]
@@ -272,8 +284,8 @@ def test_receipt_stream_content_disposition_sanitization(monkeypatch):
     assert "filename*=UTF-8''invoice%22special.pdf" in cd
 
 
-def test_receipt_view_url_encodes_plus_email(monkeypatch):
-    """Verify that user_email with plus signs is URL-encoded in signed_url."""
+def test_receipt_view_url_omits_email_for_plus_address(monkeypatch):
+    """Verify that user_email (including plus signs) NEVER appears in opaque signed_url (T-VR-04)."""
     monkeypatch.setattr(main, "_authenticate_request", lambda auth, email=None, **kw: email)
 
     mock_db = MagicMock()
@@ -291,7 +303,10 @@ def test_receipt_view_url_encodes_plus_email(monkeypatch):
     resp = client.get("/api/receipts/user+tag@numista.ai/rec_123/view_url", headers={"Authorization": "Bearer test-token"})
     assert resp.status_code == 200
     signed_url = resp.json()["signed_url"]
-    assert "user%2Btag@numista.ai" in signed_url
+    assert "/api/receipts/signed/" in signed_url
+    assert "user+tag@numista.ai" not in signed_url
+    assert "user%2Btag@numista.ai" not in signed_url
+    assert "token=" not in signed_url
 
 
 def test_receipt_stream_not_found(monkeypatch):

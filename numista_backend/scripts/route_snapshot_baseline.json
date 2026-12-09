@@ -1313,6 +1313,15 @@
     "dependencies": []
   },
   {
+    "path": "/api/receipts/signed/{ticket}",
+    "methods": [
+      "GET"
+    ],
+    "name": "receipt_signed_stream",
+    "tags": [],
+    "dependencies": []
+  },
+  {
     "path": "/api/receipts/{user_email}",
     "methods": [
       "GET"
