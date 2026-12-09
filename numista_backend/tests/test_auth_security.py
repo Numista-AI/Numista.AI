@@ -376,7 +376,7 @@ def test_receipt_endpoints_auth_checks(monkeypatch):
         headers={"Authorization": "Bearer token_attacker"}
     ).status_code == 403
 
-    # 3. receipt_stream
+    # 3. receipt_stream (Bearer-only; ?token= query param removed -> 401 without header)
     assert client.get("/api/receipts/victim@example.com/rec_123/stream").status_code == 401
     assert client.get(
         "/api/receipts/victim@example.com/rec_123/stream",
@@ -384,7 +384,7 @@ def test_receipt_endpoints_auth_checks(monkeypatch):
     ).status_code == 403
     assert client.get(
         "/api/receipts/victim@example.com/rec_123/stream?token=token_attacker"
-    ).status_code == 403
+    ).status_code == 401
 
 
 def test_ebay_search_auth(monkeypatch):
