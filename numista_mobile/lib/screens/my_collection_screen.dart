@@ -52,6 +52,7 @@ import '../constants/denomination_canon.dart';
 import '../widgets/collection_card_valuation_row.dart';
 import '../widgets/collection_card_image.dart';
 import '../widgets/batch_valuation_confirm_dialog.dart';
+import '../widgets/custom_print_inventory_sheet.dart';
 
 /// Same title the coin cards use: year, mint, and the design name.
 String collectionCardDisplayTitle(Map<String, dynamic> m, {bool virtualChild = false}) {
@@ -1662,6 +1663,20 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                     _columnToggleButton(),
                     _buildPanButtonsToolbar(),
                   ],
+                  OutlinedButton.icon(
+                    onPressed: GuestSeedService.isBrowseDemoMode
+                        ? null
+                        : () => _openCustomPrintSheet(context),
+                    icon: const Icon(Icons.print_outlined, size: 18),
+                    label: const Text('Print Custom List'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 56),
+                      foregroundColor: const Color(0xFF1B365D),
+                      side: const BorderSide(color: Color(0xFFCBD5E1)),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 10),
+                    ),
+                  ),
                   ElevatedButton.icon(
                     onPressed: () => _showGenerateReportModal(),
                     icon: const Icon(Icons.auto_awesome, size: 15),
@@ -4202,6 +4217,33 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
       data: data,
       snapshot: targetDoc,
       docs: docs,
+    );
+  }
+
+  Future<void> _openCustomPrintSheet(BuildContext context) async {
+    final rawItems = <Map<String, dynamic>>[
+      for (final d in _cachedCoinsDocs)
+        <String, dynamic>{
+          ...(d.data() as Map<String, dynamic>? ?? <String, dynamic>{}),
+          '_collection': 'coins',
+        },
+    ];
+    try {
+      final currSnap = await FirebaseFirestore.instance
+          .collection(AuthService.currencyPath)
+          .get();
+      for (final d in currSnap.docs) {
+        rawItems.add(<String, dynamic>{
+          ...d.data(),
+          '_collection': 'currency',
+        });
+      }
+    } catch (_) {}
+    if (!context.mounted) return;
+    await CustomPrintInventorySheet.show(
+      context: context,
+      rawItems: rawItems,
+      collectorDisplayName: FirebaseAuth.instance.currentUser?.displayName,
     );
   }
 

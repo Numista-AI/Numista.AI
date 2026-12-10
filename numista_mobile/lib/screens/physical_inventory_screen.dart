@@ -10,6 +10,7 @@ import '../services/physical_inventory_service.dart';
 import '../services/inventory_label_pdf_service.dart';
 import '../utils/inventory_search_parser.dart';
 import '../utils/sold_item.dart';
+import '../widgets/custom_print_inventory_sheet.dart';
 import 'supplies_screen.dart';
 
 class PhysicalInventoryScreen extends StatefulWidget {
@@ -1306,6 +1307,30 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
             style: _subTabIndex == 1 ? _primaryBtnStyle : _outlineBtnStyle,
             onPressed: () => setState(() => _subTabIndex = 1),
             child: const Text('Supplies'),
+          ),
+          OutlinedButton.icon(
+            style: _outlineBtnStyle,
+            onPressed: (widget.overrideBrowseDemoModeForTest ??
+                    GuestSeedService.isBrowseDemoMode)
+                ? null
+                : () {
+                    final rawItems = _allActiveItems
+                        .map((item) => <String, dynamic>{
+                              ...item.data,
+                              '_collection': item.collection,
+                            })
+                        .toList();
+                    CustomPrintInventorySheet.show(
+                      context: context,
+                      rawItems: rawItems,
+                      collectorDisplayName:
+                          FirebaseAuth.instance.currentUser?.displayName,
+                      overrideBrowseDemoModeForTest:
+                          widget.overrideBrowseDemoModeForTest,
+                    );
+                  },
+            icon: const Icon(Icons.print_outlined),
+            label: const Text('Print Custom List'),
           ),
         ],
       ),
