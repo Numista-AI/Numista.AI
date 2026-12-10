@@ -723,40 +723,85 @@ def test_t17_e2_raw_coin_condition_first_2_turn(monkeypatch):
     assert v2["collector_value"]["high_usd"] == 70.0
 
 
-# T18: GEM Advisories #1 (±10% disclosure) & #2 (real Firestore-backed spend guard, no stub)
-def test_t18_gem_advisories_single_point_band_and_real_spend_guard():
+# T18: GEM Advisories #1 (±10% disclosure) & #2 (real Firestore-backed spend guard, aligned with 3aa76e14)
+def test_t18_gem_advisories_single_point_band_and_real_spend_guard(monkeypatch, caplog):
+    import logging
+
+    caplog.set_level(logging.CRITICAL)
+
     # (a) Single-point CpgVal emits range_basis & explicit ±10% disclosure
     sel = select_pricing_for_grade(SYNTH_PRICING_TABLE, grade="MS70", grading_service="CAC", has_cac=True)
     assert sel["range_basis"] == "estimated_band_from_single_point"
     assert sel["range_disclosure"] == "Estimated ±10% band around guide retail"
     assert sel["low_usd"] == 180.0 and sel["high_usd"] == 220.0
 
-    # (b) Real Firestore-backed spend guard enforces $25/day & $250/month (zero stub!)
+    # (b) Hard-max clamps & malformed env rejection (3aa76e14 N1)
+    monkeypatch.setenv("GEMINI_SPEND_CAP_USD", "999")
+    monkeypatch.setenv("GEMINI_SPEND_MONTHLY_CAP_USD", "999")
+    assert spend_guard.cap_usd() == 25.0
+    assert spend_guard.monthly_cap_usd() == 250.0
+    assert spend_guard.alert_usd() == 20.0
+    assert spend_guard.monthly_alert_usd() == 200.0
+
+    for bad_val in ("nan", "inf", "-5", "not-a-number"):
+        monkeypatch.setenv("GEMINI_SPEND_CAP_USD", bad_val)
+        assert spend_guard.cap_usd() == 25.0
+
+    monkeypatch.setenv("GEMINI_SPEND_CAP_USD", "10.0")
+    assert spend_guard.cap_usd() == 10.0
+    assert spend_guard.alert_usd() == 8.0
+    monkeypatch.delenv("GEMINI_SPEND_CAP_USD", raising=False)
+    monkeypatch.delenv("GEMINI_SPEND_MONTHLY_CAP_USD", raising=False)
+
+    # (c) Real Firestore-backed spend guard on _finops/gemini_spend/{days_et,months_et}
     fixed_now = datetime(2026, 12, 10, 17, 0, 0, tzinfo=timezone.utc)
     day_k, month_k = spend_guard._et_date_keys(fixed_now)
     db_real = _FakeFirestore()
 
-    # Record $21 -> allowed with warning, then +$4.50 -> $25.50 -> blocked on daily cap
+    # $21/day triggers GEMINI_SPEND_GUARD_ALERT; +$4.50 -> $25.50 trips GEMINI_SPEND_GUARD_TRIPPED
     spend_guard.record_ai_spend(db_real, model_name="gemini-4-neon", input_tokens=0, output_tokens=0, cost_usd=21.00, now_utc=fixed_now)
     ok = spend_guard.check_ai_spend_allowed(db_real, route="/test", now_utc=fixed_now)
     assert ok["daily_usd"] == 21.00
+    assert "_finops/gemini_spend/days_et/" + day_k in db_real.store
+    assert "_finops/gemini_spend/months_et/" + month_k in db_real.store
+    assert "event=GEMINI_SPEND_GUARD_ALERT" in caplog.text
 
     spend_guard.record_ai_spend(db_real, model_name="gemini-4-neon", input_tokens=0, output_tokens=0, cost_usd=4.50, now_utc=fixed_now)
-    with pytest.raises(spend_guard.AISpendStopError) as exc_d:
+    with pytest.raises(spend_guard.GeminiSpendCapExceeded) as exc_d:
         spend_guard.check_ai_spend_allowed(db_real, route="/test", now_utc=fixed_now)
     assert exc_d.value.scope == "daily"
+    assert exc_d.value.reason == "cap"
+    assert "event=GEMINI_SPEND_GUARD_TRIPPED" in caplog.text
 
-    # Monthly cap ($250) stops even when daily spend is $0
-    db_month = _FakeFirestore({
-        f"_metrics/ai_spend_daily/days/{day_k}": {"total_cost_usd": 0.0},
-        f"_metrics/ai_spend_monthly/months/{month_k}": {"total_cost_usd": 250.50},
+    # (d) Monthly cap ($250) takes precedence over daily cap & emits GEMINI_SPEND_GUARD_MONTHLY_*
+    caplog.clear()
+    db_both = _FakeFirestore({
+        f"_finops/gemini_spend/days_et/{day_k}": {"total_usd": 30.0},
+        f"_finops/gemini_spend/months_et/{month_k}": {"total_usd": 250.50},
     })
-    with pytest.raises(spend_guard.AISpendStopError) as exc_m:
-        spend_guard.check_ai_spend_allowed(db_month, route="/test", now_utc=fixed_now)
+    with pytest.raises(spend_guard.GeminiSpendCapExceeded) as exc_m:
+        spend_guard.check_ai_spend_allowed(db_both, route="/test", now_utc=fixed_now)
     assert exc_m.value.scope == "monthly"
+    assert exc_m.value.reason == "monthly_cap"
+    assert "event=GEMINI_SPEND_GUARD_MONTHLY_ALERT" in caplog.text
+    assert "event=GEMINI_SPEND_GUARD_MONTHLY_TRIPPED" in caplog.text
 
-    # Write-miss post-call policy: returns write_miss=True without raising
+    # (e) E7 write-miss: emits GEMINI_SPEND_GUARD_WRITE_FAILED, returns write_miss=True without raising,
+    #     and adds missed spend into in-process memo so subsequent check_ai_spend_allowed fails closed on cap
+    caplog.clear()
     broken_db = MagicMock()
     broken_db.collection.side_effect = RuntimeError("firestore down")
-    res_miss = spend_guard.record_ai_spend(broken_db, model_name="gemini-4-neon", input_tokens=100, output_tokens=50, now_utc=fixed_now)
+    res_miss = spend_guard.record_ai_spend(broken_db, model_name="gemini-4-neon", input_tokens=0, output_tokens=0, cost_usd=26.0, now_utc=fixed_now)
     assert res_miss["recorded"] is False and res_miss["write_miss"] is True
+    assert "event=GEMINI_SPEND_GUARD_WRITE_FAILED" in caplog.text
+    with pytest.raises(spend_guard.GeminiSpendCapExceeded) as exc_memo:
+        spend_guard.check_ai_spend_allowed(_FakeFirestore(), route="/test", now_utc=fixed_now)
+    assert exc_memo.value.reason == "cap"
+
+    # (f) Kill-switch emits GEMINI_SPEND_GUARD_DISABLED once per process
+    spend_guard.reset_spend_warn_memos_for_testing()
+    caplog.clear()
+    monkeypatch.setenv("GEMINI_SPEND_GUARD_ENABLED", "false")
+    res_dis = spend_guard.check_ai_spend_allowed(_FakeFirestore(), route="/test", now_utc=fixed_now)
+    assert res_dis["disabled"] is True
+    assert "event=GEMINI_SPEND_GUARD_DISABLED" in caplog.text
