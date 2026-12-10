@@ -1,11 +1,14 @@
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:numista_ai/screens/ai_chat_screen.dart';
+import 'package:numista_ai/screens/coin_detail_screen.dart';
 import 'package:numista_ai/screens/estate_planning_screen.dart';
 import 'package:numista_ai/services/melt_value_service.dart';
 import 'package:numista_ai/services/morgan_chat_context.dart';
 import 'package:numista_ai/services/portfolio_snapshot_service.dart';
 import 'package:numista_ai/utils/collection_valuation_label.dart';
 import 'package:numista_ai/widgets/collection_card_valuation_row.dart';
+import 'package:numista_ai/widgets/signed_storage_image.dart';
 
 void main() {
   group('D3 — Word-boundary face value parser & lookup priority', () {
@@ -51,6 +54,93 @@ void main() {
         }),
         0.0,
       );
+    });
+
+    test('resolveDetailEstValueDisplay shows face-value floor on CoinDetailScreen when CPG and AI are absent', () {
+      // 2026D Roosevelt Dime (empty AI, Pending AI, $0.00 sentinel, or empty country)
+      for (final aiRaw in ['', 'Pending', r'$0.00']) {
+        final dime = CoinDetailScreen.resolveDetailEstValueDisplay(
+          cpgRetail: 0.0,
+          aiEstimatedValue: aiRaw,
+          country: 'USA',
+          denomination: 'Dime',
+          programSeries: 'Roosevelt Dime',
+        );
+        expect(dime.amountText, r'$0.10');
+        expect(dime.numericAmount, 0.10);
+        expect(dime.subtext, 'Face value floor');
+        expect(dime.subtextKey, const Key('est_value_face_floor_subtext'));
+        expect(dime.isAiEstimate, isFalse);
+        expect(dime.isFaceValueFloor, isTrue);
+      }
+
+      // Empty country with US Dime denomination also falls back cleanly to $0.10
+      final dimeNoCountry = CoinDetailScreen.resolveDetailEstValueDisplay(
+        cpgRetail: 0.0,
+        aiEstimatedValue: '',
+        country: '',
+        denomination: 'Dime',
+        programSeries: 'Roosevelt Dime',
+      );
+      expect(dimeNoCountry.amountText, r'$0.10');
+      expect(dimeNoCountry.subtext, 'Face value floor');
+
+      // Quarter Eagle -> $2.50 face floor
+      final quarterEagle = CoinDetailScreen.resolveDetailEstValueDisplay(
+        cpgRetail: 0.0,
+        aiEstimatedValue: 'Pending',
+        country: 'USA',
+        denomination: 'Quarter Eagle',
+      );
+      expect(quarterEagle.amountText, r'$2.50');
+      expect(quarterEagle.numericAmount, 2.50);
+      expect(quarterEagle.subtext, 'Face value floor');
+      expect(quarterEagle.isAiEstimate, isFalse);
+      expect(quarterEagle.isFaceValueFloor, isTrue);
+
+      // CPG takes precedence over AI and face floor
+      final cpgCoin = CoinDetailScreen.resolveDetailEstValueDisplay(
+        cpgRetail: 0.20,
+        aiEstimatedValue: r'$1.00 - $2.00',
+        country: 'USA',
+        denomination: 'Cent',
+      );
+      expect(cpgCoin.amountText, r'$0.20');
+      expect(cpgCoin.numericAmount, 0.20);
+      expect(cpgCoin.subtext, isNull);
+      expect(cpgCoin.isAiEstimate, isFalse);
+      expect(cpgCoin.isFaceValueFloor, isFalse);
+
+      // Valid AI range takes precedence over face floor with midpoint numeric value
+      final aiCoin = CoinDetailScreen.resolveDetailEstValueDisplay(
+        cpgRetail: 0.0,
+        aiEstimatedValue: r'$1.00 - $2.00',
+        country: 'USA',
+        denomination: 'Dime',
+      );
+      expect(aiCoin.amountText, r'$1.00 - $2.00');
+      expect(aiCoin.numericAmount, 1.50);
+      expect(aiCoin.subtext, 'AI estimate');
+      expect(aiCoin.isAiEstimate, isTrue);
+      expect(aiCoin.isFaceValueFloor, isFalse);
+
+      // Foreign coin and non-legal-tender bullion/medals remain em dash
+      for (final item in [
+        ('Canada', '1 Cent'),
+        ('USA', 'Silver Round'),
+        ('USA', 'Commemorative Medal'),
+      ]) {
+        final res = CoinDetailScreen.resolveDetailEstValueDisplay(
+          cpgRetail: 0.0,
+          aiEstimatedValue: '',
+          country: item.$1,
+          denomination: item.$2,
+        );
+        expect(res.amountText, '—');
+        expect(res.numericAmount, 0.0);
+        expect(res.subtext, isNull);
+        expect(res.isFaceValueFloor, isFalse);
+      }
     });
   });
 
@@ -153,6 +243,67 @@ void main() {
       expect(validateEstateIdentityField(value: 'lawyer@example.com', isEmail: true), isNotNull);
       expect(validateEstateIdentityField(value: 'Arthur Collector'), isNull);
       expect(validateEstateIdentityField(value: 'counsel@apexlegal.com', isEmail: true), isNull);
+    });
+  });
+
+  group('P28 CORS — Kaggle/uploads preview image strategy & fetch guard', () {
+    const kaggleUrl =
+        'https://storage.googleapis.com/numista-uploads-studio-9101802118-8c9a8/kaggle/training/eisenhower_161.png';
+    const refUrl =
+        'https://storage.googleapis.com/numista-reference-library/us/dime.png';
+
+    test('uses WebHtmlElementStrategy.prefer for numista-uploads-* on web', () {
+      expect(
+        SignedStorageImage.webStrategyForUrl(kaggleUrl, isWeb: true),
+        WebHtmlElementStrategy.prefer,
+      );
+      expect(
+        SignedStorageImage.webStrategyForUrl(kaggleUrl, isWeb: false),
+        WebHtmlElementStrategy.never,
+      );
+      expect(
+        SignedStorageImage.webStrategyForUrl(refUrl, isWeb: true),
+        WebHtmlElementStrategy.never,
+      );
+      expect(
+        SignedStorageImage.webStrategyForUrl('', isWeb: true),
+        WebHtmlElementStrategy.never,
+      );
+    });
+
+    test('skips browser http.get CORS fetch only for numista-uploads-* on preview channels', () {
+      expect(
+        CoinDetailScreen.shouldSkipWebCorsImageFetch(
+          kaggleUrl,
+          isWeb: true,
+          pageHost: 'numista-vault--wave4-test-s0daysut.web.app',
+        ),
+        isTrue,
+      );
+      expect(
+        CoinDetailScreen.shouldSkipWebCorsImageFetch(
+          kaggleUrl,
+          isWeb: true,
+          pageHost: 'numista.ai',
+        ),
+        isFalse,
+      );
+      expect(
+        CoinDetailScreen.shouldSkipWebCorsImageFetch(
+          kaggleUrl,
+          isWeb: false,
+          pageHost: 'numista-vault--wave4-test-s0daysut.web.app',
+        ),
+        isFalse,
+      );
+      expect(
+        CoinDetailScreen.shouldSkipWebCorsImageFetch(
+          refUrl,
+          isWeb: true,
+          pageHost: 'numista-vault--wave4-test-s0daysut.web.app',
+        ),
+        isFalse,
+      );
     });
   });
 }

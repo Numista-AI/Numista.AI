@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import '../services/signed_photo_url_service.dart';
 
@@ -26,6 +27,29 @@ class SignedStorageImage extends StatefulWidget {
     this.errorBuilder,
     this.resolver,
   });
+
+  /// On Flutter Web (CanvasKit), `Image.network` uses XHR/fetch which
+  /// requires CORS `Access-Control-Allow-Origin`. The `numista-uploads-*`
+  /// bucket CORS policy only allows production origins and omits Firebase
+  /// Hosting preview channels (`*--*.web.app`), causing Kaggle/training and
+  /// uploaded bucket images to fail with CORS errors on preview.
+  /// Using `WebHtmlElementStrategy.prefer` renders an HTML `<img>` element
+  /// that loads cleanly on both preview and live without CORS errors.
+  static WebHtmlElementStrategy webStrategyForUrl(
+    String url, {
+    bool isWeb = kIsWeb,
+  }) {
+    if (!isWeb) return WebHtmlElementStrategy.never;
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null || !uri.hasScheme) return WebHtmlElementStrategy.never;
+    final host = uri.host.toLowerCase();
+    final path = uri.path.toLowerCase();
+    if (host == 'storage.googleapis.com' &&
+        path.startsWith('/numista-uploads-')) {
+      return WebHtmlElementStrategy.prefer;
+    }
+    return WebHtmlElementStrategy.never;
+  }
 
   @override
   State<SignedStorageImage> createState() => _SignedStorageImageState();
@@ -107,6 +131,7 @@ class _SignedStorageImageState extends State<SignedStorageImage> {
       fit: widget.fit,
       width: widget.width,
       height: widget.height,
+      webHtmlElementStrategy: SignedStorageImage.webStrategyForUrl(resolvedUrl),
       errorBuilder: (ctx, _, _) {
         if (SignedPhotoUrlService.needsSigning(_lastUrl) &&
             !_retriedAfterExpiry &&
