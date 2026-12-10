@@ -3170,92 +3170,91 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
 
   // --- Filters row --------------------------------------------------------
   Widget _buildFiltersRow(List<QueryDocumentSnapshot> allDocs) {
-    return Row(children: [
+    final showDropdown = SizedBox(
+      width: 118,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('Show:', style: TextStyle(color: _text, fontSize: 13)),
+        const SizedBox(height: 4),
+        _styledDropdown<CollectionLimitMode>(
+          value: _limitMode,
+          items: const [CollectionLimitMode.all, CollectionLimitMode.last100, CollectionLimitMode.last50],
+          label: (v) => v == CollectionLimitMode.all
+              ? 'All'
+              : (v == CollectionLimitMode.last100 ? 'Last 100' : 'Last 50'),
+          onChanged: (v) => setState(() {
+            _limitMode = v ?? CollectionLimitMode.all;
+            _subscribeCoinsStream();
+          }),
+        ),
+      ]),
+    );
+
+    final searchField = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        Icon(Icons.search, size: 15, color: _text),
+        const SizedBox(width: 4),
+        Text('Search', style: TextStyle(color: _text, fontSize: 13)),
+      ]),
+      const SizedBox(height: 4),
       SizedBox(
-        width: 118,
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Show:', style: TextStyle(color: _text, fontSize: 13)),
-          const SizedBox(height: 4),
-          _styledDropdown<CollectionLimitMode>(
-            value: _limitMode,
-            items: const [CollectionLimitMode.all, CollectionLimitMode.last100, CollectionLimitMode.last50],
-            label: (v) => v == CollectionLimitMode.all
-                ? 'All'
-                : (v == CollectionLimitMode.last100 ? 'Last 100' : 'Last 50'),
-            onChanged: (v) => setState(() {
-              _limitMode = v ?? CollectionLimitMode.all;
-              _subscribeCoinsStream();
-            }),
-          ),
-        ]),
-      ),
-      const SizedBox(width: 12),
-      Expanded(
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Icon(Icons.search, size: 15, color: _text),
-            const SizedBox(width: 4),
-            Text('Search', style: TextStyle(color: _text, fontSize: 13)),
-          ]),
-          const SizedBox(height: 4),
-          SizedBox(
-            height: 40,
-            child: TextField(
-              controller: _searchCtrl,
-              focusNode: _searchFocus,
-              style: TextStyle(color: _text, fontSize: 14),
-              decoration: InputDecoration(
-                filled: true,
-                fillColor: _surface,
-                focusColor: _surface,
-                hoverColor: _surface,
-                border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
-                    borderSide: BorderSide(color: _border, width: 1.5)),
-                enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
-                    borderSide: BorderSide(color: _border, width: 1.5)),
-                focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
-                    borderSide: BorderSide(color: _accent, width: 2.0)),
-                hintText: 'Search year, mint, cert #, item #, series...',
-                hintStyle: TextStyle(color: _subtext, fontSize: 14),
-                contentPadding: EdgeInsets.symmetric(horizontal: 12),
-                prefixIcon: Icon(Icons.search, size: 18, color: _subtext),
-                // The "Show sold" toggle lives inside the (flexible) search field so the filters Row
-                // never gains a fixed-width child: a FilterChip here overflowed a 390px phone by 47px.
-                suffixIcon: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (_searchQuery.isNotEmpty)
-                      IconButton(
-                          icon: Icon(Icons.clear, size: 16, color: _subtext),
-                          onPressed: () {
-                            _searchCtrl.clear();
-                            setState(() => _searchQuery = '');
-                          }),
-                    Tooltip(
-                      message: _showSold ? 'Hide sold items' : 'Show sold items',
-                      child: IconButton(
-                        key: const Key('show_sold_chip'),
-                        icon: Icon(Icons.sell_outlined, size: 18, color: _showSold ? _accent : _subtext),
-                        onPressed: () => setState(() => _showSold = !_showSold),
-                      ),
-                    ),
-                  ],
+        height: 44,
+        child: TextField(
+          controller: _searchCtrl,
+          focusNode: _searchFocus,
+          style: TextStyle(color: _text, fontSize: 14),
+          decoration: InputDecoration(
+            filled: true,
+            fillColor: _surface,
+            focusColor: _surface,
+            hoverColor: _surface,
+            border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(6),
+                borderSide: BorderSide(color: _border, width: 1.5)),
+            enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(6),
+                borderSide: BorderSide(color: _border, width: 1.5)),
+            focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(6),
+                borderSide: BorderSide(color: _accent, width: 2.0)),
+            hintText: 'Search year, mint, cert #, item #, series...',
+            hintStyle: TextStyle(color: _subtext, fontSize: 14),
+            contentPadding: EdgeInsets.symmetric(horizontal: 12),
+            prefixIcon: Icon(Icons.search, size: 18, color: _subtext),
+            // The "Show sold" toggle lives inside the (flexible) search field so the filters Row
+            // never gains a fixed-width child: a FilterChip here overflowed a 390px phone by 47px.
+            suffixIcon: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_searchQuery.isNotEmpty)
+                  IconButton(
+                      icon: Icon(Icons.clear, size: 16, color: _subtext),
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        setState(() => _searchQuery = '');
+                      }),
+                Tooltip(
+                  message: _showSold ? 'Hide sold items' : 'Show sold items',
+                  child: IconButton(
+                    key: const Key('show_sold_chip'),
+                    icon: Icon(Icons.sell_outlined, size: 18, color: _showSold ? _accent : _subtext),
+                    onPressed: () => setState(() => _showSold = !_showSold),
+                  ),
                 ),
-              ),
+              ],
             ),
           ),
-        ]),
+        ),
       ),
-      SizedBox(width: 12),
-      // ── Vertex AI Reference Search button ─────────────────────────────
-      if (widget.onNavigate != null)
-        Container(
-          margin: EdgeInsets.only(top: 22),
-          child: Tooltip(
-            message: 'Search 11,900+ coin reference entries with Vertex AI',
+    ]);
+
+    Widget? aiRefButton({required bool compactTopMargin}) {
+      if (widget.onNavigate == null) return null;
+      return Container(
+        margin: EdgeInsets.only(top: compactTopMargin ? 0 : 22),
+        child: Tooltip(
+          message: 'Search 11,900+ coin reference entries with Vertex AI',
+          child: SizedBox(
+            height: 44,
             child: ElevatedButton.icon(
               onPressed: () => widget.onNavigate!('Coin Search'),
               icon: Icon(Icons.manage_search, size: 16),
@@ -3266,14 +3265,49 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(6)),
                 padding: EdgeInsets.symmetric(
-                    horizontal: 14, vertical: 12),
+                    horizontal: 14, vertical: 10),
                 textStyle: TextStyle(
                     fontSize: 12, fontWeight: FontWeight.w600),
               ),
             ),
           ),
         ),
-    ]);
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 600) {
+          final btn = aiRefButton(compactTopMargin: true);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              searchField,
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.end,
+                children: [
+                  showDropdown,
+                  if (btn != null) btn,
+                ],
+              ),
+            ],
+          );
+        }
+        final btn = aiRefButton(compactTopMargin: false);
+        return Row(children: [
+          showDropdown,
+          const SizedBox(width: 12),
+          Expanded(child: searchField),
+          if (btn != null) ...[
+            const SizedBox(width: 12),
+            btn,
+          ],
+        ]);
+      },
+    );
   }
 
   void _toggleColumnVisibility(bool showOnlyPopulated) {
