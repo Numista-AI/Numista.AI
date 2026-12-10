@@ -14,6 +14,7 @@ class InventoryUndoSnapshot {
   final String? priorContainerId;
   final String? priorContainerCode;
   final List<Map<String, dynamic>> priorAllocations;
+  final dynamic priorSavedStorageLocation;
 
   const InventoryUndoSnapshot({
     required this.collection,
@@ -25,6 +26,7 @@ class InventoryUndoSnapshot {
     required this.priorContainerId,
     required this.priorContainerCode,
     required this.priorAllocations,
+    this.priorSavedStorageLocation,
   });
 }
 
@@ -308,6 +310,19 @@ class PhysicalInventoryService {
     );
   }
 
+  static Map<String, dynamic> _priorStorageLocationField(
+    InventoryItemRecord item,
+  ) {
+    final hasSaved = item.data.containsKey('prior_storage_location') &&
+        item.data['prior_storage_location'] != null;
+    final alreadyInContainer =
+        item.containerId != null && item.containerId!.trim().isNotEmpty;
+    if (!hasSaved && !alreadyInContainer) {
+      return {'prior_storage_location': item.storageLocation};
+    }
+    return const <String, dynamic>{};
+  }
+
   Future<InventoryUndoSnapshot> markItemInventoried({
     required InventoryItemRecord item,
     required InventoryContainer container,
@@ -330,6 +345,7 @@ class PhysicalInventoryService {
       priorContainerId: item.containerId,
       priorContainerCode: item.containerCode,
       priorAllocations: priorAllocs,
+      priorSavedStorageLocation: item.data['prior_storage_location'],
     );
 
     final updatedAllocs = List<Map<String, dynamic>>.from(
@@ -347,6 +363,7 @@ class PhysicalInventoryService {
     final ts = _store.serverTimestampSentinel();
     await _store.updateDoc(_collectionPath(item.collection), item.id, {
       'Storage Location': container.storageLocation,
+      ..._priorStorageLocationField(item),
       'inventoried': true,
       'inventoried_at': ts,
       'inventoried_qty': qty,
@@ -365,9 +382,13 @@ class PhysicalInventoryService {
         'Item ${item.id} is sold or pending transfer and is read-only.',
       );
     }
+    final restoredLocation = item.data['prior_storage_location'] is String
+        ? item.data['prior_storage_location'] as String
+        : '';
     final ts = _store.serverTimestampSentinel();
     await _store.updateDoc(_collectionPath(item.collection), item.id, {
-      'Storage Location': '',
+      'Storage Location': restoredLocation,
+      'prior_storage_location': null,
       'inventoried': false,
       'inventoried_at': null,
       'inventoried_qty': 0,
@@ -382,6 +403,7 @@ class PhysicalInventoryService {
     final ts = _store.serverTimestampSentinel();
     await _store.updateDoc(_collectionPath(snapshot.collection), snapshot.docId, {
       'Storage Location': snapshot.priorStorageLocation,
+      'prior_storage_location': snapshot.priorSavedStorageLocation,
       'inventoried': snapshot.priorInventoried,
       'inventoried_at': snapshot.priorInventoriedAt,
       'inventoried_qty': snapshot.priorInventoriedQty,
@@ -747,6 +769,7 @@ class PhysicalInventoryService {
           priorContainerId: item.containerId,
           priorContainerCode: item.containerCode,
           priorAllocations: priorAllocs,
+          priorSavedStorageLocation: item.data['prior_storage_location'],
         ),
       );
 
@@ -768,6 +791,7 @@ class PhysicalInventoryService {
           docId: item.id,
           data: {
             'Storage Location': container.storageLocation,
+            ..._priorStorageLocationField(item),
             'inventoried': true,
             'inventoried_at': ts,
             'inventoried_qty': qty,
@@ -804,6 +828,7 @@ class PhysicalInventoryService {
           docId: s.docId,
           data: {
             'Storage Location': s.priorStorageLocation,
+            'prior_storage_location': s.priorSavedStorageLocation,
             'inventoried': s.priorInventoried,
             'inventoried_at': s.priorInventoriedAt,
             'inventoried_qty': s.priorInventoriedQty,

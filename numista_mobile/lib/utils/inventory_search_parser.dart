@@ -145,6 +145,9 @@ class InventorySearchParser {
         .split(RegExp(r'\s+'))
         .where((t) => t.isNotEmpty)
         .toList();
+    final normTokens = tokens
+        .map(InventoryItemRecord.normalizeSearchToken)
+        .toList(growable: false);
 
     final results = <InventoryItemRecord>[];
     for (final item in items) {
@@ -173,14 +176,18 @@ class InventorySearchParser {
       }
 
       if (tokens.isNotEmpty) {
-        final normHaystack = InventoryItemRecord.normalizeSearchToken(item.haystack);
+        final nh = item.normHaystack.isNotEmpty
+            ? item.normHaystack
+            : InventoryItemRecord.normalizeSearchToken(item.haystack);
         var allMatch = true;
-        for (final token in tokens) {
-          final normToken = InventoryItemRecord.normalizeSearchToken(token);
-          if (!item.haystack.contains(token) &&
-              (normToken.isEmpty || !normHaystack.contains(normToken))) {
-            allMatch = false;
-            break;
+        for (var i = 0; i < tokens.length; i++) {
+          final token = tokens[i];
+          if (!item.haystack.contains(token)) {
+            final normToken = normTokens[i];
+            if (normToken.isEmpty || !nh.contains(normToken)) {
+              allMatch = false;
+              break;
+            }
           }
         }
         if (!allMatch) continue;

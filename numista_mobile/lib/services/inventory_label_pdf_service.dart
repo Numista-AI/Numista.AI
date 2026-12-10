@@ -153,6 +153,27 @@ class InventoryLabelPdfService {
     return raw;
   }
 
+  /// Normalizes year values (strips numeric `.0` suffixes and compacts ranges for 4x6).
+  static String formatLabelYear(dynamic raw, {bool compactFor4x6 = false}) {
+    if (raw == null) return '';
+    if (raw is num) {
+      if (raw % 1 == 0) return raw.toInt().toString();
+      final s = raw.toString().trim();
+      return s.endsWith('.0') ? s.substring(0, s.length - 2) : s;
+    }
+    var cleaned = raw.toString().trim();
+    if (RegExp(r'^\d{4}\.0+$').hasMatch(cleaned)) {
+      cleaned = cleaned.substring(0, 4);
+    }
+    if (compactFor4x6) {
+      final m = RegExp(r'^(\d{4})\s*-\s*(?:19|20)(\d{2})$').firstMatch(cleaned);
+      if (m != null) {
+        return '${m.group(1)}-${m.group(2)}';
+      }
+    }
+    return cleaned;
+  }
+
   static String formatLabelDenomination(InventoryItemRecord item) {
     final d = item.data;
     final series =
@@ -320,7 +341,7 @@ class InventoryLabelPdfService {
       if (item.isVoided) continue;
       final d = item.data;
       final itemNo = extractRetailerItemNo(d).toUpperCase();
-      final yrRaw = (d['Year'] ?? d['year'] ?? '').toString().trim();
+      final yrRaw = formatLabelYear(d['Year'] ?? d['year']);
       final row = LabelItemRow(
         itemId: item.id,
         retailerItemNo: itemNo,
@@ -622,8 +643,8 @@ class InventoryLabelPdfService {
     required bool isHeader,
   }) {
     final widths = includeValues
-        ? const [36.0, 22.0, 18.0, 108.0, 34.0, 20.0, 34.0]
-        : const [40.0, 24.0, 20.0, 126.0, 38.0, 24.0];
+        ? const [36.0, 34.0, 18.0, 96.0, 34.0, 20.0, 34.0]
+        : const [40.0, 36.0, 20.0, 114.0, 38.0, 24.0];
     final style = pw.TextStyle(
       fontSize: isHeader ? 8.5 : largeRowFontPt,
       fontWeight: isHeader ? pw.FontWeight.bold : pw.FontWeight.normal,
@@ -880,7 +901,10 @@ class InventoryLabelPdfService {
                             _buildLargeTableRow(
                               cells: [
                                 truncateWithEllipsis(r.retailerItemNo, 8),
-                                truncateWithEllipsis(r.year, 5),
+                                truncateWithEllipsis(
+                                  formatLabelYear(r.year, compactFor4x6: true),
+                                  8,
+                                ),
                                 truncateWithEllipsis(r.mintMark, 4),
                                 truncateWithEllipsis(
                                   r.denomination,
@@ -1158,12 +1182,47 @@ class InventoryLabelPdfService {
             decoration: pw.BoxDecoration(
               border: pw.Border.all(width: 0.9),
             ),
-            child: pw.Text(
-              'Verified By (Signature): ____________________________________    Date: ________________',
-              style: pw.TextStyle(
-                fontSize: 12.0,
-                fontWeight: pw.FontWeight.bold,
-              ),
+            child: pw.Row(
+              crossAxisAlignment: pw.CrossAxisAlignment.end,
+              children: [
+                pw.Text(
+                  'Verified By (Signature): ',
+                  style: pw.TextStyle(
+                    fontSize: 12.0,
+                    fontWeight: pw.FontWeight.bold,
+                  ),
+                ),
+                pw.Expanded(
+                  flex: 3,
+                  child: pw.Container(
+                    height: 14,
+                    decoration: const pw.BoxDecoration(
+                      border: pw.Border(
+                        bottom: pw.BorderSide(width: 0.9),
+                      ),
+                    ),
+                  ),
+                ),
+                pw.SizedBox(width: 16),
+                pw.Text(
+                  'Date: ',
+                  style: pw.TextStyle(
+                    fontSize: 12.0,
+                    fontWeight: pw.FontWeight.bold,
+                  ),
+                ),
+                pw.Expanded(
+                  flex: 1,
+                  child: pw.Container(
+                    height: 14,
+                    decoration: const pw.BoxDecoration(
+                      border: pw.Border(
+                        bottom: pw.BorderSide(width: 0.9),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ],

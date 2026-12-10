@@ -627,10 +627,36 @@ void main() {
           await tester.pumpAndSettle();
           expect(checkBoxRow, findsOneWidget);
 
+          final scrollRect = tester.getRect(find.byType(SingleChildScrollView));
           final secRect = tester.getRect(sec3);
           final cbRect = tester.getRect(checkBoxRow);
-          expect(secRect.right, lessThanOrEqualTo(sz.width));
-          expect(cbRect.right, lessThanOrEqualTo(sz.width));
+          expect(secRect.right, lessThanOrEqualTo(scrollRect.right - 16.0));
+          expect(cbRect.right, lessThanOrEqualTo(scrollRect.right - 16.0));
+
+          final selectedHeader = find.textContaining('Selected: 1 items (~');
+          await tester.ensureVisible(selectedHeader);
+          await tester.pumpAndSettle();
+          expect(
+            tester.getRect(selectedHeader).right,
+            lessThanOrEqualTo(scrollRect.right - 16.0),
+          );
+
+          final costBtn = find.widgetWithText(ElevatedButton, 'Cost & Value');
+          await tester.ensureVisible(costBtn);
+          await tester.pumpAndSettle();
+          expect(
+            tester.getRect(costBtn).right,
+            lessThanOrEqualTo(scrollRect.right - 16.0),
+          );
+
+          final coinsOnlyBtn = find.widgetWithText(ElevatedButton, 'Coins Only');
+          await tester.ensureVisible(coinsOnlyBtn);
+          await tester.pumpAndSettle();
+          expect(
+            tester.getRect(coinsOnlyBtn).right,
+            lessThanOrEqualTo(scrollRect.right - 16.0),
+          );
+
           expect(tester.takeException(), isNull);
         } finally {
           await tester.binding.setSurfaceSize(null);

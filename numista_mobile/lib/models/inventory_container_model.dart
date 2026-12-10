@@ -250,6 +250,7 @@ class InventoryItemRecord {
   final String title;
   final String subtitle;
   final String haystack;
+  final String normHaystack;
   final int quantity;
   final bool inventoried;
   final int inventoriedQty;
@@ -270,6 +271,7 @@ class InventoryItemRecord {
     required this.title,
     required this.subtitle,
     required this.haystack,
+    this.normHaystack = '',
     required this.quantity,
     required this.inventoried,
     required this.inventoriedQty,
@@ -304,8 +306,10 @@ class InventoryItemRecord {
     return '';
   }
 
+  static final RegExp _searchStripRe = RegExp(r'[#\s\-_]+');
+
   static String normalizeSearchToken(String raw) =>
-      raw.toLowerCase().replaceAll(RegExp(r'[#\s\-_]+'), '').trim();
+      raw.toLowerCase().replaceAll(_searchStripRe, '').trim();
 
   static int parseQuantity(dynamic raw) {
     if (raw is int) return raw > 0 ? raw : 1;
@@ -421,13 +425,16 @@ class InventoryItemRecord {
       if (loc.isNotEmpty) loc,
     ];
 
+    final builtHaystack = buildHaystack(data);
+
     return InventoryItemRecord(
       collection: collection,
       id: id,
       data: data,
       title: _buildTitle(collection, data),
       subtitle: subParts.join(' · '),
-      haystack: buildHaystack(data),
+      haystack: builtHaystack,
+      normHaystack: normalizeSearchToken(builtHaystack),
       quantity: qty,
       inventoried: inv,
       inventoriedQty: invQty,

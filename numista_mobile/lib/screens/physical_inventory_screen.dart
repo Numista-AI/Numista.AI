@@ -423,6 +423,10 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
         ..['inventoried_qty'] = qty
         ..['container_id'] = container.id
         ..['container_code'] = container.code;
+      if (item.data['prior_storage_location'] == null &&
+          (item.containerId == null || item.containerId!.trim().isEmpty)) {
+        nextData['prior_storage_location'] = item.storageLocation;
+      }
       _updateLocalItem(
         InventoryItemRecord.fromMap(
           collection: item.collection,
@@ -447,6 +451,7 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                 await _service.undoItemCheckOff(snap);
                 final reverted = Map<String, dynamic>.from(nextData)
                   ..['Storage Location'] = snap.priorStorageLocation
+                  ..['prior_storage_location'] = snap.priorSavedStorageLocation
                   ..['inventoried'] = snap.priorInventoried
                   ..['inventoried_qty'] = snap.priorInventoriedQty
                   ..['container_id'] = snap.priorContainerId
@@ -476,7 +481,12 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
   Future<void> _handleUnmark(InventoryItemRecord item) async {
     if (item.isReadOnly) return;
     await _service.unmarkItem(item: item);
+    final restoredLocation = item.data['prior_storage_location'] is String
+        ? item.data['prior_storage_location'] as String
+        : '';
     final nextData = Map<String, dynamic>.from(item.data)
+      ..['Storage Location'] = restoredLocation
+      ..['prior_storage_location'] = null
       ..['inventoried'] = false
       ..['inventoried_qty'] = 0
       ..['container_id'] = null
@@ -571,6 +581,11 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
             ..['inventoried_qty'] = existing.quantity
             ..['container_id'] = boxTarget.id
             ..['container_code'] = boxTarget.code;
+          if (existing.data['prior_storage_location'] == null &&
+              (existing.containerId == null ||
+                  existing.containerId!.trim().isEmpty)) {
+            nextData['prior_storage_location'] = existing.storageLocation;
+          }
           _updateLocalItem(
             InventoryItemRecord.fromMap(
               collection: existing.collection,
@@ -606,6 +621,7 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                     );
                     final reverted = Map<String, dynamic>.from(existing.data)
                       ..['Storage Location'] = snap.priorStorageLocation
+                      ..['prior_storage_location'] = snap.priorSavedStorageLocation
                       ..['inventoried'] = snap.priorInventoried
                       ..['inventoried_qty'] = snap.priorInventoriedQty
                       ..['container_id'] = snap.priorContainerId

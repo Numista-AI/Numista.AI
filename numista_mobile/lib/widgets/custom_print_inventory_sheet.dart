@@ -56,12 +56,19 @@ class _CustomPrintInventorySheetState extends State<CustomPrintInventorySheet> {
   String? _errorText;
   PrintCancelToken? _cancelToken;
   List<CustomPrintGroup> _cachedGroups = const [];
+  final ScrollController _scrollController = ScrollController();
 
   @override
   void initState() {
     super.initState();
     _config = widget.initialConfig ?? const CustomPrintConfig();
     _recomputeGroups();
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
   }
 
   @override
@@ -192,7 +199,11 @@ class _CustomPrintInventorySheetState extends State<CustomPrintInventorySheet> {
     }
   }
 
-  ButtonStyle _btnStyle({required bool primary, bool green = false}) =>
+  ButtonStyle _btnStyle({
+    required bool primary,
+    bool green = false,
+    bool compact = false,
+  }) =>
       ElevatedButton.styleFrom(
         minimumSize: const Size(0, 56),
         backgroundColor:
@@ -202,7 +213,10 @@ class _CustomPrintInventorySheetState extends State<CustomPrintInventorySheet> {
             ? null
             : const BorderSide(color: Color(0xFF94A3B8), width: 1.5),
         textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 12 : 18,
+          vertical: 14,
+        ),
       );
 
   @override
@@ -245,111 +259,144 @@ class _CustomPrintInventorySheetState extends State<CustomPrintInventorySheet> {
                 (media.height * (isCompactScreen ? 0.54 : 0.68)).clamp(220.0, 620.0),
           ),
           child: Scrollbar(
+            controller: _scrollController,
             thumbVisibility: true,
             child: SingleChildScrollView(
-              padding: const EdgeInsets.only(right: 6),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                Text(
-                  'Selected: $rowCount items (~$estPages pages) | Choose exact columns and layout:',
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                    color: _ink,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                const Text(
-                  '1. Quick Presets',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    color: _ink,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
+              controller: _scrollController,
+              padding: EdgeInsets.only(right: isCompactScreen ? 20 : 16),
+              child: SizedBox(
+                width: double.infinity,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    _presetButton(
-                      CustomPrintPreset.physicalCountChecklist,
-                      'Physical Count Checklist',
+                    Text(
+                      'Selected: $rowCount items (~$estPages pages) | Choose exact columns and layout:',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                        color: _ink,
+                      ),
                     ),
-                    _presetButton(
-                      CustomPrintPreset.cleanReferenceCopy,
-                      'Clean Reference',
+                    const SizedBox(height: 12),
+                    const Text(
+                      '1. Quick Presets',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: _ink,
+                      ),
                     ),
-                    _presetButton(
-                      CustomPrintPreset.storageContainerIndex,
-                      'Storage Box Index',
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: isCompactScreen ? 6 : 8,
+                      runSpacing: 8,
+                      children: [
+                        _presetButton(
+                          CustomPrintPreset.physicalCountChecklist,
+                          'Physical Count Checklist',
+                          compact: isCompactScreen,
+                        ),
+                        _presetButton(
+                          CustomPrintPreset.cleanReferenceCopy,
+                          'Clean Reference',
+                          compact: isCompactScreen,
+                        ),
+                        _presetButton(
+                          CustomPrintPreset.storageContainerIndex,
+                          'Storage Box Index',
+                          compact: isCompactScreen,
+                        ),
+                        _presetButton(
+                          CustomPrintPreset.costValueSummary,
+                          'Cost & Value',
+                          compact: isCompactScreen,
+                        ),
+                      ],
                     ),
-                    _presetButton(
-                      CustomPrintPreset.costValueSummary,
-                      'Cost & Value',
+                    const SizedBox(height: 16),
+                    const Text(
+                      '2. Scope, Grouping & Page Size',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: _ink,
+                      ),
                     ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                const Text(
-                  '2. Scope, Grouping & Page Size',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    color: _ink,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    _scopeButton(PrintCollectionScope.both, 'Coins + Currency'),
-                    _scopeButton(PrintCollectionScope.coins, 'Coins Only'),
-                    _scopeButton(PrintCollectionScope.currency, 'Currency Only'),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                const Text(
-                  'Page Orientation',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                    color: _ink,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    _orientationButton(PrintOrientation.landscape, 'Landscape'),
-                    _orientationButton(PrintOrientation.portrait, 'Portrait'),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                const Text(
-                  'Text Size',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                    color: _ink,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    _densityButton(
-                      PrintDensity.largePrint60Plus11pt,
-                      '60+ Large Print (11pt)',
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: isCompactScreen ? 6 : 8,
+                      runSpacing: 8,
+                      children: [
+                        _scopeButton(
+                          PrintCollectionScope.both,
+                          'Coins + Currency',
+                          compact: isCompactScreen,
+                        ),
+                        _scopeButton(
+                          PrintCollectionScope.coins,
+                          'Coins Only',
+                          compact: isCompactScreen,
+                        ),
+                        _scopeButton(
+                          PrintCollectionScope.currency,
+                          'Currency Only',
+                          compact: isCompactScreen,
+                        ),
+                      ],
                     ),
-                    _densityButton(PrintDensity.compact9pt, 'Compact (9pt)'),
-                  ],
-                ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Page Orientation',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                        color: _ink,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: isCompactScreen ? 6 : 8,
+                      runSpacing: 8,
+                      children: [
+                        _orientationButton(
+                          PrintOrientation.landscape,
+                          'Landscape',
+                          compact: isCompactScreen,
+                        ),
+                        _orientationButton(
+                          PrintOrientation.portrait,
+                          'Portrait',
+                          compact: isCompactScreen,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Text Size',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                        color: _ink,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: isCompactScreen ? 6 : 8,
+                      runSpacing: 8,
+                      children: [
+                        _densityButton(
+                          PrintDensity.largePrint60Plus11pt,
+                          '60+ Large Print (11pt)',
+                          compact: isCompactScreen,
+                        ),
+                        _densityButton(
+                          PrintDensity.compact9pt,
+                          'Compact (9pt)',
+                          compact: isCompactScreen,
+                        ),
+                      ],
+                    ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<PrintGroupingMode>(
                   isExpanded: true,
@@ -436,15 +483,15 @@ class _CustomPrintInventorySheetState extends State<CustomPrintInventorySheet> {
                             color: _ink,
                           ),
                         ),
-                        ElevatedButton(
-                          style: _btnStyle(primary: true),
-                          onPressed: () => _updateConfig(
-                            _config.copyWith(
-                              orientation: PrintOrientation.landscape,
-                            ),
-                          ),
-                          child: const Text('Switch to Landscape'),
-                        ),
+                ElevatedButton(
+                  style: _btnStyle(primary: true, compact: isCompactScreen),
+                  onPressed: () => _updateConfig(
+                    _config.copyWith(
+                      orientation: PrintOrientation.landscape,
+                    ),
+                  ),
+                  child: const Text('Switch to Landscape'),
+                ),
                       ],
                     ),
                   ),
@@ -567,18 +614,19 @@ class _CustomPrintInventorySheetState extends State<CustomPrintInventorySheet> {
                     ),
                   ),
                 ],
-              ],
+                  ],
+                ),
+              ),
             ),
           ),
         ),
-        ),
         actions: [
           Wrap(
-            spacing: 10,
+            spacing: isCompactScreen ? 6 : 10,
             runSpacing: 8,
             children: [
               ElevatedButton(
-                style: _btnStyle(primary: false),
+                style: _btnStyle(primary: false, compact: isCompactScreen),
                 onPressed: () {
                   if (_generating) {
                     _cancelToken?.cancel();
@@ -589,13 +637,17 @@ class _CustomPrintInventorySheetState extends State<CustomPrintInventorySheet> {
                 child: Text(_generating ? 'Cancel Build' : 'Close'),
               ),
               ElevatedButton.icon(
-                style: _btnStyle(primary: false),
+                style: _btnStyle(primary: false, compact: isCompactScreen),
                 onPressed: _generating ? null : _handleExportCsv,
                 icon: const Icon(Icons.table_view_outlined),
                 label: const Text('Export CSV'),
               ),
               ElevatedButton.icon(
-                style: _btnStyle(primary: true, green: true),
+                style: _btnStyle(
+                  primary: true,
+                  green: true,
+                  compact: isCompactScreen,
+                ),
                 onPressed: _generating ? null : _handlePrintPdf,
                 icon: const Icon(Icons.print_outlined),
                 label: const Text('Print / Save PDF'),
@@ -607,39 +659,55 @@ class _CustomPrintInventorySheetState extends State<CustomPrintInventorySheet> {
     );
   }
 
-  Widget _presetButton(CustomPrintPreset preset, String label) {
+  Widget _presetButton(
+    CustomPrintPreset preset,
+    String label, {
+    bool compact = false,
+  }) {
     final selected = _config.preset == preset;
     return ElevatedButton(
-      style: _btnStyle(primary: selected),
+      style: _btnStyle(primary: selected, compact: compact),
       onPressed: _generating ? null : () => _applyPreset(preset),
       child: Text(label),
     );
   }
 
-  Widget _scopeButton(PrintCollectionScope scope, String label) {
+  Widget _scopeButton(
+    PrintCollectionScope scope,
+    String label, {
+    bool compact = false,
+  }) {
     final selected = _config.scope == scope;
     return ElevatedButton(
-      style: _btnStyle(primary: selected),
+      style: _btnStyle(primary: selected, compact: compact),
       onPressed:
           _generating ? null : () => _updateConfig(_config.copyWith(scope: scope)),
       child: Text(label),
     );
   }
 
-  Widget _orientationButton(PrintOrientation o, String label) {
+  Widget _orientationButton(
+    PrintOrientation o,
+    String label, {
+    bool compact = false,
+  }) {
     final selected = _config.orientation == o;
     return ElevatedButton(
-      style: _btnStyle(primary: selected),
+      style: _btnStyle(primary: selected, compact: compact),
       onPressed:
           _generating ? null : () => _updateConfig(_config.copyWith(orientation: o)),
       child: Text(label),
     );
   }
 
-  Widget _densityButton(PrintDensity d, String label) {
+  Widget _densityButton(
+    PrintDensity d,
+    String label, {
+    bool compact = false,
+  }) {
     final selected = _config.density == d;
     return ElevatedButton(
-      style: _btnStyle(primary: selected),
+      style: _btnStyle(primary: selected, compact: compact),
       onPressed:
           _generating ? null : () => _updateConfig(_config.copyWith(density: d)),
       child: Text(label),

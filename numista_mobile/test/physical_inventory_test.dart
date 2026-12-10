@@ -1456,4 +1456,171 @@ void main() {
       contains('VAULT-BOX-MORGAN-SETS-2026'),
     );
   });
+
+  test('T30 (P28 Fix 1): bulkAdd & markItemInventoried preserve prior location and restore it on unmark', () async {
+    final store = _FakeInventoryDocStore();
+    final svc = PhysicalInventoryService(
+      store: store,
+      userDocPathProvider: () => 'users/test_user',
+    );
+    final boxA = _sampleContainer(
+      id: 'box_a',
+      code: 'BOX-A',
+      name: 'Box A',
+      storageLocation: 'Temp Inventory Desk',
+      status: 'open',
+    );
+    final boxB = _sampleContainer(
+      id: 'box_b',
+      code: 'BOX-B',
+      name: 'Box B',
+      storageLocation: 'Safe Shelf B',
+      status: 'open',
+    );
+
+    final coinVault = InventoryItemRecord.fromMap(
+      collection: 'coins',
+      id: 'coin_loc_1',
+      data: {
+        'Year': '1921',
+        'Mint Mark': 'D',
+        'Denomination': 'Morgan Dollar',
+        'Storage Location': 'Vault Shelf A',
+        'Quantity': 1,
+      },
+    );
+    final coinRack = InventoryItemRecord.fromMap(
+      collection: 'coins',
+      id: 'coin_loc_2',
+      data: {
+        'Year': '1922',
+        'Mint Mark': 'S',
+        'Denomination': 'Peace Dollar',
+        'Storage Location': 'B1/P/1/1',
+        'Quantity': 1,
+      },
+    );
+
+    // 1. Bulk add saves prior_storage_location on first container assignment
+    final bulkRes = await svc.bulkAddItemsToContainer(
+      items: [coinVault, coinRack],
+      container: boxA,
+    );
+    expect(bulkRes.updatedCount, 2);
+    expect(store.ops[0].data['Storage Location'], 'Temp Inventory Desk');
+    expect(store.ops[0].data['prior_storage_location'], 'Vault Shelf A');
+    expect(store.ops[1].data['prior_storage_location'], 'B1/P/1/1');
+
+    // Simulate updated Firestore state in BOX-A, then move/mark into BOX-B:
+    // original prior_storage_location must NOT be overwritten by BOX-A location.
+    final coinInBoxA = InventoryItemRecord.fromMap(
+      collection: 'coins',
+      id: 'coin_loc_1',
+      data: {
+        ...coinVault.data,
+        'Storage Location': 'Temp Inventory Desk',
+        'prior_storage_location': 'Vault Shelf A',
+        'container_id': 'box_a',
+        'container_code': 'BOX-A',
+        'inventoried': true,
+        'inventoried_qty': 1,
+      },
+    );
+    final markSnap = await svc.markItemInventoried(
+      item: coinInBoxA,
+      container: boxB,
+    );
+    expect(store.ops.last.data['Storage Location'], 'Safe Shelf B');
+    expect(store.ops.last.data.containsKey('prior_storage_location'), isFalse);
+
+    // 2. Unmark restores pre-box Storage Location and clears prior_storage_location
+    final coinInBoxB = InventoryItemRecord.fromMap(
+      collection: 'coins',
+      id: 'coin_loc_1',
+      data: {
+        ...coinInBoxA.data,
+        'Storage Location': 'Safe Shelf B',
+        'container_id': 'box_b',
+        'container_code': 'BOX-B',
+      },
+    );
+    await svc.unmarkItem(item: coinInBoxB);
+    expect(store.ops.last.data['Storage Location'], 'Vault Shelf A');
+    expect(store.ops.last.data['prior_storage_location'], isNull);
+    expect(store.ops.last.data['container_id'], isNull);
+
+    // 3. Single mark + undo preserves & restores exact snapshot
+    await svc.undoItemCheckOff(markSnap);
+    expect(store.ops.last.data['Storage Location'], 'Temp Inventory Desk');
+    expect(store.ops.last.data['prior_storage_location'], 'Vault Shelf A');
+
+    // 4. Bulk undo restores original Storage Location and null prior_storage_location
+    await svc.undoBulkAddToContainer(bulkRes.undoSnapshots);
+    expect(store.ops.last.data['Storage Location'], 'B1/P/1/1');
+    expect(store.ops.last.data['prior_storage_location'], isNull);
+  });
+
+  test('T31 (P28 Fix 1): 4x6 formatLabelYear prevents 19... truncation & Contents Sheet keeps Date single-line', () async {
+    expect(InventoryLabelPdfService.formatLabelYear(1914.0), '1914');
+    expect(InventoryLabelPdfService.formatLabelYear('1914.0'), '1914');
+    expect(
+      InventoryLabelPdfService.formatLabelYear('1909-1958', compactFor4x6: true),
+      '1909-58',
+    );
+
+    final box = _sampleContainer(
+      id: 'box_yrs',
+      code: 'FT-TEST-BOX-SEAL',
+      name: 'Year Check Box',
+      storageLocation: 'Shelf D',
+      status: 'sealed',
+      sealSerial: 'SEAL-000900',
+      sealedAt: '2026-12-10T15:00:00Z',
+    );
+    final yrItems = [
+      InventoryItemRecord.fromMap(
+        collection: 'coins',
+        id: 'yr_float',
+        data: {
+          'Year': 1914.0,
+          'Mint Mark': 'D',
+          'Denomination': 'Indian Head Gold Five Dollar',
+          'Condition': 'AU-58',
+          'Quantity': 1,
+        },
+      ),
+      InventoryItemRecord.fromMap(
+        collection: 'coins',
+        id: 'yr_range',
+        data: {
+          'Year': '1909-1958',
+          'Mint Mark': '',
+          'Denomination': 'Lincoln Cent (Wheat Reverse)',
+          'Condition': 'Circulated',
+          'Quantity': 1,
+        },
+      ),
+    ];
+
+    final bytes4x6 = await InventoryLabelPdfService.buildLargeLabelPdf(
+      container: box,
+      items: yrItems,
+      overrideBrowseDemoMode: false,
+      compressPdf: false,
+    );
+    final tokens4x6 = extractPdfTextTokens(bytes4x6);
+    expect(tokens4x6, contains('1914'));
+    expect(tokens4x6, contains('1909-58'));
+    expect(tokens4x6, isNot(contains('19...')));
+
+    final sheetBytes = await InventoryLabelPdfService.buildContentsSheetPdf(
+      container: box,
+      items: yrItems,
+      overrideBrowseDemoMode: false,
+      compressPdf: false,
+    );
+    final sheetTokens = extractPdfTextTokens(sheetBytes);
+    expect(sheetTokens, contains('Verified By (Signature):'));
+    expect(sheetTokens, contains('Date:'));
+  });
 }
