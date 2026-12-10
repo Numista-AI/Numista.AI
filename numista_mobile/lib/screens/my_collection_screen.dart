@@ -48,7 +48,7 @@ import '../services/morgan_chat_context.dart';
 import '../services/set_grouping_service.dart';
 import '../models/collection_row.dart';
 import '../constants.dart';
-import '../constants/denomination_canon.dart';
+import '../utils/collection_search_filter.dart';
 import '../widgets/collection_card_valuation_row.dart';
 import '../widgets/collection_card_image.dart';
 import '../widgets/batch_valuation_confirm_dialog.dart';
@@ -227,7 +227,31 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
   String? _selectedCoinId;
   CollectionLimitMode _limitMode = CollectionLimitMode.all;
   String  _searchQuery      = '';
+  String? _selectedMintMark;
+  String? _selectedDenomination;
   Set<String>? _morganCoinIdsFilter;
+
+  bool get _hasActiveFilters =>
+      _searchQuery.trim().isNotEmpty ||
+      _coinOriginFilter != 'All' ||
+      _selectedMintMark != null ||
+      _selectedDenomination != null ||
+      (_morganCoinIdsFilter != null && _morganCoinIdsFilter!.isNotEmpty);
+
+  void _clearAllFilters() {
+    _searchDebounce?.cancel();
+    _searchCtrl.clear();
+    setState(() {
+      _searchQuery = '';
+      _coinOriginFilter = 'All';
+      _selectedMintMark = null;
+      _selectedDenomination = null;
+      _morganCoinIdsFilter = null;
+    });
+    MorganScreenStateRegistry.instance.updateContextData({
+      'activeSearchQuery': '',
+    });
+  }
   // _showInspector removed — inspector is now always expanded in the dialog
   // Default: sort by date added, newest first (column index -1 = special Added sort)
   // Users can click any column header to override.
@@ -1125,16 +1149,9 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
     return rows;
   }
 
-  /// Filter CollectionRows — adapted from _filtered() for the CollectionRow pipeline.
-  /// - Transferred items: hidden
-  /// - Supplies: hidden
-  /// - Virtual non-coin children on Coins tab: hidden
-  /// - Real parent_set_id children: always shown (exclusive rule prevents virtual dupes)
-  /// - Origin filter: U.S. / World via _rowField
-  /// - Search: 14 keys (PascalCase + snake_case)
-  List<CollectionRow> _filteredRows(List<CollectionRow> rows) {
-    // Phase 1: Visibility gate
-    final List<CollectionRow> visible = rows.where((row) {
+  /// Phase-1 visibility gate for Coins tab rows (shared by filter + option builders).
+  List<CollectionRow> _visibleCoinRows(List<CollectionRow> rows) {
+    return rows.where((row) {
       final m = row.data;
       if (m.isEmpty) return false;
 
@@ -1166,8 +1183,8 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
         // All tab / other tabs: all virtual children pass
       }
 
-      // Search reveals everything (including parent_set_id real children)
-      if (_searchQuery.isNotEmpty) return true;
+      // Active filters reveal everything (including parent_set_id real children)
+      if (_hasActiveFilters) return true;
 
       // Real docs: real parent_set_id children always show.
       // The exclusive rule in _expandedRows() already prevents virtual dupes
@@ -1182,6 +1199,18 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
 
       return true;
     }).toList();
+  }
+
+  /// Filter CollectionRows — adapted from _filtered() for the CollectionRow pipeline.
+  /// - Transferred items: hidden
+  /// - Supplies: hidden
+  /// - Virtual non-coin children on Coins tab: hidden
+  /// - Real parent_set_id children: always shown (exclusive rule prevents virtual dupes)
+  /// - Origin filter: U.S. / World via _rowField
+  /// - Mint Mark + Denomination dropdowns + multi-word AND search via CollectionSearchFilter
+  List<CollectionRow> _filteredRows(List<CollectionRow> rows) {
+    // Phase 1: Visibility gate
+    final List<CollectionRow> visible = _visibleCoinRows(rows);
 
     // Phase 2: Origin filter (U.S. / World)
     const usAllowList = {
@@ -1228,12 +1257,17 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
         ? originFiltered
         : originFiltered.where((row) => _morganCoinIdsFilter!.contains(row.id)).toList();
 
-    // Phase 3: Search filter (both PascalCase _F keys, snake_case & Retailer Item No.)
-    if (_searchQuery.isEmpty) return idFiltered;
-    return idFiltered
-        .where((row) =>
-            MyCollectionScreen.matchesCollectionSearchQuery(row.data, _searchQuery))
-        .toList();
+    // Phase 3: Mint Mark, Denomination & multi-word AND search
+    return idFiltered.where((row) {
+      final m = row.data;
+      if (!CollectionSearchFilter.matchesMintMark(m, _selectedMintMark)) {
+        return false;
+      }
+      if (!CollectionSearchFilter.matchesDenomination(m, _selectedDenomination)) {
+        return false;
+      }
+      return CollectionSearchFilter.matchesSearchQuery(m, _searchQuery);
+    }).toList();
   }
 
   /// Sort CollectionRows — adapted from _sorted() for the CollectionRow pipeline.
@@ -1291,7 +1325,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
       final itemType = m['item_type']?.toString().toLowerCase().trim() ?? '';
       final isSupply = m['is_supply'] == true || itemType == 'supply';
       if (isSupply) return false;
-      if (_searchQuery.isNotEmpty || !hideSetMembers) return true;
+      if (_hasActiveFilters || !hideSetMembers) return true;
       final parentSetId = m['parent_set_id']?.toString() ?? '';
       return parentSetId.isEmpty;
     }).toList();
@@ -1333,10 +1367,20 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
       return true;
     }).toList();
 
-    if (_searchQuery.isEmpty) return originFiltered;
+    if (_selectedMintMark == null &&
+        _selectedDenomination == null &&
+        _searchQuery.trim().isEmpty) {
+      return originFiltered;
+    }
     return originFiltered.where((doc) {
       final m = (doc.data() as Map<String, dynamic>?) ?? {};
-      return MyCollectionScreen.matchesCollectionSearchQuery(m, _searchQuery);
+      if (!CollectionSearchFilter.matchesMintMark(m, _selectedMintMark)) {
+        return false;
+      }
+      if (!CollectionSearchFilter.matchesDenomination(m, _selectedDenomination)) {
+        return false;
+      }
+      return CollectionSearchFilter.matchesSearchQuery(m, _searchQuery);
     }).toList();
   }
 
@@ -1488,7 +1532,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                             spotPrices: _spotPrices,
                             valuation: _valuation,
                             onRunValuation: _handleRequestBatchValuation,
-                            isFiltered: _searchQuery.isNotEmpty || _coinOriginFilter != 'All',
+                            isFiltered: _hasActiveFilters,
                           ),
                         ),
                         const SizedBox(width: 12),
@@ -1526,7 +1570,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                           spotPrices: _spotPrices,
                           valuation: _valuation,
                           onRunValuation: _handleRequestBatchValuation,
-                          isFiltered: _searchQuery.isNotEmpty || _coinOriginFilter != 'All',
+                          isFiltered: _hasActiveFilters,
                         ),
                       ],
                     ],
@@ -1673,19 +1717,172 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
     }
   }
 
+  Widget _buildFilterDropdown<T>({
+    required Key dropdownKey,
+    required T? value,
+    required String allLabel,
+    required List<T> options,
+    required String Function(T) optionLabel,
+    required ValueChanged<T?> onChanged,
+    required double width,
+  }) {
+    return Container(
+      width: width,
+      height: 44,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: _surface,
+        border: Border.all(
+          color: value != null ? _accent : _border,
+          width: value != null ? 1.5 : 1.0,
+        ),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<T?>(
+          key: dropdownKey,
+          value: value,
+          isExpanded: true,
+          icon: Icon(Icons.keyboard_arrow_down, size: 18, color: _text),
+          dropdownColor: _surface,
+          items: [
+            DropdownMenuItem<T?>(
+              value: null,
+              child: Text(
+                allLabel,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: _subtext, fontSize: 13),
+              ),
+            ),
+            ...options.map(
+              (opt) => DropdownMenuItem<T?>(
+                value: opt,
+                child: Text(
+                  optionLabel(opt),
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: _text, fontSize: 13),
+                ),
+              ),
+            ),
+          ],
+          onChanged: onChanged,
+        ),
+      ),
+    );
+  }
+
   Widget _buildCoinsTab(List<CollectionRow> rows, List<CollectionRow> allRows, {bool advanced = false}) {
     final mediaSize = MediaQuery.sizeOf(context);
     final isWideViewport = mediaSize.width >= 900;
-    final chromeReserve = isWideViewport ? 196.0 : 320.0;
+    final chromeReserve = isWideViewport ? 248.0 : 372.0;
     final double gridHeight = math.max(
-      isWideViewport ? 576.0 : 420.0,
+      isWideViewport ? 540.0 : 420.0,
       mediaSize.height - chromeReserve,
     );
+
+    final visibleCoinsRows = _visibleCoinRows(allRows);
+    final visibleMaps = visibleCoinsRows.map((r) => r.data);
+    final mintOptions = CollectionSearchFilter.availableMintMarks(
+      visibleMaps,
+      activeSelection: _selectedMintMark,
+    );
+    final denomOptions = CollectionSearchFilter.availableDenominations(
+      visibleMaps,
+      activeSelection: _selectedDenomination,
+    );
+    final effectiveMint =
+        (_selectedMintMark != null && mintOptions.contains(_selectedMintMark))
+            ? _selectedMintMark
+            : null;
+    final effectiveDenom = (_selectedDenomination != null &&
+            denomOptions.contains(_selectedDenomination))
+        ? _selectedDenomination
+        : null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildFiltersRow(_cachedCoinsDocs),
+        const SizedBox(height: 6),
+
+        // Mint Mark, Denomination, match count, and Clear Filters bar
+        SizedBox(
+          width: double.infinity,
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _buildFilterDropdown<String>(
+                dropdownKey: const Key('collection_mint_mark_filter'),
+                value: effectiveMint,
+                allLabel: 'All Mints',
+                options: mintOptions,
+                optionLabel: CollectionSearchFilter.formatMintMarkOptionLabel,
+                onChanged: (v) => setState(() => _selectedMintMark = v),
+                width: 175,
+              ),
+              _buildFilterDropdown<String>(
+                dropdownKey: const Key('collection_denomination_filter'),
+                value: effectiveDenom,
+                allLabel: 'All Denominations',
+                options: denomOptions,
+                optionLabel: (v) => v,
+                onChanged: (v) => setState(() => _selectedDenomination = v),
+                width: 185,
+              ),
+              Container(
+                key: const Key('collection_match_count'),
+                height: 44,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(
+                  color: _hasActiveFilters ? _accent.withAlpha(22) : _surface,
+                  border: Border.all(
+                    color: _hasActiveFilters ? _accent : _border,
+                  ),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Center(
+                  widthFactor: 1.0,
+                  child: Text(
+                    _hasActiveFilters
+                        ? 'Showing ${rows.length} of ${visibleCoinsRows.length}'
+                        : '${rows.length} ${rows.length == 1 ? 'coin' : 'coins'}',
+                    style: TextStyle(
+                      color: _hasActiveFilters ? _accent : _subtext,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+              if (_hasActiveFilters)
+                SizedBox(
+                  height: 44,
+                  child: TextButton.icon(
+                    key: const Key('collection_clear_filters_button'),
+                    onPressed: _clearAllFilters,
+                    icon: Icon(Icons.filter_alt_off, size: 16, color: _accent),
+                    label: Text(
+                      'Clear Filters',
+                      style: TextStyle(
+                        color: _accent,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(6),
+                        side: BorderSide(color: _accent.withAlpha(120)),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
         const SizedBox(height: 6),
 
         // Toolbar: origin sub-filter + view toggle + column visibility toggle + AI Report button
@@ -1912,8 +2109,33 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
         else if (rows.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 40),
-            child: Center(child: Text('No coins match your filter.',
-                style: TextStyle(color: _subtext))))
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'No coins match your filter.',
+                    style: TextStyle(color: _subtext),
+                  ),
+                  if (_hasActiveFilters) ...[
+                    const SizedBox(height: 12),
+                    TextButton.icon(
+                      key: const Key('collection_empty_clear_filters_button'),
+                      onPressed: _clearAllFilters,
+                      icon: Icon(Icons.filter_alt_off, size: 16, color: _accent),
+                      label: Text(
+                        'Clear Filters',
+                        style: TextStyle(
+                          color: _accent,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          )
         else
           SizedBox(
             height: gridHeight,
@@ -2996,7 +3218,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                 focusedBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(6),
                     borderSide: BorderSide(color: _accent, width: 2.0)),
-                hintText: 'Search by year, series, grade, item # (e.g. ST78)...',
+                hintText: 'Search year, mint, cert #, item #, series...',
                 hintStyle: TextStyle(color: _subtext, fontSize: 14),
                 contentPadding: EdgeInsets.symmetric(horizontal: 12),
                 prefixIcon: Icon(Icons.search, size: 18, color: _subtext),
