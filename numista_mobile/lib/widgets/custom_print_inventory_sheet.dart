@@ -118,7 +118,6 @@ class _CustomPrintInventorySheetState extends State<CustomPrintInventorySheet> {
       final bytes = await CustomInventoryPdfService.generatePdfBytes(
         rawItems: widget.rawItems,
         config: _config,
-        collectorDisplayName: widget.collectorDisplayName,
         cancelToken: token,
         overrideBrowseDemoMode: widget.overrideBrowseDemoModeForTest,
         onProgress: (p, msg) {
@@ -280,12 +279,37 @@ class _CustomPrintInventorySheetState extends State<CustomPrintInventorySheet> {
                   ],
                 ),
                 const SizedBox(height: 10),
+                const Text(
+                  'Page Orientation',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: _ink,
+                  ),
+                ),
+                const SizedBox(height: 6),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
                   children: [
                     _orientationButton(PrintOrientation.landscape, 'Landscape'),
                     _orientationButton(PrintOrientation.portrait, 'Portrait'),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                const Text(
+                  'Text Size',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: _ink,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
                     _densityButton(
                       PrintDensity.largePrint60Plus11pt,
                       '60+ Large Print (11pt)',
@@ -450,6 +474,38 @@ class _CustomPrintInventorySheetState extends State<CustomPrintInventorySheet> {
                         const Expanded(
                           child: Text(
                             'Include Cover & Exact Table of Contents',
+                            style: TextStyle(fontSize: 18, color: _ink),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                InkWell(
+                  onTap: _generating
+                      ? null
+                      : () => _updateConfig(
+                            _config.copyWith(
+                              includeSoldItems: !_config.includeSoldItems,
+                            ),
+                          ),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 56),
+                    child: Row(
+                      children: [
+                        Checkbox(
+                          value: _config.includeSoldItems,
+                          onChanged: _generating
+                              ? null
+                              : (v) => _updateConfig(
+                                    _config.copyWith(
+                                      includeSoldItems: v ?? false,
+                                    ),
+                                  ),
+                        ),
+                        const Expanded(
+                          child: Text(
+                            'Include Sold Items',
                             style: TextStyle(fontSize: 18, color: _ink),
                           ),
                         ),

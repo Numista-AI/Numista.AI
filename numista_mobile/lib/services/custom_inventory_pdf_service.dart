@@ -112,6 +112,9 @@ class CustomPrintGroup {
 class CustomInventoryPdfService {
   CustomInventoryPdfService._();
 
+  static const String neutralDocumentTitle = 'Physical Inventory Checklist';
+  static const double largePrintBodyFontPt = 11.5;
+  static const double compactBodyFontPt = 9.0;
   static const int pdfMaxPagesCap = 1000;
   static const int yieldBatchSize = 250;
   static const int _tableChunkSize = 80;
@@ -452,7 +455,7 @@ class CustomInventoryPdfService {
   static int estimatePageCount(int rowCount, CustomPrintConfig config) {
     if (rowCount <= 0) return 1;
     final rowsPerPage =
-        config.density == PrintDensity.largePrint60Plus11pt ? 20 : 30;
+        config.density == PrintDensity.largePrint60Plus11pt ? 14 : 26;
     final bodyPages = (rowCount / rowsPerPage).ceil();
     return bodyPages + (config.includeCoverToc ? 1 : 0);
   }
@@ -532,14 +535,16 @@ class CustomInventoryPdfService {
   static pw.Widget _buildCellWidget(
     CustomPrintRow row,
     PrintColumnId col,
-    pw.TextStyle cellStyle,
-  ) {
+    pw.TextStyle cellStyle, {
+    bool isLarge = true,
+  }) {
     final spec = kPrintColumnSpecs[col]!;
     if (col == PrintColumnId.checkBox) {
+      final boxSize = isLarge ? 12.0 : 10.0;
       return pw.Center(
         child: pw.Container(
-          width: 10.5,
-          height: 10.5,
+          width: boxSize,
+          height: boxSize,
           decoration: pw.BoxDecoration(
             color: PdfColors.white,
             border: pw.Border.all(color: PdfColor.fromInt(0xFF1E293B), width: 1.0),
@@ -592,23 +597,27 @@ class CustomInventoryPdfService {
   static Future<pw.Document> _composePdfPass({
     required List<CustomPrintGroup> groups,
     required CustomPrintConfig config,
-    required String safeHeaderLabel,
     required Map<String, int>? knownStartPages,
     Map<String, int>? discoveredStartPages,
     PrintCancelToken? cancelToken,
     void Function(double progress, String status)? onProgress,
     double baseProgress = 0.0,
     double spanProgress = 0.5,
+    bool compressPdf = true,
   }) async {
     _throwIfCancelled(cancelToken);
 
     final pageFormat = config.orientation == PrintOrientation.landscape
         ? PdfPageFormat.letter.landscape
         : PdfPageFormat.letter;
-    final rowFontPt =
-        config.density == PrintDensity.largePrint60Plus11pt ? 10.5 : 8.8;
-    final rowPadV =
-        config.density == PrintDensity.largePrint60Plus11pt ? 4.2 : 2.8;
+    final isLarge = config.density == PrintDensity.largePrint60Plus11pt;
+    final rowFontPt = isLarge ? largePrintBodyFontPt : compactBodyFontPt;
+    final rowPadV = isLarge ? 5.0 : 2.8;
+    final tocHeaderFontPt = isLarge ? 12.0 : 10.0;
+    final tocRowFontPt = isLarge ? 11.5 : 9.5;
+    final subtitleFontPt = isLarge ? 11.5 : 9.5;
+    final sectionHeaderFontPt = isLarge ? 13.5 : 11.5;
+    final footerFontPt = isLarge ? 10.0 : 8.5;
 
     final thStyle = pw.TextStyle(
       fontSize: rowFontPt,
@@ -622,8 +631,8 @@ class CustomInventoryPdfService {
     final colWidths = _buildColumnWidths(config);
 
     final doc = pw.Document(
-      compress: true,
-      title: '$safeHeaderLabel — Physical Inventory Checklist',
+      compress: compressPdf,
+      title: neutralDocumentTitle,
     );
 
     final totalRows = groups.fold<int>(0, (s, g) => s + g.rows.length);
@@ -645,16 +654,16 @@ class CustomInventoryPdfService {
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
               children: [
                 pw.Text(
-                  '$safeHeaderLabel | Custom Inventory Checklist',
-                  style: const pw.TextStyle(
-                    fontSize: 9,
-                    color: PdfColor.fromInt(0xFF475569),
+                  neutralDocumentTitle,
+                  style: pw.TextStyle(
+                    fontSize: footerFontPt,
+                    color: const PdfColor.fromInt(0xFF475569),
                   ),
                 ),
                 pw.Text(
                   'Page ${ctx.pageNumber} of ${ctx.pagesCount}',
                   style: pw.TextStyle(
-                    fontSize: 9,
+                    fontSize: footerFontPt,
                     fontWeight: pw.FontWeight.bold,
                     color: const PdfColor.fromInt(0xFF334155),
                   ),
@@ -664,7 +673,7 @@ class CustomInventoryPdfService {
           ),
           build: (_) => [
             pw.Text(
-              '$safeHeaderLabel - Physical Inventory Checklist',
+              neutralDocumentTitle,
               style: pw.TextStyle(
                 fontSize: 20,
                 fontWeight: pw.FontWeight.bold,
@@ -674,9 +683,9 @@ class CustomInventoryPdfService {
             pw.SizedBox(height: 4),
             pw.Text(
               'Total Selected Items: $totalRows | Columns: ${config.selectedColumns.map((c) => kPrintColumnSpecs[c]!.shortHeader).join(', ')}',
-              style: const pw.TextStyle(
-                fontSize: 10.5,
-                color: PdfColor.fromInt(0xFF334155),
+              style: pw.TextStyle(
+                fontSize: subtitleFontPt,
+                color: const PdfColor.fromInt(0xFF334155),
               ),
             ),
             pw.SizedBox(height: 12),
@@ -702,7 +711,7 @@ class CustomInventoryPdfService {
                       child: pw.Text(
                         'Section / Group',
                         style: pw.TextStyle(
-                          fontSize: 10.5,
+                          fontSize: tocHeaderFontPt,
                           fontWeight: pw.FontWeight.bold,
                           color: PdfColors.white,
                         ),
@@ -714,7 +723,7 @@ class CustomInventoryPdfService {
                         child: pw.Text(
                           'Items',
                           style: pw.TextStyle(
-                            fontSize: 10.5,
+                            fontSize: tocHeaderFontPt,
                             fontWeight: pw.FontWeight.bold,
                             color: PdfColors.white,
                           ),
@@ -727,7 +736,7 @@ class CustomInventoryPdfService {
                         child: pw.Text(
                           'Starts Page',
                           style: pw.TextStyle(
-                            fontSize: 10.5,
+                            fontSize: tocHeaderFontPt,
                             fontWeight: pw.FontWeight.bold,
                             color: PdfColors.white,
                           ),
@@ -751,7 +760,7 @@ class CustomInventoryPdfService {
                         ),
                         child: pw.Text(
                           groups[idx].title,
-                          style: const pw.TextStyle(fontSize: 10),
+                          style: pw.TextStyle(fontSize: tocRowFontPt),
                         ),
                       ),
                       pw.Padding(
@@ -762,7 +771,7 @@ class CustomInventoryPdfService {
                         child: pw.Center(
                           child: pw.Text(
                             '${groups[idx].rows.length}',
-                            style: const pw.TextStyle(fontSize: 10),
+                            style: pw.TextStyle(fontSize: tocRowFontPt),
                           ),
                         ),
                       ),
@@ -777,7 +786,7 @@ class CustomInventoryPdfService {
                                     knownStartPages.containsKey(groups[idx].key)
                                 ? 'Page ${knownStartPages[groups[idx].key]}'
                                 : '-',
-                            style: const pw.TextStyle(fontSize: 10),
+                            style: pw.TextStyle(fontSize: tocRowFontPt),
                           ),
                         ),
                       ),
@@ -819,7 +828,12 @@ class CustomInventoryPdfService {
                       horizontal: 4,
                       vertical: rowPadV,
                     ),
-                    child: _buildCellWidget(row, col, cellStyle),
+                    child: _buildCellWidget(
+                      row,
+                      col,
+                      cellStyle,
+                      isLarge: isLarge,
+                    ),
                   ),
               ],
             ),
@@ -866,7 +880,7 @@ class CustomInventoryPdfService {
               child: pw.Text(
                 '${group.title} - ${group.rows.length} items',
                 style: pw.TextStyle(
-                  fontSize: 12.5,
+                  fontSize: sectionHeaderFontPt,
                   fontWeight: pw.FontWeight.bold,
                   color: PdfColors.white,
                 ),
@@ -884,16 +898,16 @@ class CustomInventoryPdfService {
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
               children: [
                 pw.Text(
-                  '$safeHeaderLabel | ${group.title}',
-                  style: const pw.TextStyle(
-                    fontSize: 9,
-                    color: PdfColor.fromInt(0xFF475569),
+                  '$neutralDocumentTitle | ${group.title}',
+                  style: pw.TextStyle(
+                    fontSize: footerFontPt,
+                    color: const PdfColor.fromInt(0xFF475569),
                   ),
                 ),
                 pw.Text(
                   'Page ${ctx.pageNumber} of ${ctx.pagesCount}',
                   style: pw.TextStyle(
-                    fontSize: 9,
+                    fontSize: footerFontPt,
                     fontWeight: pw.FontWeight.bold,
                     color: const PdfColor.fromInt(0xFF334155),
                   ),
@@ -935,11 +949,11 @@ class CustomInventoryPdfService {
     PrintCancelToken? cancelToken,
     void Function(double progress, String status)? onProgress,
     bool? overrideBrowseDemoMode,
+    bool compressPdf = true,
   }) async {
     _guardDemoMode(overrideBrowseDemoMode);
     _throwIfCancelled(cancelToken);
 
-    final safeLabel = sanitizeCollectorHeaderLabel(collectorDisplayName);
     final groups = buildGroupedRows(rawItems: rawItems, config: config);
 
     // If Cover TOC is enabled and there are groups, run Pass 1 to capture exact start pages.
@@ -949,13 +963,13 @@ class CustomInventoryPdfService {
       final pass1Doc = await _composePdfPass(
         groups: groups,
         config: config,
-        safeHeaderLabel: safeLabel,
         knownStartPages: null,
         discoveredStartPages: discovered,
         cancelToken: cancelToken,
         onProgress: onProgress,
         baseProgress: 0.0,
         spanProgress: 0.45,
+        compressPdf: compressPdf,
       );
       _throwIfCancelled(cancelToken);
       await pass1Doc.save();
@@ -967,13 +981,13 @@ class CustomInventoryPdfService {
     final finalDoc = await _composePdfPass(
       groups: groups,
       config: config,
-      safeHeaderLabel: safeLabel,
       knownStartPages: exactStartPages,
       discoveredStartPages: null,
       cancelToken: cancelToken,
       onProgress: onProgress,
       baseProgress: config.includeCoverToc ? 0.50 : 0.0,
       spanProgress: config.includeCoverToc ? 0.45 : 0.95,
+      compressPdf: compressPdf,
     );
     _throwIfCancelled(cancelToken);
     onProgress?.call(0.98, 'Finalizing PDF...');

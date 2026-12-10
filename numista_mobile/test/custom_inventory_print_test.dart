@@ -352,4 +352,157 @@ void main() {
     expect(loaded.density, PrintDensity.compact9pt);
     expect(loaded.includeCoverToc, isFalse);
   });
+
+  test('T10 (P4): PDF title, heading and footers use neutral Physical Inventory Checklist (zero displayName)',
+      () async {
+    final items = List<Map<String, dynamic>>.generate(3, (i) {
+      return <String, dynamic>{
+        '_collection': 'coins',
+        'Year': '${1880 + i}',
+        'Mint Mark': 'O',
+        'Denomination': 'Dollar',
+        'Program/Series': 'Morgan Dollar',
+        'Condition': 'MS-63',
+        'Quantity': 1,
+      };
+    });
+
+    final bytes = await CustomInventoryPdfService.generatePdfBytes(
+      rawItems: items,
+      config: const CustomPrintConfig(),
+      collectorDisplayName: 'Grok Bot (Testing)',
+      overrideBrowseDemoMode: false,
+      compressPdf: false,
+    );
+    final rawPdf = latin1.decode(bytes, allowInvalid: true);
+    expect(rawPdf.contains('Grok'), isFalse);
+    expect(rawPdf.contains('Testing'), isFalse);
+    expect(rawPdf.contains('@'), isFalse);
+    final tokens = RegExp(r'\(([^()\\]*)\)')
+        .allMatches(rawPdf)
+        .map((m) => m.group(1)!)
+        .join(' ');
+    expect(tokens, contains('Physical'));
+    expect(tokens, contains('Inventory'));
+    expect(tokens, contains('Checklist'));
+  });
+
+  test('T11 (P5): 60+ Large Print produces >=11pt body font (11.5pt) vs Compact (9pt) in Landscape',
+      () async {
+    final items = List<Map<String, dynamic>>.generate(100, (i) {
+      return <String, dynamic>{
+        '_collection': 'coins',
+        'Year': '${1900 + i}',
+        'Mint Mark': 'P',
+        'Denomination': 'Quarter Dollar',
+        'Program/Series': 'Washington Quarter Type Item #$i',
+        'Condition': 'Uncirculated',
+        'Quantity': 1,
+      };
+    });
+
+    final largeBytes = await CustomInventoryPdfService.generatePdfBytes(
+      rawItems: items,
+      config: const CustomPrintConfig(
+        orientation: PrintOrientation.landscape,
+        density: PrintDensity.largePrint60Plus11pt,
+        includeCoverToc: true,
+      ),
+      overrideBrowseDemoMode: false,
+      compressPdf: false,
+    );
+    final compactBytes = await CustomInventoryPdfService.generatePdfBytes(
+      rawItems: items,
+      config: const CustomPrintConfig(
+        orientation: PrintOrientation.landscape,
+        density: PrintDensity.compact9pt,
+        includeCoverToc: true,
+      ),
+      overrideBrowseDemoMode: false,
+      compressPdf: false,
+    );
+
+    final largeRaw = latin1.decode(largeBytes, allowInvalid: true);
+    final compactRaw = latin1.decode(compactBytes, allowInvalid: true);
+
+    expect(CustomInventoryPdfService.largePrintBodyFontPt, greaterThanOrEqualTo(11.0));
+    expect(RegExp(r'/MediaBox\s*\[\s*0\s+0\s+792\s+612\s*\]').hasMatch(largeRaw), isTrue);
+    expect(RegExp(r'/MediaBox\s*\[\s*0\s+0\s+792\s+612\s*\]').hasMatch(compactRaw), isTrue);
+    expect(largeRaw, contains('11.5 Tf'));
+    expect(largeRaw, contains('13.5 Tf'));
+    expect(largeRaw, isNot(contains('9 Tf')));
+    expect(compactRaw, contains('9 Tf'));
+    expect(compactRaw, isNot(contains('13.5 Tf')));
+
+    // Larger font produces more pages (/Count N) than compact
+    final largePageCount = int.parse(
+      RegExp(r'/Type\s*/Pages\b[^]*?/Count\s+(\d+)').firstMatch(largeRaw)!.group(1)!,
+    );
+    final compactPageCount = int.parse(
+      RegExp(r'/Type\s*/Pages\b[^]*?/Count\s+(\d+)').firstMatch(compactRaw)!.group(1)!,
+    );
+    expect(largePageCount, greaterThan(compactPageCount));
+  });
+
+  testWidgets('T12 (P5 UI): Page Orientation and Text Size work together without conflict',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    try {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: CustomPrintInventorySheet(
+              rawItems: [
+                {
+                  '_collection': 'coins',
+                  'Year': '1899',
+                  'Mint Mark': 'CC',
+                  'Denomination': 'Dollar',
+                  'Program/Series': 'Morgan Dollar',
+                },
+              ],
+              overrideBrowseDemoModeForTest: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Page Orientation'), findsOneWidget);
+      expect(find.text('Text Size'), findsOneWidget);
+      expect(find.text('Include Sold Items'), findsOneWidget);
+
+      final compactBtn = find.widgetWithText(ElevatedButton, 'Compact (9pt)');
+      final largeBtn =
+          find.widgetWithText(ElevatedButton, '60+ Large Print (11pt)');
+      final landBtn = find.widgetWithText(ElevatedButton, 'Landscape');
+
+      await tester.ensureVisible(compactBtn);
+      await tester.tap(compactBtn);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(largeBtn);
+      await tester.tap(largeBtn);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(landBtn);
+      await tester.tap(landBtn);
+      await tester.pumpAndSettle();
+
+      // Verify BOTH Landscape and 60+ Large Print (11pt) are active together
+      final landBg = tester
+          .widget<ElevatedButton>(landBtn)
+          .style
+          ?.backgroundColor
+          ?.resolve({});
+      final largeBg = tester
+          .widget<ElevatedButton>(largeBtn)
+          .style
+          ?.backgroundColor
+          ?.resolve({});
+      expect(landBg, const Color(0xFF1B365D));
+      expect(largeBg, const Color(0xFF1B365D));
+    } finally {
+      await tester.binding.setSurfaceSize(null);
+    }
+  });
 }
