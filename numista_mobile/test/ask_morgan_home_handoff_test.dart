@@ -22,6 +22,14 @@ Future<void> _settle(WidgetTester tester, {int ticks = 6}) async {
   }
 }
 
+http.Response _jsonResp(Map<String, dynamic> data, [int status = 200]) {
+  return http.Response(
+    jsonEncode(data),
+    status,
+    headers: const {'content-type': 'application/json; charset=utf-8'},
+  );
+}
+
 void _ignorePreExistingLayoutOverflows() {
   final prev = FlutterError.onError;
   FlutterError.onError = (FlutterErrorDetails details) {
@@ -104,10 +112,34 @@ void main() {
     HttpAuthClient.httpClientOverride = MockClient((req) async {
       if (req.url.path.endsWith('/api/morgan/copilot')) {
         copilotRequests.add(req);
-        return http.Response(
-          jsonEncode({'response': 'An MS63 1921 Morgan Dollar typically retails around \$55.'}),
-          200,
-        );
+        return _jsonResp({
+          'response':
+              '1921 Morgan Dollar (MS63):\nEstimated Collector Value: \$100.00 – \$120.00 (Grade used: MS63; Source: Numista Market Price Guide (Retail), as of 2026-12-10).\nSilver Melt Value: \$25.00.',
+          'valuations': [
+            {
+              'status': 'valued',
+              'coin_label': '1921 Morgan Dollar (MS63)',
+              'collector_value': {
+                'low_usd': 100.0,
+                'high_usd': 120.0,
+                'assumed_grade': 'MS63',
+                'grade_match_type': 'exact_grade',
+                'range_basis': 'adjacent_grade_rows',
+                'source_label': 'Numista Market Price Guide (Retail)',
+                'as_of_utc': '2026-12-10T12:00:00Z',
+              },
+              'melt_value': {
+                'amount_usd': 25.0,
+                'metal': 'Silver',
+                'troy_oz': 0.77344,
+                'spot_price_usd': 32.32,
+                'spot_as_of_utc': '2026-12-10T12:00:00Z',
+                'source_label': 'Live Silver Melt Value',
+              },
+              'unconfirmed': false,
+            }
+          ],
+        });
       }
       return http.Response('{}', 200);
     });
@@ -142,7 +174,12 @@ void main() {
     expect(req.headers['Authorization'], 'Bearer unit-test-bearer-token');
     final decodedBody = jsonDecode(req.body) as Map<String, dynamic>;
     expect(decodedBody['query'], 'What is a 1921 Morgan Dollar worth in MS63?');
-    expect(find.textContaining('MS63 1921 Morgan Dollar typically retails'), findsOneWidget);
+    expect(find.byKey(const Key('morgan_value_answer_card')), findsOneWidget);
+    expect(find.textContaining('\$100.00'), findsWidgets);
+    expect(find.textContaining('MS63'), findsWidgets);
+    expect(find.textContaining('Numista Market Price Guide (Retail)'), findsWidgets);
+    expect(find.textContaining('2026-12-10'), findsWidgets);
+    expect(find.textContaining('\$25.00'), findsWidgets);
     MorganProactiveRescueObserver.instance.resetForTesting();
     await tester.pump(const Duration(milliseconds: 350));
   });
@@ -533,5 +570,197 @@ void main() {
     await tester.binding.setSurfaceSize(null);
     FlutterError.onError = prevOnError;
     expect(overflows, isEmpty);
+  });
+
+  testWidgets(
+      '9. T12b: E2 raw-coin needs_condition tap-chip triggers Turn 2 collector value',
+      (tester) async {
+    int turn = 0;
+    HttpAuthClient.httpClientOverride = MockClient((req) async {
+      if (req.url.path.endsWith('/api/morgan/copilot')) {
+        turn++;
+        if (turn == 1) {
+          return _jsonResp({
+            'response': '1949-D Franklin Half Dollar: What condition is it in?',
+            'valuations': [
+              {
+                'status': 'needs_condition',
+                'coin_label': '1949-D Franklin Half Dollar',
+                'follow_up_question': 'What condition is your 1949-D Franklin Half Dollar in?',
+                'condition_options': [
+                  'Worn / Circulated',
+                  'Light Wear (AU)',
+                  'Shiny / Uncirculated',
+                  'Not sure — give rough range',
+                ],
+                'melt_value': {
+                  'amount_usd': 10.85,
+                  'metal': 'Silver',
+                  'troy_oz': 0.36169,
+                  'spot_price_usd': 30.0,
+                  'spot_as_of_utc': '2026-12-10T12:00:00Z',
+                  'source_label': 'Live Silver Melt Value',
+                },
+                'unconfirmed': false,
+              }
+            ],
+          });
+        }
+        return _jsonResp({
+          'response': 'Estimated Collector Value: \$50.00 – \$70.00.',
+          'valuations': [
+            {
+              'status': 'valued',
+              'coin_label': '1949-D Franklin Half Dollar',
+              'collector_value': {
+                'low_usd': 50.0,
+                'high_usd': 70.0,
+                'assumed_grade': 'Raw (Light Wear AU50–AU58)',
+                'grade_match_type': 'raw_grade_band',
+                'range_basis': 'published_grade_band',
+                'source_label': 'Numista Market Price Guide (Retail)',
+                'as_of_utc': '2026-12-10T12:00:00Z',
+              },
+              'melt_value': {
+                'amount_usd': 10.85,
+                'metal': 'Silver',
+                'troy_oz': 0.36169,
+                'spot_price_usd': 30.0,
+                'spot_as_of_utc': '2026-12-10T12:00:00Z',
+                'source_label': 'Live Silver Melt Value',
+              },
+              'unconfirmed': false,
+            }
+          ],
+        });
+      }
+      return http.Response('{}', 200);
+    });
+
+    await tester.binding.setSurfaceSize(const Size(412, 915));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: AiChatScreen(
+            initialQuery: 'how much is a 1949-D Franklin half worth',
+            initialQueryNonce: 1,
+            testSkipFirebase: true,
+          ),
+        ),
+      ),
+    );
+    await _settle(tester, ticks: 8);
+
+    expect(find.text('Light Wear (AU)'), findsOneWidget);
+    expect(find.textContaining('\$10.85'), findsWidgets);
+    await tester.ensureVisible(find.text('Light Wear (AU)'));
+    await _settle(tester, ticks: 2);
+    await tester.tap(find.text('Light Wear (AU)'));
+    await _settle(tester, ticks: 8);
+
+    expect(turn, 2);
+    expect(find.textContaining('\$50.00'), findsWidgets);
+    MorganProactiveRescueObserver.instance.resetForTesting();
+    await tester.pump();
+  });
+
+  testWidgets(
+      '10. T12c: E1 signed-out preview hits /api/public/morgan/value_preview & shows Sign in free button',
+      (tester) async {
+    String? hitPath;
+    HttpAuthClient.httpClientOverride = MockClient((req) async {
+      hitPath = req.url.path;
+      return _jsonResp({
+        'response': 'Rough Collector Value: \$135.00 – \$165.00.',
+        'is_signed_out_preview': true,
+        'remaining_anonymous_previews': 2,
+        'valuations': [
+          {
+            'status': 'valued',
+            'coin_label': '2025 American Silver Eagle (MS70)',
+            'collector_value': {
+              'low_usd': 135.0,
+              'high_usd': 165.0,
+              'assumed_grade': 'MS70',
+              'grade_match_type': 'exact_grade',
+              'range_basis': 'estimated_band_from_single_point',
+              'range_disclosure': 'Estimated ±10% band around guide retail',
+              'source_label': 'Numista Market Price Guide (Retail)',
+              'as_of_utc': '2026-12-10T12:00:00Z',
+            },
+            'melt_value': {
+              'amount_usd': 30.0,
+              'metal': 'Silver',
+              'troy_oz': 1.0,
+              'spot_price_usd': 30.0,
+              'spot_as_of_utc': '2026-12-10T12:00:00Z',
+              'source_label': 'Live Silver Melt Value',
+            },
+            'is_signed_out_preview': true,
+            'remaining_anonymous_previews': 2,
+            'can_add_to_collection': false,
+            'unconfirmed': false,
+          }
+        ],
+      });
+    });
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: AiChatScreen(
+            initialQuery: 'What is a 2025 American Silver Eagle MS70 worth?',
+            initialQueryNonce: 1,
+            testSkipFirebase: true,
+            testSignedOutPreview: true,
+          ),
+        ),
+      ),
+    );
+    await _settle(tester, ticks: 8);
+
+    expect(hitPath, '/api/public/morgan/value_preview');
+    expect(find.textContaining('\$135.00'), findsWidgets);
+    expect(find.byKey(const Key('value_card_sign_in_free_btn')), findsOneWidget);
+    expect(find.textContaining('2 of 3 left today'), findsOneWidget);
+    MorganProactiveRescueObserver.instance.resetForTesting();
+  });
+
+  testWidgets(
+      '11. T12d: unconfirmed valuation renders honest unconfirmed notice with zero invented dollar collector price',
+      (tester) async {
+    HttpAuthClient.httpClientOverride = MockClient((req) async {
+      return _jsonResp({
+        'response': 'Our market price guide did not have a verified match for this coin right now.',
+        'unconfirmed': true,
+        'valuations': [
+          {
+            'status': 'unconfirmed',
+            'coin_label': '2024 Quarter Dollar',
+            'unconfirmed': true,
+            'price_service_note': 'Our market price guide did not have a verified match for this coin right now.',
+          }
+        ],
+      });
+    });
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: AiChatScreen(
+            initialQuery: 'What is a 2024 Quarter worth?',
+            initialQueryNonce: 1,
+            testSkipFirebase: true,
+          ),
+        ),
+      ),
+    );
+    await _settle(tester, ticks: 8);
+
+    expect(find.text('COLLECTOR VALUE: UNCONFIRMED'), findsOneWidget);
+    expect(find.textContaining('\$'), findsNothing);
+    MorganProactiveRescueObserver.instance.resetForTesting();
   });
 }

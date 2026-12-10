@@ -25,6 +25,8 @@ SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 # Defaults match the model IDs documented in main.py — Cloud Run env vars take precedence.
 GEMINI_FLASH_MODEL           = os.getenv("GEMINI_FLASH_MODEL", "gemini-4-hydrogen")          # Primary workhorse (interactive vision, chat, OCR)
 GEMINI_PRO_MODEL             = os.getenv("GEMINI_PRO_MODEL",   "gemini-4-argon")             # High-reasoning tasks (invoices, estate, grading)
+GEMINI_NEON_MODEL            = os.getenv("GEMINI_NEON_MODEL",  "gemini-4-neon")              # Valuation & coin-reading accuracy primary (9e31ee95)
+GEMINI_HYDROGEN_MODEL        = os.getenv("GEMINI_HYDROGEN_MODEL", "gemini-4-hydrogen")       # Outage fallback for Neon (D11)
 GEMINI_LITE_MODEL            = os.getenv("GEMINI_LITE_MODEL",  "gemini-3.5-flash-lite")      # Lightweight/fast fallback tasks
 GEMINI_IMAGE_MODEL           = os.getenv("GEMINI_IMAGE_MODEL", "gemini-3.1-flash-image")     # Nano Banana 2 (overflow/default image gen)
 GEMINI_IMAGE_PRO_MODEL       = os.getenv("GEMINI_IMAGE_PRO_MODEL", "gemini-3-pro-image")     # Nano Banana Pro (first 100/mo for typography)

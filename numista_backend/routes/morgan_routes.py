@@ -8,16 +8,19 @@ Gate 0 Morgan AI routes & helpers:
 """
 
 import os
+import re
 import json
 import uuid
 import time
 import base64
+import hashlib
 import logging
 from enum import Enum
 from datetime import datetime, timezone, timedelta
-from typing import Optional, Dict, Any, List
-from fastapi import APIRouter, HTTPException, Depends
-from pydantic import BaseModel, Field
+from typing import Optional, Dict, Any, List, Tuple
+from fastapi import APIRouter, HTTPException, Depends, Request, UploadFile, File, Form
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, field_validator
 from google.cloud import firestore
 
 from config import gemini4_thinking_config
@@ -26,6 +29,7 @@ from routes.deps import (
     get_current_user,
     _check_and_increment_rate_cap,
     _safe_doc_count,
+    _execute_dual_rate_cap_logic,
     genai_client,
     genai_types,
     MODEL_FLASH,
@@ -34,6 +38,22 @@ from routes.deps import (
     is_morgan_web_lookup_enabled,
     check_and_increment_dual_rate_cap,
     get_dual_rate_cap_quota,
+)
+from services.gemini_spend_guard import (
+    AISpendStopError,
+    SPEND_STOP_MESSAGE,
+    check_ai_spend_allowed,
+)
+from services.greysheet_service import parse_sheldon_grade
+from services.morgan_valuation_service import (
+    CoinValueQuery,
+    ValueAnswerPayload,
+    call_neon_with_hydrogen_fallback,
+    compose_value_first_reply,
+    has_stated_condition,
+    sanitize_value_reply_text,
+    value_coin,
+    value_identified_coins,
 )
 
 logger = logging.getLogger("numista_backend.morgan_routes")
@@ -206,6 +226,13 @@ class MorganCopilotRequest(BaseModel):
     user_email: Optional[str] = None
     user_name: Optional[str] = None
 
+    @field_validator("collection_context", mode="before")
+    @classmethod
+    def _clamp_collection_context(cls, v: Any) -> str:
+        if v is None:
+            return ""
+        return str(v)[:6000]
+
 
 class MorganCopilotResponse(BaseModel):
     status: str = "ok"
@@ -213,9 +240,23 @@ class MorganCopilotResponse(BaseModel):
     tier_used: int = 1
     actions: List[MorganCopilotAction] = Field(default_factory=list, max_length=3)
     proposal: Optional[Dict[str, Any]] = None
+    valuations: List[Dict[str, Any]] = Field(default_factory=list)
+    value_source_summary: Optional[str] = None
+    unconfirmed: bool = False
+    follow_up_question: Optional[str] = None
+    condition_options: List[str] = Field(default_factory=list)
+    model_fallback_disclosure: Optional[str] = None
+    is_signed_out_preview: bool = False
+    remaining_anonymous_previews: Optional[int] = None
+    coin_context: Optional[Dict[str, Any]] = None
     tokens_billed: int = 0
     estimated_cost_usd: float = 0.0
     vision_downgraded: bool = False
+
+
+class PublicValuePreviewRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=400)
+    chat_history: List[Dict[str, Any]] = Field(default_factory=list, max_length=4)
 
 
 # ── Proposal Store Helpers ────────────────────────────────────────────────────
@@ -825,16 +866,366 @@ def _deterministic_copilot_plan(
     return None
 
 
+def _format_safe_chat_history(
+    chat_history: List[Dict[str, Any]],
+    max_turns: int = 6,
+    max_chars: int = 2400,
+) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """
+    Sanitizes chat_history for prompt injection & size safety:
+    - Strips photo_bytes, base64 payloads, and oversized fields
+    - Keeps up to max_turns recent entries (role, truncated content, compact coin_context)
+    - Returns (formatted_history_text, latest_coin_context_dict)
+    """
+    if not isinstance(chat_history, list) or not chat_history:
+        return ("", None)
+
+    recent = chat_history[-max_turns:]
+    lines: List[str] = []
+    latest_ctx: Optional[Dict[str, Any]] = None
+
+    for item in recent:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "user").strip().lower()
+        if role not in ("user", "assistant", "system"):
+            role = "user"
+        raw_content = str(item.get("content") or "").strip()
+        if len(raw_content) > 350:
+            raw_content = raw_content[:347] + "..."
+        if raw_content:
+            lines.append(f"{role}: {raw_content}")
+
+        ctx = item.get("coin_context")
+        if isinstance(ctx, dict) and ctx:
+            clean_ctx = {
+                k: ctx.get(k)
+                for k in (
+                    "year",
+                    "denomination",
+                    "mint_mark",
+                    "program_series",
+                    "theme_subject",
+                    "grade",
+                    "grading_service",
+                    "has_cac",
+                    "designation",
+                    "is_slabbed",
+                    "condition",
+                    "metal_content",
+                    "is_silver",
+                    "is_gold",
+                    "side_visible",
+                    "last_assumed_grade",
+                    "last_status",
+                )
+                if ctx.get(k) is not None and ctx.get(k) != ""
+            }
+            if clean_ctx:
+                latest_ctx = clean_ctx
+                lines.append(f"[coin_context: {json.dumps(clean_ctx, default=str)}]")
+
+    formatted = "\n".join(lines)
+    if len(formatted) > max_chars:
+        formatted = formatted[-max_chars:]
+    return (formatted, latest_ctx)
+
+
+_VALUE_KEYWORDS = (
+    "worth",
+    "value",
+    "price",
+    "how much",
+    "market",
+    "retail",
+    "melt",
+    "sell for",
+    "valuate",
+    "valuation",
+)
+
+_FOLLOWUP_CONDITION_TERMS = (
+    "worn",
+    "circulated",
+    "light wear",
+    "about uncirculated",
+    "almost uncirculated",
+    "shiny",
+    "uncirculated",
+    "not sure",
+    "rough range",
+    "what if it were",
+    "what about",
+    "mint mark",
+    "d mint",
+    "s mint",
+    "p mint",
+    "o mint",
+    "cc mint",
+)
+
+
+def is_value_intent(
+    query: str,
+    prior_coin_context: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Detects value asks and E2 condition/grade/mint follow-ups when coin_context exists."""
+    q = str(query or "").strip().lower()
+    if not q:
+        return False
+    if any(kw in q for kw in _VALUE_KEYWORDS):
+        return True
+    if prior_coin_context:
+        if any(term in q for term in _FOLLOWUP_CONDITION_TERMS):
+            return True
+        if parse_sheldon_grade(q)[0] is not None:
+            return True
+        if re.search(r"\b(au|xf|ef|vf|vg|f|g|bu|ms\d*|pr\d*|pf\d*|[pdso]|cc)\b", q):
+            return True
+    return False
+
+
+def _enforce_signed_in_valuation_cap(user: Dict[str, Any]) -> Dict[str, Any]:
+    """Lazily invokes main._enforce_valuation_rate_cap without circular module import."""
+    try:
+        from main import _enforce_valuation_rate_cap
+        return _enforce_valuation_rate_cap(user)
+    except ImportError:
+        uid = str(user.get("uid") or user.get("user_id") or user.get("email") or "").strip()
+        is_admin = bool(user.get("admin") is True or user.get("is_admin") is True)
+        if not is_admin and uid:
+            _check_and_increment_rate_cap(uid, "estimate_value", 25, is_admin=False)
+        return {"uid": uid, "is_admin": is_admin}
+
+
+def _extract_coin_query_via_neon(
+    clean_query: str,
+    safe_history: str,
+    prior_ctx: Optional[Dict[str, Any]],
+    *,
+    db_client: Any = None,
+    route: str = "",
+) -> Tuple[CoinValueQuery, Optional[str], int, int, str]:
+    """
+    Extracts structured CoinValueQuery using prior_coin_context + Gemini Neon (D11 Hydrogen fallback).
+    If the user gave a short E2 condition/grade follow-up on a known prior coin, merges
+    deterministically without even needing an extra LLM call.
+    Returns (CoinValueQuery, model_fallback_disclosure, in_tok, out_tok, model_used).
+    """
+    q_lower = clean_query.strip().lower()
+    if prior_ctx and (
+        any(term in q_lower for term in _FOLLOWUP_CONDITION_TERMS)
+        or parse_sheldon_grade(clean_query)[0] is not None
+        or len(clean_query.strip()) <= 6
+    ) and not re.search(r"\b(1[789]\d{2}|20\d{2})\b", clean_query):
+        merged = dict(prior_ctx)
+        num_g, strike_h = parse_sheldon_grade(clean_query)
+        if num_g is not None:
+            g_prefix = "PR" if strike_h == "Proof" else ("MS" if num_g >= 60 else "")
+            merged["grade"] = f"{g_prefix}{num_g}"
+            merged["condition"] = clean_query.strip()
+            if "cac" in q_lower:
+                merged["has_cac"] = True
+                if not merged.get("grading_service"):
+                    merged["grading_service"] = "CAC"
+        else:
+            merged["condition"] = clean_query.strip()
+        # Handle simple mint mark clarification
+        mm_m = re.match(r"^(?:it'?s\s+(?:a\s+)?)?(p|d|s|o|cc|w)(?:\s+mint)?$", q_lower)
+        if mm_m:
+            merged["mint_mark"] = mm_m.group(1).upper()
+        merged["user_message"] = clean_query
+        merged["uses_prior_coin_context"] = True
+        return CoinValueQuery(**merged), None, 0, 0, "deterministic-followup"
+
+    if genai_client is None:
+        # Minimal deterministic parse fallback when Gemini client is unconfigured
+        yr_m = re.search(r"\b(1[789]\d{2}|20\d{2})\b", clean_query)
+        year = yr_m.group(1) if yr_m else str((prior_ctx or {}).get("year") or "")
+        num_g, _ = parse_sheldon_grade(clean_query)
+        return (
+            CoinValueQuery(
+                year=year,
+                denomination="Dollar" if "dollar" in q_lower or "eagle" in q_lower or "morgan" in q_lower else ("Half Dollar" if "half" in q_lower else ""),
+                program_series="American Silver Eagle" if "silver eagle" in q_lower else ("Franklin Half Dollars" if "franklin" in q_lower else ("Morgan Dollar" if "morgan" in q_lower else "")),
+                grade=f"MS{num_g}" if num_g else "",
+                is_slabbed=bool(num_g and any(s in q_lower for s in ("cac", "pcgs", "ngc", "cacg", "slab"))),
+                grading_service="CAC" if "cac" in q_lower else ("PCGS" if "pcgs" in q_lower else ("NGC" if "ngc" in q_lower else "")),
+                has_cac="cac" in q_lower,
+                is_silver=("silver" in q_lower or "franklin" in q_lower or "morgan" in q_lower or "eagle" in q_lower),
+                user_message=clean_query,
+            ),
+            None,
+            0,
+            0,
+            "deterministic-fallback",
+        )
+
+    extract_prompt = (
+        "Extract structured US/world coin fields from the user request and recent conversation for a price-guide lookup. "
+        "Do NOT invent any prices, grades, or mint marks not stated. "
+        "If the user is following up on a coin in [coin_context] (e.g., 'What if it were MS69?' or a condition reply), "
+        "carry over year, denomination, mint_mark, program_series, metal_content, is_silver, is_gold from coin_context "
+        "and set uses_prior_coin_context=true.\n"
+        "Return ONLY valid JSON with keys: year, denomination, mint_mark, program_series, theme_subject, "
+        "grade, grading_service, has_cac, designation, is_slabbed, condition, metal_content, is_silver, is_gold, uses_prior_coin_context.\n\n"
+        f"Recent Conversation:\n{wrap_user_data(safe_history)}\n"
+        f"User Request:\n{wrap_user_data(clean_query)}"
+    )
+    resp, used_model, fallback_note = call_neon_with_hydrogen_fallback(
+        genai_client,
+        [genai_types.Part.from_text(text=extract_prompt)],
+        db_client=db_client,
+        route=route,
+        thinking_level="low",
+        response_mime_type="application/json",
+        temperature=0.0,
+        max_output_tokens=1024,
+    )
+    usage = getattr(resp, "usage_metadata", None)
+    in_tok = int(getattr(usage, "prompt_token_count", 0) or 0)
+    out_tok = int(getattr(usage, "candidates_token_count", 0) or 0)
+    raw_txt = (getattr(resp, "text", None) or "").strip()
+    if raw_txt.startswith("```"):
+        raw_txt = raw_txt.split("\n", 1)[-1]
+        if raw_txt.endswith("```"):
+            raw_txt = raw_txt[:-3].strip()
+    parsed: Dict[str, Any] = {}
+    try:
+        obj = json.loads(raw_txt)
+        if isinstance(obj, dict):
+            parsed = obj
+    except Exception:
+        parsed = {}
+
+    if parsed.get("uses_prior_coin_context") and prior_ctx:
+        for k, v in prior_ctx.items():
+            if not parsed.get(k) and v not in (None, ""):
+                parsed[k] = v
+
+    parsed["user_message"] = clean_query
+    if parsed.get("grading_service") in ("None", "none", "null"):
+        parsed["grading_service"] = ""
+    return CoinValueQuery(**parsed), fallback_note, in_tok, out_tok, used_model
+
+
+PUBLIC_VALUE_PREVIEW_IP_DAILY_LIMIT = 3
+PUBLIC_VALUE_PREVIEW_GLOBAL_DAILY_LIMIT = 200
+PUBLIC_VALUE_TURN1_IP_DAILY_LIMIT = 6
+PUBLIC_VALUE_TURN1_GLOBAL_DAILY_LIMIT = 400
+PUBLIC_PHOTO_MAX_BYTES = 5 * 1024 * 1024
+PUBLIC_PHOTO_ALLOWED_MIMES = {
+    "image/jpeg",
+    "image/jpg",
+    "image/pjpeg",
+    "image/jpe",
+    "image/png",
+    "image/webp",
+    "image/heic",
+    "image/heif",
+}
+
+
+def _extract_trusted_client_ip(request: Request) -> Optional[str]:
+    """
+    Hardened Cloud Run anti-spoofing IP extraction (matches main.py:13679-13686):
+    reads the LAST X-Forwarded-For entry appended by Cloud Run, ignoring client-controlled leading entries.
+    """
+    xff = request.headers.get("x-forwarded-for") or ""
+    parts = [p.strip() for p in xff.split(",") if p.strip()]
+    if parts:
+        return parts[-1]
+    return request.client.host if request.client else None
+
+
+def _hash_anon_ip(raw_ip: str) -> str:
+    salt = os.environ.get("ANON_PREVIEW_IP_SALT", "numista_public_preview_v1").strip()
+    digest = hashlib.sha256(f"{salt}:{raw_ip}".encode("utf-8")).hexdigest()[:16]
+    return f"anon_ip:{digest}"
+
+
+def _enforce_public_preview_cap(
+    request: Request,
+    *,
+    endpoint: str,
+    per_ip_limit: int,
+    global_limit: int,
+    db_client: Any = None,
+) -> Dict[str, int]:
+    """
+    Fail-closed atomic dual rate cap (hashed IP + _global) for signed-out E1 previews.
+    """
+    client_db = db_client if db_client is not None else db
+    raw_ip = _extract_trusted_client_ip(request)
+    if not raw_ip or client_db is None:
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "error": "anonymous_preview_cap_unavailable",
+                "message": "Free preview is temporarily unavailable. Please sign in free to ask Morgan what your coin is worth.",
+            },
+        )
+
+    caller_key = _hash_anon_ip(raw_ip)
+    today_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    user_ref = (
+        client_db.collection("_rate_limits")
+        .document(caller_key)
+        .collection(endpoint)
+        .document(today_date)
+    )
+    global_ref = (
+        client_db.collection("_rate_limits")
+        .document("_global")
+        .collection(endpoint)
+        .document(today_date)
+    )
+    cap_detail = {
+        "error": "anonymous_preview_cap_reached",
+        "message": (
+            "You've used today's 3 free rough value previews — "
+            "sign in free to keep checking coins and save them to your collection."
+        ),
+        "daily_limit": per_ip_limit,
+        "remaining_today": 0,
+    }
+    try:
+        transaction = client_db.transaction()
+
+        def _run_cap_txn(txn):
+            return _execute_dual_rate_cap_logic(
+                get_fn=lambda ref: ref.get(transaction=txn),
+                set_fn=lambda ref, payload: txn.set(ref, payload, merge=True),
+                user_ref=user_ref,
+                global_ref=global_ref,
+                per_user_limit=per_ip_limit,
+                global_limit=global_limit,
+                is_admin=False,
+            )
+
+        if hasattr(transaction, "_read_only") and hasattr(transaction, "_max_attempts"):
+            return firestore.transactional(_run_cap_txn)(transaction)
+        return _run_cap_txn(transaction)
+    except HTTPException as he:
+        if he.status_code == 429:
+            raise HTTPException(status_code=429, detail=cap_detail) from he
+        raise
+    except Exception as exc:
+        logger.warning(f"Public preview rate cap failed closed for {endpoint}: {exc}")
+        raise HTTPException(status_code=429, detail=cap_detail) from exc
+
+
 @morgan_router.post("/api/morgan/copilot", response_model=MorganCopilotResponse)
 async def api_morgan_copilot(
     payload: MorganCopilotRequest,
     user: Dict[str, Any] = Depends(get_current_user),
 ):
     """
-    Hybrid Tier 1/Tier 2 Morgan Co-Pilot endpoint (§5 & §7).
+    Hybrid Tier 1/Tier 2 Morgan Co-Pilot endpoint (§5 & §7) + Grounded Valuation Tool (v1.1).
     - Zero-token HTTP 429 short-circuit on user cap (500/day) before any Gemini call
-    - Strict Pydantic enum whitelist + max 3 actions per turn
-    - Graceful Vision downgrade on kill-switch, sensitive route, $0.08/user/day, or 2,000/day global cap
+    - Injects bounded sanitized chat_history (zero photo_bytes)
+    - Value-intent asks bypass nav-only routing, enforce AI Spend Stop + estimate_value cap,
+      and return ValueAnswerPayload + value-first reply.
     """
     t0 = time.perf_counter()
     caller_email = _get_user_email(user)
@@ -903,23 +1294,99 @@ async def api_morgan_copilot(
 
     tier_used = 2 if use_vision else 1
     clean_query = payload.query.strip()
+    safe_history_text, prior_coin_ctx = _format_safe_chat_history(payload.chat_history)
     actions_out: List[MorganCopilotAction] = []
     proposal_out: Optional[Dict[str, Any]] = None
+    valuations_out: List[Dict[str, Any]] = []
+    value_source_summary: Optional[str] = None
+    unconfirmed_out = False
+    follow_up_out: Optional[str] = None
+    condition_opts_out: List[str] = []
+    fallback_disc_out: Optional[str] = None
+    coin_ctx_out: Optional[Dict[str, Any]] = prior_coin_ctx
+    status_out = "ok"
     reply_text = ""
     input_tokens = 0
     output_tokens = 0
     thoughts_tokens = 0
     model_used = "deterministic-tier1"
 
-    # 3. Try fast deterministic Tier 1 routing when not using a vision frame
-    if not use_vision:
+    # 2b. Grounded Valuation Path (value-intent OR E2 follow-up with prior coin_context)
+    if is_value_intent(clean_query, prior_coin_ctx):
+        try:
+            check_ai_spend_allowed(db, route="/api/morgan/copilot")
+        except AISpendStopError as sse:
+            return MorganCopilotResponse(
+                status="spend_stopped",
+                response=sse.message,
+                tier_used=1,
+                tokens_billed=0,
+                estimated_cost_usd=0.0,
+            )
+
+        try:
+            _enforce_signed_in_valuation_cap(user)
+        except HTTPException as cap_exc:
+            if cap_exc.status_code == 429:
+                det = cap_exc.detail
+                cap_msg = det.get("message") if isinstance(det, dict) else str(det)
+                return MorganCopilotResponse(
+                    status="cap_reached",
+                    response=cap_msg,
+                    tier_used=1,
+                    tokens_billed=0,
+                    estimated_cost_usd=0.0,
+                )
+            raise
+
+        try:
+            parsed_q, fallback_disc_out, in_tok, out_tok, model_used = _extract_coin_query_via_neon(
+                clean_query,
+                safe_history_text,
+                prior_coin_ctx,
+                db_client=db,
+                route="/api/morgan/copilot",
+            )
+            input_tokens += in_tok
+            output_tokens += out_tok
+            val_payload = value_coin(
+                parsed_q,
+                db_client=db,
+                model_fallback_disclosure=fallback_disc_out,
+            )
+            valuations_out = [val_payload.model_dump()]
+            reply_text = sanitize_value_reply_text(
+                compose_value_first_reply([val_payload]),
+                [val_payload],
+            )
+            value_source_summary = (
+                val_payload.collector_value.source_label
+                if val_payload.collector_value
+                else (val_payload.melt_value.source_label if val_payload.melt_value else None)
+            )
+            unconfirmed_out = val_payload.unconfirmed
+            follow_up_out = val_payload.follow_up_question
+            condition_opts_out = val_payload.condition_options
+            coin_ctx_out = val_payload.coin_context
+            status_out = "ok"
+        except AISpendStopError as sse:
+            return MorganCopilotResponse(
+                status="spend_stopped",
+                response=sse.message,
+                tier_used=1,
+                tokens_billed=0,
+                estimated_cost_usd=0.0,
+            )
+
+    # 3. Try fast deterministic Tier 1 routing when not using a vision frame (never for value intent)
+    if not reply_text and not use_vision:
         det_plan = _deterministic_copilot_plan(clean_query, screen_state)
         if det_plan is not None:
             reply_text = det_plan["response"]
             for raw_act in det_plan.get("actions", [])[:3]:
                 actions_out.append(MorganCopilotAction(**raw_act))
 
-    # 4. Otherwise call Gemini Flash Co-Pilot with safe delimited context & JSON schema
+    # 4. Otherwise call Gemini Flash Co-Pilot with safe delimited context & sanitized chat history
     if not reply_text:
         if genai_client is None:
             reply_text = (
@@ -931,13 +1398,15 @@ async def api_morgan_copilot(
             system_instruction = (
                 "You are Morgan, a patient, plain-English numismatic Co-Pilot inside Numista.AI. "
                 "Respond with JSON: {\"response\": str, \"actions\": list}. "
-                "Never suggest more than 3 actions. Allowed actions: "
+                "Never suggest more than 3 actions. Never invent coin prices or dollar estimates; "
+                "only quote prices provided by server valuation tools. Allowed actions: "
                 f"{[a.value for a in MorganAllowedActionId]}. "
                 f"Allowed routes: {[r.value for r in MorganAllowedRoute]}."
             )
             prompt_text = (
                 f"{system_instruction}\n\n"
                 f"Screen State: {json.dumps(screen_state, default=str)}\n"
+                f"Recent Conversation:\n{wrap_user_data(safe_history_text)}\n"
                 f"Collection Context: {safe_ctx}\n"
                 f"User Request: {wrap_user_data(clean_query)}"
             )
@@ -1017,13 +1486,321 @@ async def api_morgan_copilot(
     )
 
     return MorganCopilotResponse(
-        status="ok",
+        status=status_out,
         response=reply_text,
         tier_used=tier_used,
         actions=actions_out[:3],
         proposal=proposal_out,
+        valuations=valuations_out,
+        value_source_summary=value_source_summary,
+        unconfirmed=unconfirmed_out,
+        follow_up_question=follow_up_out,
+        condition_options=condition_opts_out,
+        model_fallback_disclosure=fallback_disc_out,
+        coin_context=coin_ctx_out,
         tokens_billed=input_tokens + output_tokens,
         estimated_cost_usd=cost_usd,
         vision_downgraded=vision_downgraded,
     )
+
+
+@morgan_router.post("/api/public/morgan/value_preview", response_model=MorganCopilotResponse)
+async def api_public_morgan_value_preview(
+    payload: PublicValuePreviewRequest,
+    request: Request,
+):
+    """
+    E1 Signed-Out Rough Value Preview (Typed & Turn-2 E2 Condition Follow-ups).
+    - Strictly read-only: zero GCS uploads, zero Firestore user writes.
+    - Guarded by hashed LAST-XFF IP cap (3/IP/day collector previews, 6/IP/day Turn-1 preflight)
+      + 200/global/day AND shared $25/day / $250/month AI Spend Stop.
+    """
+    clean_query = payload.query.strip()
+    safe_history_text, prior_coin_ctx = _format_safe_chat_history(payload.chat_history, max_turns=4)
+
+    # Lightweight Turn-1 cap checked before any Gemini work
+    _enforce_public_preview_cap(
+        request,
+        endpoint="public_value_turn1",
+        per_ip_limit=PUBLIC_VALUE_TURN1_IP_DAILY_LIMIT,
+        global_limit=PUBLIC_VALUE_TURN1_GLOBAL_DAILY_LIMIT,
+    )
+
+    try:
+        check_ai_spend_allowed(db, route="/api/public/morgan/value_preview")
+    except AISpendStopError as sse:
+        return MorganCopilotResponse(
+            status="spend_stopped",
+            response=sse.message,
+            is_signed_out_preview=True,
+            tokens_billed=0,
+        )
+
+    try:
+        parsed_q, fallback_disc, in_tok, out_tok, _ = _extract_coin_query_via_neon(
+            clean_query,
+            safe_history_text,
+            prior_coin_ctx,
+            db_client=db,
+            route="/api/public/morgan/value_preview",
+        )
+    except AISpendStopError as sse:
+        return MorganCopilotResponse(
+            status="spend_stopped",
+            response=sse.message,
+            is_signed_out_preview=True,
+            tokens_billed=0,
+        )
+
+    # Determine whether collector valuation executes on this turn (vs E2 Turn-1 needs_condition)
+    will_run_collector = bool(
+        parsed_q.is_slabbed
+        or parse_sheldon_grade(parsed_q.grade)[0] is not None
+        or parse_sheldon_grade(parsed_q.condition)[0] is not None
+        or any(
+            t in f"{parsed_q.condition} {clean_query}".lower()
+            for t in (
+                "worn",
+                "circulated",
+                "light wear",
+                "about uncirculated",
+                "almost uncirculated",
+                "shiny",
+                "uncirculated",
+                "not sure",
+                "rough range",
+                "bu",
+                "au",
+                "xf",
+                "ef",
+                "vf",
+            )
+        )
+    )
+    remaining_previews: Optional[int] = None
+    if will_run_collector:
+        quota = _enforce_public_preview_cap(
+            request,
+            endpoint="public_value_preview",
+            per_ip_limit=PUBLIC_VALUE_PREVIEW_IP_DAILY_LIMIT,
+            global_limit=PUBLIC_VALUE_PREVIEW_GLOBAL_DAILY_LIMIT,
+        )
+        remaining_previews = int(quota.get("user_remaining", 0))
+
+    val_payload = value_coin(
+        parsed_q,
+        db_client=db,
+        is_signed_out_preview=True,
+        remaining_anonymous_previews=remaining_previews,
+        model_fallback_disclosure=fallback_disc,
+    )
+    reply_text = sanitize_value_reply_text(
+        compose_value_first_reply([val_payload], is_signed_out_preview=True),
+        [val_payload],
+        is_signed_out_preview=True,
+    )
+    return MorganCopilotResponse(
+        status="ok",
+        response=reply_text,
+        tier_used=1,
+        valuations=[val_payload.model_dump()],
+        value_source_summary=(
+            val_payload.collector_value.source_label
+            if val_payload.collector_value
+            else (val_payload.melt_value.source_label if val_payload.melt_value else None)
+        ),
+        unconfirmed=val_payload.unconfirmed,
+        follow_up_question=val_payload.follow_up_question,
+        condition_options=val_payload.condition_options,
+        model_fallback_disclosure=fallback_disc,
+        is_signed_out_preview=True,
+        remaining_anonymous_previews=remaining_previews,
+        coin_context=val_payload.coin_context,
+        tokens_billed=in_tok + out_tok,
+    )
+
+
+_PUBLIC_SINGLE_COIN_PHOTO_PROMPT = """You are a professional numismatist examining a single coin photo for a quick rough valuation preview.
+SLAB LABEL WINS: Check for PCGS, NGC, CAC, or CACG slabs. Read Year, Denomination, Grading Service, Grade (e.g. MS70), Designation (e.g. First Day of Delivery), and has_cac directly from the label.
+SIDE DETECTION: Set side_visible to "obverse", "reverse", "both", or "unknown". If ONLY the reverse is visible and the date is on the unseen obverse (e.g. Morgan Dollar reverse), set year: "", side_visible: "reverse", confidence: "low" — NEVER guess a year.
+Return ONLY valid JSON:
+{
+  "coins": [
+    {
+      "index": 1,
+      "year": "2025",
+      "denomination": "Dollar",
+      "program_series": "American Silver Eagle",
+      "theme_subject": "Walking Liberty",
+      "mint_mark": "W",
+      "is_slabbed": true,
+      "grading_service": "CAC",
+      "grade": "MS70",
+      "designation": "First Day of Delivery",
+      "has_cac": true,
+      "condition": "MS70",
+      "side_visible": "obverse",
+      "metal_content": "99.9% Silver",
+      "is_silver": true,
+      "is_gold": false,
+      "confidence": "high"
+    }
+  ],
+  "coin_count": 1
+}"""
+
+
+@morgan_router.post("/api/public/morgan/photo_value_preview")
+async def api_public_morgan_photo_value_preview(
+    request: Request,
+    image: UploadFile = File(...),
+    message: Optional[str] = Form(None),
+):
+    """
+    E1 Signed-Out Single-Coin Photo Rough Value Preview.
+    - Hard 5 MB upload cap + strict MIME whitelist.
+    - Strictly in-memory: ZERO GCS uploads, ZERO Firestore user collection writes.
+    - Enforces hashed LAST-XFF IP cap + shared $25/day & $250/month AI Spend Stop.
+    """
+    raw_mime = (image.content_type or "image/jpeg").lower().strip()
+    if raw_mime not in PUBLIC_PHOTO_ALLOWED_MIMES:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported image format. Please upload a JPEG, PNG, WebP, or HEIC coin photo.",
+        )
+
+    raw_bytes = await image.read()
+    if len(raw_bytes) > PUBLIC_PHOTO_MAX_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="Photo is too large for free preview (5 MB maximum).",
+        )
+
+    content_type = "image/jpeg" if raw_mime in ("image/jpg", "image/pjpeg", "image/jpe") else raw_mime
+    if content_type in ("image/heic", "image/heif"):
+        try:
+            from main import _convert_heic_to_jpeg
+            conv_b, conv_m = _convert_heic_to_jpeg(raw_bytes)
+            if conv_m:
+                raw_bytes = conv_b
+                content_type = conv_m
+        except Exception:
+            pass
+
+    _enforce_public_preview_cap(
+        request,
+        endpoint="public_value_turn1",
+        per_ip_limit=PUBLIC_VALUE_TURN1_IP_DAILY_LIMIT,
+        global_limit=PUBLIC_VALUE_TURN1_GLOBAL_DAILY_LIMIT,
+    )
+
+    try:
+        check_ai_spend_allowed(db, route="/api/public/morgan/photo_value_preview")
+    except AISpendStopError as sse:
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "spend_stopped",
+                "coins": [],
+                "coin_count": 0,
+                "valuations": [],
+                "morgan_reply": sse.message,
+                "is_signed_out_preview": True,
+                "can_add_to_collection": False,
+            },
+        )
+
+    user_msg = (message or "").strip() or "What is this coin worth?"
+    image_part = genai_types.Part.from_bytes(data=raw_bytes, mime_type=content_type)
+    text_part = genai_types.Part.from_text(
+        text=f"{_PUBLIC_SINGLE_COIN_PHOTO_PROMPT}\n\nUser question: {wrap_user_data(user_msg)}"
+    )
+    try:
+        resp, _, fallback_disc = call_neon_with_hydrogen_fallback(
+            genai_client,
+            [image_part, text_part],
+            db_client=db,
+            route="/api/public/morgan/photo_value_preview",
+            thinking_level="low",
+            response_mime_type="application/json",
+            temperature=0.1,
+            max_output_tokens=4096,
+        )
+    except AISpendStopError as sse:
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "spend_stopped",
+                "coins": [],
+                "coin_count": 0,
+                "valuations": [],
+                "morgan_reply": sse.message,
+                "is_signed_out_preview": True,
+                "can_add_to_collection": False,
+            },
+        )
+
+    raw_txt = (getattr(resp, "text", None) or "").strip()
+    if raw_txt.startswith("```"):
+        raw_txt = raw_txt.split("\n", 1)[-1]
+        if raw_txt.endswith("```"):
+            raw_txt = raw_txt[:-3].strip()
+    try:
+        parsed = json.loads(raw_txt)
+    except Exception:
+        return JSONResponse(
+            status_code=200,
+            content={
+                "error": "vision_parse_error",
+                "coins": [],
+                "coin_count": 0,
+                "valuations": [],
+                "morgan_reply": "I had trouble reading that photo clearly. Could you try again with better lighting?",
+                "is_signed_out_preview": True,
+                "can_add_to_collection": False,
+            },
+        )
+
+    coins = (parsed.get("coins") or [])[:1]
+    remaining_previews: Optional[int] = None
+    if coins:
+        c0 = coins[0]
+        is_slabbed = bool(c0.get("is_slabbed")) or bool(
+            str(c0.get("grading_service") or "").strip().lower() not in ("", "none")
+            and parse_sheldon_grade(str(c0.get("grade") or ""))[0] is not None
+        )
+        stated_cond = has_stated_condition(
+            str(c0.get("condition") or ""),
+            str(c0.get("grade") or ""),
+            user_msg,
+        )
+        if is_slabbed or stated_cond:
+            quota = _enforce_public_preview_cap(
+                request,
+                endpoint="public_value_preview",
+                per_ip_limit=PUBLIC_VALUE_PREVIEW_IP_DAILY_LIMIT,
+                global_limit=PUBLIC_VALUE_PREVIEW_GLOBAL_DAILY_LIMIT,
+            )
+            remaining_previews = int(quota.get("user_remaining", 0))
+
+    payloads, morgan_reply, summary_ctx = value_identified_coins(
+        coins,
+        user_message=user_msg,
+        db_client=db,
+        is_signed_out_preview=True,
+        remaining_anonymous_previews=remaining_previews,
+        model_fallback_disclosure=fallback_disc,
+    )
+    return {
+        "status": "ok",
+        "coins": coins,
+        "coin_count": len(coins),
+        "valuations": [p.model_dump() for p in payloads],
+        "morgan_reply": morgan_reply,
+        "coin_context_summary": summary_ctx,
+        "model_fallback_disclosure": fallback_disc,
+        "is_signed_out_preview": True,
+        "remaining_anonymous_previews": remaining_previews,
+        "can_add_to_collection": False,
+    }
 

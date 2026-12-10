@@ -233,6 +233,9 @@ _PUBLIC_PATHS: set = {
     # U.S. Numismatics Master Catalog — public read-only reference data (Plan.v2 Q4: ungated for SEO).
     # The authenticated write route lives under /api/v1/collection/ and is NOT public.
     "/api/v1/catalog",
+    # E1 Signed-out Ask Morgan rough value previews (read-only, hashed IP + global cap + Spend Stop).
+    "/api/public/morgan/value_preview",
+    "/api/public/morgan/photo_value_preview",
 }
 
 def _is_public(path: str) -> bool:
@@ -3892,12 +3895,12 @@ def _async_post_commit_enrichment(caller_email: str, committed_ids: list):
                     if not cpg_val or float(str(cpg_val).replace('$', '').replace(',', '').strip() or 0.0) <= 0.0:
                         try:
                             from services.greysheet_service import lookup_greysheet_value
-                            gs_res = lookup_greysheet_value(data)
+                            gs_res = lookup_greysheet_value(data, db=db)
                             if gs_res and isinstance(gs_res, dict) and gs_res.get('cpg_retail'):
                                 updates['cpgRetail'] = gs_res.get('cpg_retail')
                                 updates['cpg_retail'] = gs_res.get('cpg_retail')
                         except Exception as gs_err:
-                            logger.info(f"Greysheet post-commit lookup skipped or unpriced for {doc_id}: {gs_err}")
+                            logger.warning(f"Greysheet post-commit lookup skipped or failed for {doc_id}: {gs_err}")
 
                 if updates:
                     coins_ref.document(doc_id).set(updates, merge=True)
@@ -6107,15 +6110,22 @@ async def identify_group_photo(
         except Exception as gcs_err:
             logger.warning(f"[identify_group_photo] GCS upload error: {gcs_err}")
 
-        # Build Gemini Vision prompt
+        user_message = (message or "").strip()
+
+        # Build Gemini Vision prompt (SLAB LABEL WINS + PCGS/NGC/CAC/CACG + reverse-only + composition)
         GROUP_PHOTO_PROMPT = """You are a professional numismatist examining a photo uploaded by a collector.
 The photo may contain one or more coins, possibly in a holder, case, sleeve, or set.
+
+SLAB / CERTIFIED HOLDER RULES (CRITICAL):
+- Check immediately for third-party grading slabs (PCGS, NGC, CAC, or CACG).
+- SLAB LABEL WINS: Read Year, Denomination, Grading Service ("PCGS", "NGC", "CAC", "CACG", or "None"), Grade (exact label e.g. "MS70", "PR69DCAM"), Designation (e.g. "First Day of Delivery", "First Day of Issue", "Early Releases", "FBL", "DCAM"), has_cac (true if CAC/CACG holder or green/gold CAC bean), and cert_number directly from the label.
+- Translate US slab codes: "1C"->"Cent", "5C"->"Five Cents", "10C"->"Dime", "25C"->"Quarter Dollar", "50C"->"Half Dollar", "S$1"/"$1"->"Dollar".
 
 YOUR TASKS:
 1. COUNT how many distinct coins are visible.
 2. For each coin, identify: Year, Denomination, Program/Series, Theme/Subject,
-   Mint Mark, Condition, Metal Content.
-   - ALWAYS inspect both obverse and reverse inscriptions carefully for the 4-digit Year (e.g., 2026 on Native American $1 or Semiquincentennial coins); NEVER output "Unknown" for Year when a date is readable, and use the modern series name (e.g., "Native American $1 Coin") rather than "Unknown Sacagawea".
+   Mint Mark, Condition, Metal Content, is_silver, is_gold, and side_visible ("obverse"|"reverse"|"both"|"unknown").
+   - ALWAYS inspect visible inscriptions carefully for the 4-digit Year; if ONLY the reverse is visible and the date is on the unseen obverse (e.g., Morgan Dollar reverse-only), set year: "", side_visible: "reverse", confidence: "low", and NEVER guess a year!
 3. CONFIDENCE: Rate your confidence for each coin as "high", "medium", or "low".
 4. GROUPING: If the coins appear to be physically together (in a holder, case,
    plastic sleeve, display card, official mint packaging, etc.), set "appears_grouped": true
@@ -6128,18 +6138,23 @@ YOUR TASKS:
 
 MINT MARK RULES:
 - Only set mint_mark if you can CLEARLY see it on the coin in the photo.
-- If the photo shows only one side (e.g., all obverses) and the mint mark is on the other side, set:
+- If the photo shows only one side and the mint mark is on the other side, set:
   mint_mark: "", mint_mark_visible: false, mint_mark_source: "unknown"
-- If one coin in the group shows a visible mint mark (e.g., a cent showing 'D'), note it but do NOT assume all other coins share that mint mark.
 - NEVER invent or guess a mint mark that is not visible.
 
 GRADE AND STRIKE RULES:
 - Default strike type is "Business Strike".
 - NEVER assign "Proof" unless you see clear evidence: mirror-like fields, frosted devices, proof packaging/case, or a proof set label.
-- NEVER assign a specific numeric Sheldon grade (e.g., MS-65, PR-70) from a photo unless the coin is in a certified holder (PCGS, NGC slab) with the grade visible.
-- For uncertified coins, use descriptive grades only: "Uncirculated", "About Uncirculated", "Extremely Fine", "Fine", "Good", etc.
-- Add a field "grade_source": "visible_on_holder" | "estimated_from_photo" | "unknown"
+- NEVER assign a specific numeric Sheldon grade (e.g., MS-65, PR-70) from a photo unless the coin is in a certified holder (PCGS, NGC, CAC, CACG slab) with the grade visible.
+- For uncertified coins, use descriptive grades only: "Uncirculated", "About Uncirculated", "Extremely Fine", "Fine", "Good", or "Raw" — set is_slabbed: false, grading_service: "None".
+- Add "grade_source": "visible_on_holder" | "estimated_from_photo" | "unknown".
 - Confidence must NEVER be "high" if the mint mark side was not visible.
+
+METAL COMPOSITION RULES:
+- Pre-1965 US dimes, quarters, halves, and Morgan/Peace Dollars = 90% Silver (is_silver=true).
+- 1965-1970 Half Dollars = 40% Silver (is_silver=true).
+- American Silver Eagle = 99.9% Silver (is_silver=true).
+- Pre-1933 US Gold = 90% Gold; American Gold Eagle = 91.67% Gold; Gold Buffalo = 99.99% Gold (is_gold=true).
 
 IMPORTANT LIMITS:
 - Maximum 20 coins per photo. If you see more than 20, identify only the first 20
@@ -6160,9 +6175,18 @@ Return ONLY valid JSON — no markdown fences, no commentary:
       "mint_mark_source": "visible_on_coin",
       "strike_type": "Business Strike",
       "privy_mark": "",
+      "is_slabbed": false,
+      "grading_service": "None",
+      "grade": "",
+      "designation": "",
+      "has_cac": false,
+      "cert_number": "",
       "condition": "Uncirculated",
       "grade_source": "estimated_from_photo",
+      "side_visible": "both",
       "metal_content": "90% Silver",
+      "is_silver": true,
+      "is_gold": false,
       "confidence": "high",
       "bbox": {"x_pct": 0.1, "y_pct": 0.2, "w_pct": 0.3, "h_pct": 0.3}
     }
@@ -6174,18 +6198,44 @@ Return ONLY valid JSON — no markdown fences, no commentary:
   "large_group_warning": false
 }"""
 
-        image_part = genai_types.Part.from_bytes(data=raw_bytes, mime_type=content_type)
-        text_part = genai_types.Part.from_text(text=GROUP_PHOTO_PROMPT)
+        from services.gemini_spend_guard import AISpendStopError
+        from services.morgan_valuation_service import (
+            call_neon_with_hydrogen_fallback,
+            value_identified_coins,
+        )
 
-        response = genai_client.models.generate_content(
-            model=PRIMARY_MODEL,
-            contents=[image_part, text_part],
-            config=genai_types.GenerateContentConfig(
+        image_part = genai_types.Part.from_bytes(data=raw_bytes, mime_type=content_type)
+        prompt_with_msg = (
+            f"{GROUP_PHOTO_PROMPT}\n\nUser Question: {user_message}"
+            if user_message
+            else GROUP_PHOTO_PROMPT
+        )
+        text_part = genai_types.Part.from_text(text=prompt_with_msg)
+
+        try:
+            response, _, model_fallback_disclosure = call_neon_with_hydrogen_fallback(
+                genai_client,
+                [image_part, text_part],
+                db_client=db,
+                route="/api/identify_group_photo",
+                thinking_level="low",
                 response_mime_type="application/json",
                 max_output_tokens=16384,
-                thinking_config=gemini4_thinking_config(PRIMARY_MODEL, "low"),
-            ),
-        )
+            )
+        except AISpendStopError as sse:
+            return JSONResponse(
+                status_code=200,
+                headers=cors_headers,
+                content={
+                    "status": "spend_stopped",
+                    "coins": [],
+                    "coin_count": 0,
+                    "valuations": [],
+                    "morgan_reply": sse.message,
+                    "original_photo_gcs_path": gcs_path,
+                    "original_photo_url": gcs_url,
+                },
+            )
 
         result_text = response.text.strip()
         # Strip markdown fences if present
@@ -6204,6 +6254,44 @@ Return ONLY valid JSON — no markdown fences, no commentary:
         # Add GCS path for owner photo attachment later
         result["original_photo_gcs_path"] = gcs_path
         result["original_photo_url"] = gcs_url
+
+        # Value-first server valuation (E2-aware: raw coins ask condition first + show melt)
+        coins_found = result.get("coins") or []
+        if coins_found:
+            try:
+                _enforce_valuation_rate_cap(_user)
+                payloads, morgan_reply, summary_ctx = value_identified_coins(
+                    coins_found,
+                    user_message=user_message,
+                    db_client=db,
+                    model_fallback_disclosure=model_fallback_disclosure,
+                )
+                result["valuations"] = [p.model_dump() for p in payloads]
+                result["morgan_reply"] = morgan_reply
+                result["coin_context_summary"] = summary_ctx
+                result["model_fallback_disclosure"] = model_fallback_disclosure
+            except HTTPException as cap_exc:
+                if cap_exc.status_code == 429:
+                    det = cap_exc.detail
+                    cap_msg = det.get("message") if isinstance(det, dict) else str(det)
+                    result["status"] = "cap_reached"
+                    result["valuations"] = []
+                    result["morgan_reply"] = cap_msg
+                elif cap_exc.status_code in (403, 503):
+                    # Fail closed on valuation (no unverified/uncapped valuation runs),
+                    # while preserving the coin identification payload.
+                    result["valuations"] = []
+                    result["morgan_reply"] = (
+                        "I identified your coin, though valuation entitlement verification "
+                        "is temporarily unavailable."
+                    )
+                else:
+                    raise
+        else:
+            result["valuations"] = []
+            result["morgan_reply"] = "I couldn't make out any coins in that photo. Could you try a clearer image?"
+            result["coin_context_summary"] = {}
+            result["model_fallback_disclosure"] = model_fallback_disclosure
 
         return JSONResponse(content=result, headers=cors_headers)
 
@@ -6240,6 +6328,11 @@ class GroupCoinItem(BaseModel):
     metal_content: Optional[str] = None
     variety: Optional[str] = None
     cost: Optional[str] = None  # Only used if cost_per_coin=True
+    grade: Optional[str] = None
+    grading_service: Optional[str] = None
+    cert_number: Optional[str] = None
+    designation: Optional[str] = None
+    has_cac: Optional[bool] = None
 
 class CostSplitPreviewRequest(BaseModel):
     coins: list[GroupCoinItem]
@@ -6433,12 +6526,26 @@ async def commit_group_photo(
             )
             coin_id = result.get("coin_id", "")
             if coin_id:
-                # Update Purchase Date and Where Purchased if provided
+                # Update Purchase Date, Where Purchased, and slab label metadata if provided
                 updates = {}
                 if request.purchase_date:
                     updates["Purchase Date"] = request.purchase_date
                 if request.where_purchased:
                     updates["Provenance"] = request.where_purchased
+                if coin.grading_service and str(coin.grading_service).lower() not in ("none", "ungraded"):
+                    updates["Grading Service"] = coin.grading_service
+                    updates["grading_service"] = coin.grading_service
+                if coin.grade:
+                    updates["grade"] = coin.grade
+                if coin.cert_number:
+                    updates["Cert Number"] = coin.cert_number
+                    updates["cert_number"] = coin.cert_number
+                if coin.designation:
+                    updates["Designation"] = coin.designation
+                    updates["designation"] = coin.designation
+                if coin.has_cac is not None:
+                    updates["hasCac"] = bool(coin.has_cac)
+                    updates["has_cac"] = bool(coin.has_cac)
                 if updates:
                     db.collection(f"users/{user_email}/coins").document(coin_id).update(updates)
                 coin_ids.append(coin_id)
@@ -12438,92 +12545,20 @@ async def refresh_greysheet_coin_price(
             except Exception:
                 return 0.0
                 
-        # Calculate melt value fallback
+        # Calculate melt value via shared live/cached spot helper (zero silent defaults)
         def get_precious_metal_melt_value(metal_content: str, denomination: str) -> float:
+            from routes.valuation_routes import SpotPricesUnavailableError, get_live_spot_prices_with_meta
+            from services.morgan_valuation_service import compute_melt_amount_usd
+
             if not metal_content or not denomination:
                 return 0.0
-            mc = str(metal_content).strip().lower()
-            denom = str(denomination).strip().lower()
-            
-            # Fetch spot prices via yfinance logic
             try:
-                gold_spot = float(yf.Ticker("GC=F").fast_info.last_price or 3100.0)
-                silver_spot = float(yf.Ticker("SI=F").fast_info.last_price or 35.0)
+                spot_meta = get_live_spot_prices_with_meta(db)
+            except SpotPricesUnavailableError:
+                return 0.0
             except Exception:
-                gold_spot = 3100.0
-                silver_spot = 35.0
-                
-            # 90% Silver dime (0.07234), quarter (0.18084), half (0.36169), dollar (0.77344)
-            if "90% silver" in mc or "90% silver" in mc:
-                if "dime" in denom:
-                    return silver_spot * 0.07234
-                elif "quarter" in denom:
-                    return silver_spot * 0.18084
-                elif "half" in denom or "50c" in denom:
-                    return silver_spot * 0.36169
-                elif "dollar" in denom or "1$" in denom:
-                    return silver_spot * 0.77344
-                    
-            # 40% Silver half dollar (0.14792)
-            if "40% silver" in mc:
-                if "half" in denom or "50c" in denom:
-                    return silver_spot * 0.14792
-                    
-            # 35% Silver nickel (0.05626)
-            if "35% silver" in mc:
-                if "nickel" in denom or "5c" in denom:
-                    return silver_spot * 0.05626
-                    
-            # American Silver Eagle: 1 oz Ag
-            if "silver (99" in mc or "99.9%" in mc:
-                return silver_spot * 1.0
-                
-            # Gold Coins (Pre-1933 standard weights for 90% gold by face value)
-            # IMPORTANT: check specific multi-word phrases BEFORE checking single digits,
-            # because "Five Dollars (Half Eagle)" contains both "5" AND "half" and "eagle".
-            # Wrong order caused the Half Eagle to match $10 Eagle (face=10.0) in old code.
-            if "90% gold" in mc:
-                face = 0.0
-                if "double eagle" in denom or "twenty" in denom:
-                    face = 20.0
-                elif "half eagle" in denom or "five dollar" in denom or "five dollars" in denom:
-                    face = 5.0
-                elif "quarter eagle" in denom or "two and half" in denom:
-                    face = 2.5
-                elif "three dollar" in denom:
-                    face = 3.0
-                elif "eagle" in denom or "ten dollar" in denom or "ten dollars" in denom:
-                    face = 10.0
-                elif "1" in denom:
-                    face = 1.0
-                    
-                au_weights = {
-                    1.0: 0.04837,
-                    2.5: 0.12094,
-                    3.0: 0.14513,
-                    5.0: 0.24188,
-                    10.0: 0.48375,
-                    20.0: 0.96750,
-                }
-                if face in au_weights:
-                    return gold_spot * au_weights[face]
-                    
-            # American Gold Eagle (.9167 gold)
-            if "91.67% gold" in mc or "gold eagle" in denom:
-                if "50" in denom or "1 oz" in denom or "one ounce" in denom:
-                    return gold_spot * 1.0
-                elif "25" in denom or "1/2" in denom:
-                    return gold_spot * 0.5
-                elif "10" in denom or "1/4" in denom:
-                    return gold_spot * 0.25
-                elif "5" in denom or "1/10" in denom:
-                    return gold_spot * 0.1
-                    
-            # American Gold Buffalo (.9999 gold)
-            if "99.99% gold" in mc or "buffalo" in denom:
-                return gold_spot * 1.0
-                
-            return 0.0
+                return 0.0
+            return compute_melt_amount_usd(metal_content, denomination, spot_meta)
 
         metal_content = coin_data.get("Metal Content") or coin_data.get("metalContent") or ""
         denom_str = coin_data.get("Denomination") or coin_data.get("denomination") or ""

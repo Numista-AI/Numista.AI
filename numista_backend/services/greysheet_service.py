@@ -1,10 +1,11 @@
 import os
+import re
 from config import gemini4_thinking_config
 import requests
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Tuple
 from google.cloud import firestore
 import google.auth
 from google.genai import types
@@ -34,6 +35,7 @@ class GreysheetService:
         self._leaf_nodes_cache = None  # In-memory cache of leaf nodes
         self._collectibles_cache = {}  # Cache of node_id -> collectibles list
         self._pricing_cache = {}       # Cache of gsid -> pricing data list
+        self._pricing_as_of = {}       # Cache of gsid -> ISO UTC timestamp
         self._quota_service = GreysheetQuotaService(db=db)
         
     def _lazy_init(self) -> bool:
@@ -153,6 +155,12 @@ class GreysheetService:
                         logger.info(f"[Greysheet Cache] Hit (24h TTL) for {cache_key}")
                         data = cache_data.get("data", [])
                         self._pricing_cache[gsid] = data
+                        if updated_at is not None:
+                            self._pricing_as_of[gsid] = (
+                                updated_at.isoformat()
+                                if hasattr(updated_at, "isoformat")
+                                else str(updated_at)
+                            )
                         return data
             except Exception as e:
                 logger.warning(f"[Greysheet Cache] Error reading cache for {cache_key}: {e}")
@@ -161,6 +169,7 @@ class GreysheetService:
         res = self._get("GetPricingRequest", {"Gsid": gsid})
         data = res.get("Data", []) if res else []
         self._pricing_cache[gsid] = data
+        self._pricing_as_of[gsid] = datetime.now(timezone.utc).isoformat()
 
         # 3. Write Firestore Cache
         if self._db and data:
@@ -768,11 +777,20 @@ Set gsid to null if no candidate is a good match. Do not output markdown."""
         series: str = "",
         subject: str = "",
         mint: str = "",
-        timeout_ms: int = 1000
+        timeout_ms: int = 1000,
+        *,
+        grade: str = "",
+        grading_service: str = "",
+        has_cac: bool = False,
+        designation: str = "",
+        condition: str = "",
     ) -> Optional[Dict[str, Any]]:
         """
         Runs GSID resolution with a hard timeout_ms (default 1000ms).
-        Returns dict with gsid, name, bid, ask, cpg_retail or None on timeout/failure.
+        Performs grade-aware pricing selection (NEVER falling back to row[0] on a
+        numeric grade miss). Returns dict with gsid, name, bid, ask, cpg_retail,
+        low_usd, high_usd, assumed_grade, grade_match_type, range_basis,
+        range_disclosure, designation_note, and as_of_utc, or None on miss/timeout.
         """
         import concurrent.futures
         coin_data = {
@@ -780,7 +798,8 @@ Set gsid to null if no candidate is a good match. Do not output markdown."""
             "Denomination": denom,
             "Program/Series": series,
             "Theme/Subject": subject,
-            "Mint Mark": mint
+            "Mint Mark": mint,
+            "Condition": condition or grade,
         }
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
             future = executor.submit(self.resolve_gsid_hybrid, coin_data)
@@ -789,26 +808,32 @@ Set gsid to null if no candidate is a good match. Do not output markdown."""
                 if result:
                     gsid, g_name = result
                     pricing = self.get_pricing(gsid)
-                    bid = 0.0
-                    ask = 0.0
-                    cpg_retail = 0.0
-                    if pricing:
-                        first_p = pricing[0]
-                        if isinstance(first_p, dict) and isinstance(first_p.get("PricingData"), list) and first_p["PricingData"]:
-                            row = first_p["PricingData"][0]
-                            cpg_retail = float(str(row.get("CpgVal") or 0.0).replace(",", "") or 0.0)
-                            bid = float(str(row.get("GreyVal") or 0.0).replace(",", "") or 0.0)
-                            ask = float(str(row.get("GreyAskVal") or 0.0).replace(",", "") or 0.0)
-                        elif isinstance(first_p, dict):
-                            bid = float(first_p.get("bid", 0.0) or 0.0)
-                            ask = float(first_p.get("ask", 0.0) or 0.0)
-                            cpg_retail = float(first_p.get("CpgVal", 0.0) or 0.0)
+                    as_of_map = getattr(self, "_pricing_as_of", {})
+                    as_of_utc = as_of_map.get(gsid) or datetime.now(timezone.utc).isoformat()
+                    selected = select_pricing_for_grade(
+                        pricing,
+                        grade=grade,
+                        grading_service=grading_service,
+                        has_cac=has_cac,
+                        designation=designation,
+                        condition=condition,
+                    )
+                    if selected is None:
+                        return None
                     return {
                         "gsid": gsid,
                         "name": g_name,
-                        "bid": bid,
-                        "ask": ask,
-                        "cpg_retail": cpg_retail or ask or (bid * 1.25 if bid > 0 else 0.0)
+                        "bid": selected["bid"],
+                        "ask": selected["ask"],
+                        "cpg_retail": selected["cpg_retail"],
+                        "low_usd": selected["low_usd"],
+                        "high_usd": selected["high_usd"],
+                        "assumed_grade": selected["assumed_grade"],
+                        "grade_match_type": selected["grade_match_type"],
+                        "range_basis": selected["range_basis"],
+                        "range_disclosure": selected["range_disclosure"],
+                        "designation_note": selected["designation_note"],
+                        "as_of_utc": as_of_utc,
                     }
             except concurrent.futures.TimeoutError:
                 logger.warning(f"[Greysheet] Resolution timed out after {timeout_ms}ms for {year} {denom} {subject}")
@@ -847,5 +872,323 @@ Set gsid to null if no candidate is a good match. Do not output markdown."""
             logger.info(f"[Greysheet Async Guard] Updated coin {coin_ref.id} with GSID {gsid_data.get('gsid')}")
         except Exception as e:
             logger.error(f"[Greysheet Async Guard] Failed to update coin: {e}")
+
+
+_PREFIX_SHELDON_RE = re.compile(
+    r"\b(?:(?:PCGS|NGC|CACG|CAC)\s+)?"
+    r"(MS|PR|PF|SP|AU|XF|EF|VF|VG|AG|FR|PO|F|G)[-\s]*"
+    r"(70|[1-6]\d|[1-9])(?![0-9])",
+    re.IGNORECASE,
+)
+
+_SERVICE_SHELDON_RE = re.compile(
+    r"\b(?:PCGS|NGC|CACG|CAC|GRADE)\s*#?\s*(70|[1-6]\d|[1-9])(?![0-9])",
+    re.IGNORECASE,
+)
+
+_BARE_SHELDON_RE = re.compile(
+    r"^\s*(70|[1-6]\d|[1-9])\s*$",
+)
+
+
+def parse_sheldon_grade(grade_str: Optional[str]) -> Tuple[Optional[int], Optional[str]]:
+    """
+    Extracts (numeric_sheldon_grade, strike_hint) from strings like 'MS70', 'CAC MS-65',
+    'PR 70 DCAM', 'AU58', '69'. Returns (None, None) for descriptive raw strings
+    such as 'Uncirculated' or 'Circulated'.
+    """
+    raw = str(grade_str or "").strip()
+    if not raw:
+        return (None, None)
+    # Reject descriptive-only words unless paired with digits
+    if not any(ch.isdigit() for ch in raw):
+        return (None, None)
+    m = _PREFIX_SHELDON_RE.search(raw)
+    if m:
+        prefix = (m.group(1) or "").upper()
+        num = int(m.group(2))
+    else:
+        ms = _SERVICE_SHELDON_RE.search(raw)
+        if ms:
+            prefix = ""
+            num = int(ms.group(1))
+        else:
+            mb = _BARE_SHELDON_RE.match(raw)
+            if not mb:
+                return (None, None)
+            prefix = ""
+            num = int(mb.group(1))
+    if num < 1 or num > 70:
+        return (None, None)
+    if prefix in ("PR", "PF"):
+        strike = "Proof"
+    elif prefix in ("MS", "AU", "XF", "EF", "VF", "VG", "F", "G", "AG", "FR", "PO", "SP"):
+        strike = "Business Strike"
+    else:
+        strike = None
+    return (num, strike)
+
+
+def _parse_pos_float(val: Any) -> float:
+    if val is None or val == "":
+        return 0.0
+    try:
+        parsed = float(str(val).replace("$", "").replace(",", "").strip())
+        return parsed if parsed > 0 else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _flatten_pricing_rows(pricing: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    for entry in (pricing or []):
+        if not isinstance(entry, dict):
+            continue
+        pdata = entry.get("PricingData")
+        if isinstance(pdata, list):
+            for r in pdata:
+                if isinstance(r, dict):
+                    rows.append(r)
+        elif "Grade" in entry or "CpgVal" in entry or "GreyVal" in entry:
+            rows.append(entry)
+    return rows
+
+
+def select_pricing_for_grade(
+    pricing: List[Dict[str, Any]],
+    *,
+    grade: Optional[str] = None,
+    grading_service: Optional[str] = None,
+    has_cac: bool = False,
+    designation: Optional[str] = None,
+    condition: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Grade-aware retail selector (A2, V2, GEM Advisory #1).
+    - NEVER falls back to PricingData[0] when a numeric target_grade does not match!
+    - For single-point guide retail values, computes ±10% band with explicit disclosure.
+    - For raw coins (target_grade is None), aggregates matching condition grade band rows.
+    """
+    rows = _flatten_pricing_rows(pricing)
+    if not rows:
+        return None
+
+    target_grade, strike_hint = parse_sheldon_grade(grade)
+    if target_grade is None:
+        target_grade, strike_hint = parse_sheldon_grade(condition)
+
+    effective_cac = bool(
+        has_cac or str(grading_service or "").strip().upper() in ("CAC", "CACG")
+    )
+    clean_designation = str(designation or "").strip()
+
+    if target_grade is not None:
+        grade_rows = []
+        for r in rows:
+            try:
+                r_grade = int(r.get("Grade")) if r.get("Grade") is not None else None
+            except (TypeError, ValueError):
+                r_grade = None
+            if r_grade == target_grade and _parse_pos_float(r.get("CpgVal") or r.get("GreyAskVal")) > 0:
+                grade_rows.append(r)
+
+        if not grade_rows:
+            return None
+
+        # Prefer exact designation match if present in row metadata
+        matched_row = None
+        if clean_designation:
+            des_lower = clean_designation.lower()
+            for r in grade_rows:
+                row_des = str(r.get("Designation") or r.get("Label") or "").strip().lower()
+                if row_des and des_lower in row_des and bool(r.get("IsCac")) == effective_cac:
+                    matched_row = r
+                    break
+
+        grade_match_type = "exact_slab" if grading_service else "exact_grade"
+        designation_note: Optional[str] = None
+
+        if matched_row is None:
+            exact_cac_rows = [r for r in grade_rows if bool(r.get("IsCac")) == effective_cac]
+            if exact_cac_rows:
+                matched_row = exact_cac_rows[0]
+            elif effective_cac:
+                # Fallback to non-CAC row of the EXACT same numeric grade with honest note
+                base_rows = [r for r in grade_rows if not bool(r.get("IsCac"))]
+                matched_row = base_rows[0] if base_rows else grade_rows[0]
+                grade_match_type = "cac_base_with_note"
+                designation_note = (
+                    f"Base MS/PR-{target_grade} guide shown; CAC sticker/holder premiums vary."
+                )
+            else:
+                matched_row = grade_rows[0]
+
+        cpg = _parse_pos_float(matched_row.get("CpgVal"))
+        bid = _parse_pos_float(matched_row.get("GreyVal") or matched_row.get("GreyVal1"))
+        ask = _parse_pos_float(matched_row.get("GreyAskVal"))
+        retail_point = cpg or ask or (round(bid * 1.25, 2) if bid > 0 else 0.0)
+        if retail_point <= 0:
+            return None
+
+        svc_prefix = str(grading_service or "").strip().upper()
+        grade_prefix = "PR" if strike_hint == "Proof" else "MS"
+        if target_grade < 60:
+            grade_prefix = "Grade "
+            assumed_grade = f"{svc_prefix} {target_grade}".strip() if svc_prefix else f"{target_grade}"
+        else:
+            assumed_grade = (
+                f"{svc_prefix} {grade_prefix}{target_grade}".strip()
+                if svc_prefix
+                else f"{grade_prefix}{target_grade}"
+            )
+
+        if clean_designation:
+            row_des = str(matched_row.get("Designation") or matched_row.get("Label") or "").strip().lower()
+            if not row_des or clean_designation.lower() not in row_des:
+                des_note = (
+                    f"Guide price is for {assumed_grade}; '{clean_designation}' label premiums "
+                    "vary by dealer and are not separately listed."
+                )
+                designation_note = f"{designation_note} {des_note}".strip() if designation_note else des_note
+
+        pub_low = _parse_pos_float(matched_row.get("CpgLowVal"))
+        pub_high = _parse_pos_float(matched_row.get("CpgHighVal"))
+        if pub_low > 0 and pub_high > pub_low:
+            low_usd = round(pub_low, 2)
+            high_usd = round(pub_high, 2)
+            range_basis = "published_grade_band"
+            range_disclosure = None
+        else:
+            low_usd = round(retail_point * 0.90, 2)
+            high_usd = round(retail_point * 1.10, 2)
+            range_basis = "estimated_band_from_single_point"
+            range_disclosure = "Estimated ±10% band around guide retail"
+
+        return {
+            "bid": bid,
+            "ask": ask,
+            "cpg_retail": retail_point,
+            "low_usd": low_usd,
+            "high_usd": high_usd,
+            "assumed_grade": assumed_grade,
+            "grade_match_type": grade_match_type,
+            "range_basis": range_basis,
+            "range_disclosure": range_disclosure,
+            "designation_note": designation_note,
+        }
+
+    # Raw coin condition-band mapping (V3 + E2)
+    cond_lower = str(condition or "").strip().lower()
+    if any(k in cond_lower for k in ("shiny", "uncirculated", "bu", "mint state")):
+        min_g, max_g, band_label = 60, 65, "Raw (Uncirculated MS60–MS65)"
+    elif any(k in cond_lower for k in ("light wear", "about uncirculated", "almost uncirculated")) or re.search(r"\bau\b", cond_lower):
+        min_g, max_g, band_label = 50, 58, "Raw (Light Wear AU50–AU58)"
+    elif any(k in cond_lower for k in ("extremely fine",)) or re.search(r"\b(xf|ef)\b", cond_lower):
+        min_g, max_g, band_label = 40, 45, "Raw (Extremely Fine XF40–XF45)"
+    elif "very fine" in cond_lower or re.search(r"\bvf\b", cond_lower):
+        min_g, max_g, band_label = 20, 35, "Raw (Very Fine VF20–VF35)"
+    elif any(k in cond_lower for k in ("worn", "circulated")):
+        min_g, max_g, band_label = 12, 50, "Raw (Worn / Circulated F12–AU50)"
+    elif any(k in cond_lower for k in ("fine", "very good", "good", "heavy wear")):
+        min_g, max_g, band_label = 4, 15, "Raw (Good–Fine G4–F15)"
+    else:
+        min_g, max_g, band_label = 20, 58, "Raw (Circulated–AU VF20–AU58)"
+
+    band_rows: List[Tuple[int, float, float, float]] = []
+    for r in rows:
+        if bool(r.get("IsCac")):
+            continue
+        try:
+            g = int(r.get("Grade")) if r.get("Grade") is not None else None
+        except (TypeError, ValueError):
+            g = None
+        if g is None or not (min_g <= g <= max_g):
+            continue
+        cpg_v = _parse_pos_float(r.get("CpgVal"))
+        if cpg_v > 0:
+            bid_v = _parse_pos_float(r.get("GreyVal") or r.get("GreyVal1"))
+            ask_v = _parse_pos_float(r.get("GreyAskVal"))
+            band_rows.append((g, cpg_v, bid_v, ask_v))
+
+    if not band_rows:
+        return None
+
+    cpg_vals = [x[1] for x in band_rows]
+    mid_row = band_rows[len(band_rows) // 2]
+    if len(cpg_vals) >= 2 and min(cpg_vals) < max(cpg_vals):
+        low_usd = round(min(cpg_vals), 2)
+        high_usd = round(max(cpg_vals), 2)
+        range_basis = "adjacent_grade_rows" if len(cpg_vals) == 2 else "published_grade_band"
+        range_disclosure = None
+    else:
+        single = cpg_vals[0]
+        low_usd = round(single * 0.90, 2)
+        high_usd = round(single * 1.10, 2)
+        range_basis = "estimated_band_from_single_point"
+        range_disclosure = "Estimated ±10% band around guide retail"
+
+    return {
+        "bid": mid_row[2],
+        "ask": mid_row[3],
+        "cpg_retail": round(sum(cpg_vals) / len(cpg_vals), 2),
+        "low_usd": low_usd,
+        "high_usd": high_usd,
+        "assumed_grade": band_label,
+        "grade_match_type": "raw_grade_band",
+        "range_basis": range_basis,
+        "range_disclosure": range_disclosure,
+        "designation_note": None,
+    }
+
+
+def lookup_greysheet_value(
+    coin_data: Dict[str, Any],
+    db: Optional[firestore.Client] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Grade-aware Greysheet value wrapper for post-commit enrichment (fixes main.py:3894).
+    Supports both Title Case and camelCase coin document keys.
+    """
+    if not isinstance(coin_data, dict):
+        return None
+    year = str(coin_data.get("Year") or coin_data.get("year") or "").strip()
+    denom = str(coin_data.get("Denomination") or coin_data.get("denomination") or "").strip()
+    if not year or not denom:
+        return None
+    series = str(
+        coin_data.get("Program/Series")
+        or coin_data.get("program_series")
+        or coin_data.get("series")
+        or ""
+    ).strip()
+    subject = str(
+        coin_data.get("Theme/Subject")
+        or coin_data.get("theme_subject")
+        or coin_data.get("subject")
+        or ""
+    ).strip()
+    mint = str(coin_data.get("Mint Mark") or coin_data.get("mint_mark") or "").strip()
+    grade = str(coin_data.get("grade") or coin_data.get("Grade") or "").strip()
+    condition = str(coin_data.get("Condition") or coin_data.get("condition") or "").strip()
+    grading_service = str(
+        coin_data.get("grading_service") or coin_data.get("Grading Service") or ""
+    ).strip()
+    has_cac = bool(coin_data.get("has_cac") or coin_data.get("hasCac") or False)
+    designation = str(coin_data.get("designation") or coin_data.get("Designation") or "").strip()
+
+    service = GreysheetService(db=db)
+    return service.resolve_coin_with_timeout(
+        year=year,
+        denom=denom,
+        series=series,
+        subject=subject,
+        mint=mint,
+        timeout_ms=2500,
+        grade=grade,
+        grading_service=grading_service,
+        has_cac=has_cac,
+        designation=designation,
+        condition=condition,
+    )
 
 
