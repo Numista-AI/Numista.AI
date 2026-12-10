@@ -1,0 +1,762 @@
+"""
+test_morgan_value_answer.py
+---------------------------
+Comprehensive backend regression suite for VALUE-ANSWER-FIX v1.1 (02b9c1d6).
+Covers all 17 backend specs (T01-T10, T10b, T13-T18) with strictly synthetic
+fixtures (V7: zero Greysheet prices, zero GSIDs, zero Greysheet URLs, zero PII).
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+from datetime import datetime, timezone
+from unittest.mock import MagicMock
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "numista_backend"))
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+import main  # noqa: E402
+import routes.morgan_routes as morgan_routes  # noqa: E402
+import routes.valuation_routes as valuation_routes  # noqa: E402
+import services.gemini_spend_guard as spend_guard  # noqa: E402
+import services.greysheet_service as gs_mod  # noqa: E402
+from services.greysheet_service import (  # noqa: E402
+    GreysheetService,
+    lookup_greysheet_value,
+    parse_sheldon_grade,
+    select_pricing_for_grade,
+)
+from services.morgan_valuation_service import (  # noqa: E402
+    CoinValueQuery,
+    value_coin,
+)
+
+client = TestClient(main.app)
+
+SYNTH_SPOT = {
+    "Gold": 2000.0,
+    "Silver": 30.0,
+    "Platinum": 900.0,
+    "Palladium": 900.0,
+    "status": "live",
+    "is_fallback": False,
+    "as_of_utc": "2026-12-10T12:00:00+00:00",
+    "source": "Live Market Spot",
+}
+
+SYNTH_PRICING_TABLE = [
+    {
+        "PricingData": [
+            {"Grade": 20, "CpgVal": "25.00", "GreyVal": "18.00", "GreyAskVal": "22.00", "IsCac": False},
+            {"Grade": 50, "CpgVal": "50.00", "GreyVal": "38.00", "GreyAskVal": "44.00", "IsCac": False},
+            {"Grade": 58, "CpgVal": "70.00", "GreyVal": "52.00", "GreyAskVal": "60.00", "IsCac": False},
+            {"Grade": 63, "CpgVal": "100.00", "GreyVal": "80.00", "GreyAskVal": "90.00", "IsCac": False},
+            {"Grade": 69, "CpgVal": "110.00", "GreyVal": "85.00", "GreyAskVal": "95.00", "IsCac": False},
+            {"Grade": 70, "CpgVal": "150.00", "GreyVal": "120.00", "GreyAskVal": "135.00", "IsCac": False},
+            {"Grade": 70, "CpgVal": "200.00", "GreyVal": "160.00", "GreyAskVal": "180.00", "IsCac": True},
+        ]
+    }
+]
+
+
+class _FakeSnap:
+    def __init__(self, data: dict | None):
+        self._data = data
+        self.exists = data is not None
+
+    def to_dict(self):
+        return dict(self._data) if self._data is not None else None
+
+
+class _FakeDocRef:
+    def __init__(self, store: dict, path: str):
+        self._store = store
+        self._path = path
+
+    def get(self, transaction=None):
+        return _FakeSnap(self._store.get(self._path))
+
+    def set(self, data: dict, merge: bool = False):
+        cur = dict(self._store.get(self._path) or {}) if merge else {}
+        for k, v in data.items():
+            # Handle firestore.Increment sentinel cleanly
+            if hasattr(v, "value"):
+                cur[k] = (cur.get(k) or 0) + v.value
+            else:
+                cur[k] = v
+        self._store[self._path] = cur
+
+
+class _FakeColRef:
+    def __init__(self, store: dict, prefix: str):
+        self._store = store
+        self._prefix = prefix
+
+    def document(self, doc_id: str):
+        return _FakeDocRef(self._store, f"{self._prefix}/{doc_id}")
+
+
+class _FakeTxn:
+    def get(self, ref):
+        return ref.get()
+
+    def set(self, ref, payload, merge=False):
+        ref.set(payload, merge=merge)
+
+
+class _FakeFirestore:
+    def __init__(self, initial: dict | None = None):
+        self.store = dict(initial or {})
+
+    def collection(self, name: str):
+        class _Chain:
+            def __init__(self, store, path):
+                self._store = store
+                self._path = path
+
+            def document(self, doc_id: str):
+                p = f"{self._path}/{doc_id}"
+                return _DocNode(self._store, p)
+
+        class _DocNode(_FakeDocRef):
+            def collection(self, sub: str):
+                return _Chain(self._store, f"{self._path}/{sub}")
+
+        return _Chain(self.store, name)
+
+    def transaction(self):
+        return _FakeTxn()
+
+
+@pytest.fixture(autouse=True)
+def _clean_overrides(monkeypatch):
+    spend_guard.reset_spend_warn_memos_for_testing()
+    monkeypatch.setattr(morgan_routes, "check_ai_spend_allowed", lambda *a, **kw: {"allowed": True})
+    monkeypatch.setattr(morgan_routes, "_enforce_signed_in_valuation_cap", lambda *a, **kw: {"uid": "u1"})
+    monkeypatch.setattr(morgan_routes, "_check_and_increment_rate_cap", lambda *a, **kw: None)
+    monkeypatch.setattr(morgan_routes, "_record_copilot_telemetry", lambda *a, **kw: None)
+    monkeypatch.setattr(valuation_routes, "get_live_spot_prices_with_meta", lambda *a, **kw: dict(SYNTH_SPOT))
+    import services.morgan_valuation_service as mvs
+    monkeypatch.setattr(mvs, "get_live_spot_prices_with_meta", lambda *a, **kw: dict(SYNTH_SPOT))
+    yield
+
+
+def _stub_gs(monkeypatch, grade_price_override=None):
+    def _fake_resolve(self, year, denom, series="", subject="", mint="", timeout_ms=1000, **kw):
+        pricing = grade_price_override if grade_price_override is not None else SYNTH_PRICING_TABLE
+        sel = select_pricing_for_grade(
+            pricing,
+            grade=kw.get("grade"),
+            grading_service=kw.get("grading_service"),
+            has_cac=bool(kw.get("has_cac")),
+            designation=kw.get("designation"),
+            condition=kw.get("condition"),
+        )
+        if sel is None:
+            return None
+        return {
+            "gsid": 1,
+            "name": f"{year} {denom}",
+            **sel,
+            "as_of_utc": "2026-12-10T12:00:00+00:00",
+        }
+
+    monkeypatch.setattr(GreysheetService, "resolve_coin_with_timeout", _fake_resolve)
+
+
+# T01: Copilot value intent (typed) — stated grade vs raw unstated E2
+def test_t01_copilot_value_intent_stated_and_raw(monkeypatch):
+    _stub_gs(monkeypatch)
+    fake_db = _FakeFirestore()
+    monkeypatch.setattr(morgan_routes, "db", fake_db)
+    monkeypatch.setattr(morgan_routes, "genai_client", None)
+
+    # Stated grade ASE -> collector value + melt FIRST, add AFTER
+    resp = client.post(
+        "/api/morgan/copilot",
+        json={"query": "What is a 2025 American Silver Eagle MS70 worth?"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data["valuations"]) == 1
+    v = data["valuations"][0]
+    assert v["status"] == "valued"
+    assert v["collector_value"]["low_usd"] == 135.0
+    assert v["collector_value"]["high_usd"] == 165.0
+    assert v["collector_value"]["source_label"] == "Numista Market Price Guide (Retail)"
+    assert v["melt_value"]["troy_oz"] == 1.0
+    assert v["melt_value"]["amount_usd"] == 30.0
+    assert data["response"].index("Estimated Collector Value") < data["response"].index("add this coin to your collection")
+    assert "GreyVal" not in data["response"]
+
+    # Raw unstated 1949-D Franklin half -> E2 Turn-1 needs_condition + 0.36169 oz melt
+    resp_raw = client.post(
+        "/api/morgan/copilot",
+        json={"query": "how much is a 1949-D Franklin half worth"},
+    )
+    assert resp_raw.status_code == 200
+    raw_data = resp_raw.json()
+    vr = raw_data["valuations"][0]
+    assert vr["status"] == "needs_condition"
+    assert vr["collector_value"] is None
+    assert vr["melt_value"]["troy_oz"] == 0.36169
+    assert len(vr["condition_options"]) == 4
+
+
+# T02: Copilot follow-up memory with photo_bytes stripped
+def test_t02_copilot_followup_memory(monkeypatch):
+    _stub_gs(monkeypatch)
+    monkeypatch.setattr(morgan_routes, "db", _FakeFirestore())
+    monkeypatch.setattr(morgan_routes, "genai_client", None)
+
+    history = [
+        {"role": "user", "content": "what is this worth?", "photo_bytes": [1, 2, 3, 4]},
+        {
+            "role": "assistant",
+            "content": "2025 American Silver Eagle CAC MS70",
+            "coin_context": {
+                "year": "2025",
+                "denomination": "Dollar",
+                "program_series": "American Silver Eagle",
+                "grading_service": "CAC",
+                "grade": "MS70",
+                "has_cac": True,
+                "is_slabbed": True,
+                "is_silver": True,
+            },
+        },
+    ]
+    resp = client.post(
+        "/api/morgan/copilot",
+        json={"query": "What if it were MS69?", "chat_history": history},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    v = data["valuations"][0]
+    assert v["status"] == "valued"
+    assert "69" in v["collector_value"]["assumed_grade"]
+    assert v["collector_value"]["low_usd"] == 99.0
+    assert v["collector_value"]["high_usd"] == 121.0
+
+
+# T03: Reachability guard — deterministic plan never hijacks value queries
+def test_t03_reachability_guard_does_not_hijack_value(monkeypatch):
+    _stub_gs(monkeypatch)
+    monkeypatch.setattr(morgan_routes, "db", _FakeFirestore())
+    monkeypatch.setattr(morgan_routes, "genai_client", None)
+    monkeypatch.setattr(
+        morgan_routes,
+        "_deterministic_copilot_plan",
+        lambda q, s: {"response": "NAV_HIJACK", "actions": []},
+    )
+    resp = client.post(
+        "/api/morgan/copilot",
+        json={"query": "what is a 1949-D Franklin half worth"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["response"] != "NAV_HIJACK"
+    assert data["valuations"][0]["status"] == "needs_condition"
+
+
+# T04: Group photo slab extraction (AAR Coin #1 synthetic CAC MS70 FDOD)
+def test_t04_group_photo_slab_extraction(monkeypatch):
+    _stub_gs(monkeypatch)
+    monkeypatch.setattr(main, "_authenticate_request", lambda *a, **kw: "tester@numista.ai")
+    monkeypatch.setattr(main, "_upload_to_gcs", lambda *a, **kw: "https://storage.example/test.jpg")
+    monkeypatch.setattr(main, "_enforce_valuation_rate_cap", lambda *a, **kw: {"uid": "u1"})
+    monkeypatch.setattr(main, "db", _FakeFirestore())
+
+    import services.morgan_valuation_service as mvs
+    mock_resp = MagicMock()
+    mock_resp.text = json.dumps({
+        "coins": [{
+            "index": 1,
+            "year": "2025",
+            "denomination": "Dollar",
+            "program_series": "American Silver Eagle",
+            "theme_subject": "Walking Liberty",
+            "mint_mark": "W",
+            "is_slabbed": True,
+            "grading_service": "CAC",
+            "grade": "MS70",
+            "designation": "First Day of Delivery",
+            "has_cac": True,
+            "cert_number": "000000.70/000000001",
+            "condition": "MS70",
+            "side_visible": "obverse",
+            "metal_content": "99.9% Silver",
+            "is_silver": True,
+            "is_gold": False,
+        }],
+        "appears_grouped": False,
+        "coin_count": 1,
+    })
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = mock_resp
+    monkeypatch.setattr(main, "genai_client", mock_client)
+    monkeypatch.setattr(mvs, "check_ai_spend_allowed", lambda *a, **kw: {"allowed": True})
+    monkeypatch.setattr(mvs, "record_ai_spend", lambda *a, **kw: {"recorded": True})
+
+    files = {"image": ("ase.jpg", io.BytesIO(b"\xff\xd8\xff\xe0\x00\x10JFIF"), "image/jpeg")}
+    resp = client.post("/api/identify_group_photo", files=files, data={"user_email": "tester@numista.ai"})
+    assert resp.status_code == 200
+    body = resp.json()
+    v = body["valuations"][0]
+    assert v["slab_details"]["grading_service"] == "CAC"
+    assert v["slab_details"]["grade"] == "MS70"
+    assert v["slab_details"]["designation"] == "First Day of Delivery"
+    assert v["collector_value"]["low_usd"] == 180.0
+    assert v["collector_value"]["high_usd"] == 220.0
+    assert "First Day of Delivery" in body["morgan_reply"]
+    assert body["morgan_reply"].index("Estimated Collector Value") < body["morgan_reply"].index("add this coin")
+
+
+# T05: Photo message parameter is read and preserved
+def test_t05_photo_message_preserved(monkeypatch):
+    _stub_gs(monkeypatch)
+    monkeypatch.setattr(main, "_authenticate_request", lambda *a, **kw: "tester@numista.ai")
+    monkeypatch.setattr(main, "_upload_to_gcs", lambda *a, **kw: "https://storage.example/test.jpg")
+    monkeypatch.setattr(main, "_enforce_valuation_rate_cap", lambda *a, **kw: {"uid": "u1"})
+    monkeypatch.setattr(main, "db", _FakeFirestore())
+
+    import services.morgan_valuation_service as mvs
+    captured_prompts = []
+    mock_resp = MagicMock()
+    mock_resp.text = json.dumps({
+        "coins": [{
+            "index": 1,
+            "year": "2025",
+            "denomination": "Dollar",
+            "program_series": "American Silver Eagle",
+            "is_slabbed": True,
+            "grading_service": "CAC",
+            "grade": "MS70",
+            "has_cac": True,
+            "is_silver": True,
+        }],
+        "coin_count": 1,
+    })
+
+    def _gen(**kwargs):
+        captured_prompts.append(str(kwargs.get("contents")))
+        return mock_resp
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = _gen
+    monkeypatch.setattr(main, "genai_client", mock_client)
+    monkeypatch.setattr(mvs, "check_ai_spend_allowed", lambda *a, **kw: {"allowed": True})
+    monkeypatch.setattr(mvs, "record_ai_spend", lambda *a, **kw: {"recorded": True})
+
+    files = {"image": ("ase.jpg", io.BytesIO(b"\xff\xd8\xff\xe0\x00\x10JFIF"), "image/jpeg")}
+    resp = client.post(
+        "/api/identify_group_photo",
+        files=files,
+        data={"user_email": "tester@numista.ai", "message": "what's this worth?"},
+    )
+    assert resp.status_code == 200
+    assert any("what's this worth?" in p for p in captured_prompts)
+    assert "Estimated Collector Value" in resp.json()["morgan_reply"]
+
+
+# T06: Zero invented values & honest failure (V4, V5)
+def test_t06_zero_invented_values_honest_failure(monkeypatch):
+    monkeypatch.setattr(GreysheetService, "resolve_coin_with_timeout", lambda *a, **kw: None)
+
+    silver_res = value_coin(
+        CoinValueQuery(
+            year="1951",
+            denomination="Half Dollar",
+            program_series="Franklin Half Dollars",
+            condition="Circulated",
+            metal_content="90% Silver",
+            is_silver=True,
+        ),
+        spot_meta=SYNTH_SPOT,
+    )
+    assert silver_res.collector_value is None
+    assert silver_res.unconfirmed is True
+    assert silver_res.status == "melt_only"
+    assert silver_res.melt_value is not None
+    assert silver_res.melt_value.amount_usd == round(30.0 * 0.36169, 2)
+
+    clad_res = value_coin(
+        CoinValueQuery(
+            year="2024",
+            denomination="Quarter Dollar",
+            condition="Circulated",
+            metal_content="Cupro-Nickel Clad",
+            is_silver=False,
+            is_gold=False,
+        ),
+        spot_meta=SYNTH_SPOT,
+    )
+    assert clad_res.collector_value is None
+    assert clad_res.melt_value is None
+    assert clad_res.unconfirmed is True
+    assert clad_res.status == "unconfirmed"
+
+
+# T07: Grade-aware Greysheet resolver (A2) — NEVER silently returns row[0]
+def test_t07_grade_aware_resolver_never_row0():
+    ms70_cac = select_pricing_for_grade(SYNTH_PRICING_TABLE, grade="MS70", grading_service="CAC", has_cac=True)
+    ms70_base = select_pricing_for_grade(SYNTH_PRICING_TABLE, grade="MS70", grading_service="PCGS", has_cac=False)
+    ms69 = select_pricing_for_grade(SYNTH_PRICING_TABLE, grade="MS69", grading_service="PCGS")
+    au50 = select_pricing_for_grade(SYNTH_PRICING_TABLE, grade="AU50")
+    missing = select_pricing_for_grade(SYNTH_PRICING_TABLE, grade="MS68", grading_service="PCGS")
+    raw_band = select_pricing_for_grade(SYNTH_PRICING_TABLE, condition="Circulated")
+
+    assert ms70_cac["cpg_retail"] == 200.0
+    assert ms70_base["cpg_retail"] == 150.0
+    assert ms69["cpg_retail"] == 110.0
+    assert au50["cpg_retail"] == 50.0
+    assert missing is None  # Critical A2: NEVER falls back to row[0]!
+    assert raw_band["low_usd"] == 25.0 and raw_band["high_usd"] == 50.0
+    assert parse_sheldon_grade("Uncirculated") == (None, None)
+
+
+# T08: Side Finding #1 lookup_greysheet_value import & execution
+def test_t08_lookup_greysheet_value_import_and_exec(monkeypatch):
+    _stub_gs(monkeypatch)
+    res = lookup_greysheet_value(
+        {
+            "Year": "2025",
+            "Denomination": "Dollar",
+            "Program/Series": "American Silver Eagle",
+            "Grading Service": "CAC",
+            "grade": "MS70",
+            "hasCac": True,
+        }
+    )
+    assert res is not None
+    assert res["cpg_retail"] == 200.0
+
+
+# T09: Side Finding #2 spot price guard (stale cache labeled; HTTP 503 when unavailable)
+def test_t09_spot_prices_no_silent_defaults(monkeypatch):
+    # (a) Valid <=24h stale cache when yfinance raises
+    old_ts = datetime.now(timezone.utc).timestamp() - 3600
+    stale_db = _FakeFirestore({
+        "config/spot_prices": {
+            "prices": {"Gold": 2200.0, "Silver": 28.0, "Platinum": 950.0, "Palladium": 950.0},
+            "updated_at": old_ts,
+            "as_of_utc": "2026-12-10T11:00:00+00:00",
+        }
+    })
+    monkeypatch.setattr(valuation_routes, "db", stale_db)
+    monkeypatch.setattr(valuation_routes.yf, "Ticker", MagicMock(side_effect=RuntimeError("feed down")))
+    monkeypatch.undo()  # keep real get_live_spot_prices_with_meta for this test!
+    # Re-apply only stale_db & yf mock
+    monkeypatch.setattr(valuation_routes, "db", stale_db)
+    monkeypatch.setattr(valuation_routes.yf, "Ticker", MagicMock(side_effect=RuntimeError("feed down")))
+
+    resp_stale = client.get("/api/spot_prices")
+    assert resp_stale.status_code == 200
+    js = resp_stale.json()
+    assert js["status"] == "stale_cache"
+    assert js["is_fallback"] is True
+    assert js["Silver"] == 28.0
+
+    # (b) Empty cache + yfinance down -> HTTP 503 (NEVER 3100/35/1000!)
+    monkeypatch.setattr(valuation_routes, "db", _FakeFirestore())
+    resp_503 = client.get("/api/spot_prices")
+    assert resp_503.status_code == 503
+    assert resp_503.json()["detail"]["error"] == "spot_prices_unavailable"
+
+
+# T10: Signed-in rate cap & AI Spend Stop cutoff
+def test_t10_signed_in_rate_cap_and_spend_stop(monkeypatch):
+    monkeypatch.setattr(morgan_routes, "db", _FakeFirestore())
+    monkeypatch.setattr(
+        morgan_routes,
+        "_enforce_signed_in_valuation_cap",
+        MagicMock(side_effect=HTTPException(status_code=429, detail={"message": "Daily limit reached"})),
+    )
+    r_cap = client.post("/api/morgan/copilot", json={"query": "What is a 2025 ASE MS70 worth?"})
+    assert r_cap.status_code == 200
+    assert r_cap.json()["status"] == "cap_reached"
+    assert r_cap.json()["tokens_billed"] == 0
+
+    monkeypatch.setattr(
+        morgan_routes,
+        "check_ai_spend_allowed",
+        MagicMock(side_effect=spend_guard.AISpendStopError()),
+    )
+    r_stop = client.post("/api/morgan/copilot", json={"query": "What is a 2025 ASE MS70 worth?"})
+    assert r_stop.status_code == 200
+    assert r_stop.json()["status"] == "spend_stopped"
+    assert r_stop.json()["tokens_billed"] == 0
+
+
+# T10b: AAR Raw Coins (E2) & Reverse-Only Morgan (V3)
+def test_t10b_aar_raw_franklins_and_morgan_reverse_only(monkeypatch):
+    _stub_gs(monkeypatch)
+    # 1949-D & 1951 raw Franklins -> E2 Turn 1 needs_condition + 0.36169 oz melt
+    r49 = value_coin(
+        CoinValueQuery(
+            year="1949",
+            denomination="Half Dollar",
+            mint_mark="D",
+            program_series="Franklin Half Dollars",
+            condition="Raw",
+            metal_content="90% Silver",
+            is_silver=True,
+        ),
+        spot_meta=SYNTH_SPOT,
+    )
+    assert r49.status == "needs_condition"
+    assert r49.collector_value is None
+    assert r49.melt_value.troy_oz == 0.36169
+
+    # Morgan reverse-only -> melt shown, zero invented collector range, asks for obverse
+    rev_morgan = value_coin(
+        CoinValueQuery(
+            year="",
+            denomination="Dollar",
+            program_series="Morgan Dollar",
+            side_visible="reverse",
+            metal_content="90% Silver",
+            is_silver=True,
+        ),
+        spot_meta=SYNTH_SPOT,
+    )
+    assert rev_morgan.status == "melt_only"
+    assert rev_morgan.collector_value is None
+    assert rev_morgan.melt_value.troy_oz == 0.77344
+    assert "obverse" in (rev_morgan.follow_up_question or "").lower()
+
+
+# T13: Neon -> Hydrogen D11 outage fallback
+def test_t13_neon_to_hydrogen_fallback(monkeypatch):
+    import services.morgan_valuation_service as mvs
+
+    monkeypatch.setattr(mvs, "check_ai_spend_allowed", lambda *a, **kw: {"allowed": True})
+    monkeypatch.setattr(mvs, "record_ai_spend", lambda *a, **kw: {"recorded": True})
+
+    calls = []
+    ok_resp = MagicMock()
+    ok_resp.text = "{}"
+    ok_resp.usage_metadata = MagicMock(prompt_token_count=10, candidates_token_count=5)
+
+    def _gen(model, contents, config):
+        calls.append(model)
+        if model == "gemini-4-neon":
+            raise RuntimeError("503 Service Unavailable")
+        return ok_resp
+
+    fake_client = MagicMock()
+    fake_client.models.generate_content.side_effect = _gen
+
+    resp, used_model, disclosure = mvs.call_neon_with_hydrogen_fallback(
+        fake_client,
+        ["hello"],
+        db_client=_FakeFirestore(),
+        route="/api/morgan/copilot",
+    )
+    assert calls == ["gemini-4-neon", "gemini-4-hydrogen"]
+    assert used_model == "gemini-4-hydrogen"
+    assert disclosure is not None and "backup model" in disclosure
+
+
+# T14: History payload sanitizer strips photo_bytes and caps length
+def test_t14_history_sanitizer_strips_photo_bytes():
+    huge_hist = [
+        {"role": "user", "content": "x" * 600, "photo_bytes": list(range(5000))},
+        {"role": "assistant", "content": "ok", "coin_context": {"year": "2025", "denomination": "Dollar"}},
+    ]
+    formatted, ctx = morgan_routes._format_safe_chat_history(huge_hist)
+    assert "photo_bytes" not in formatted
+    assert len(formatted) <= 2400
+    assert ctx["year"] == "2025"
+
+
+# T15: E1 Signed-out rough value preview (typed & photo without auth token)
+def test_t15_signed_out_rough_value_preview_typed_and_photo(monkeypatch):
+    _stub_gs(monkeypatch)
+    fake_db = _FakeFirestore()
+    monkeypatch.setattr(morgan_routes, "db", fake_db)
+    monkeypatch.setattr(morgan_routes, "genai_client", None)
+
+    # Confirm authenticated routes still stay OUT of _PUBLIC_PATHS
+    assert "/api/morgan/copilot" not in main._PUBLIC_PATHS
+    assert "/api/identify_group_photo" not in main._PUBLIC_PATHS
+    assert "/api/public/morgan/value_preview" in main._PUBLIC_PATHS
+    assert "/api/public/morgan/photo_value_preview" in main._PUBLIC_PATHS
+
+    # Typed public preview works without Bearer token
+    r_typed = client.post(
+        "/api/public/morgan/value_preview",
+        json={"query": "What is a 2025 American Silver Eagle MS70 worth?"},
+        headers={"X-Forwarded-For": "203.0.113.10"},
+    )
+    assert r_typed.status_code == 200
+    dt = r_typed.json()
+    assert dt["is_signed_out_preview"] is True
+    assert dt["remaining_anonymous_previews"] == 2
+    assert dt["valuations"][0]["can_add_to_collection"] is False
+    assert dt["valuations"][0]["collector_value"]["low_usd"] == 135.0
+    assert "Sign in free" in dt["response"]
+
+    # Photo public preview works without Bearer token & performs zero GCS writes
+    import services.morgan_valuation_service as mvs
+    mock_resp = MagicMock()
+    mock_resp.text = json.dumps({
+        "coins": [{
+            "index": 1,
+            "year": "2025",
+            "denomination": "Dollar",
+            "program_series": "American Silver Eagle",
+            "is_slabbed": True,
+            "grading_service": "CAC",
+            "grade": "MS70",
+            "designation": "First Day of Delivery",
+            "has_cac": True,
+            "is_silver": True,
+        }],
+        "coin_count": 1,
+    })
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = mock_resp
+    monkeypatch.setattr(morgan_routes, "genai_client", mock_client)
+    monkeypatch.setattr(mvs, "check_ai_spend_allowed", lambda *a, **kw: {"allowed": True})
+    monkeypatch.setattr(mvs, "record_ai_spend", lambda *a, **kw: {"recorded": True})
+
+    files = {"image": ("ase.jpg", io.BytesIO(b"\xff\xd8\xff\xe0\x00\x10JFIF"), "image/jpeg")}
+    r_photo = client.post(
+        "/api/public/morgan/photo_value_preview",
+        files=files,
+        data={"message": "what's this worth?"},
+        headers={"X-Forwarded-For": "203.0.113.10"},
+    )
+    assert r_photo.status_code == 200
+    dp = r_photo.json()
+    assert dp["is_signed_out_preview"] is True
+    assert dp["can_add_to_collection"] is False
+    assert dp["remaining_anonymous_previews"] == 1
+    assert dp["valuations"][0]["collector_value"]["low_usd"] == 180.0
+
+
+# T16: E1 Anonymous rate limits, XFF anti-spoofing, fail-closed 429, & Spend Stop
+def test_t16_anonymous_rate_caps_xff_antispoof_and_spend_stop(monkeypatch):
+    _stub_gs(monkeypatch)
+    fake_db = _FakeFirestore()
+    monkeypatch.setattr(morgan_routes, "db", fake_db)
+    monkeypatch.setattr(morgan_routes, "genai_client", None)
+
+    # 3 allowed lookups, forging leading XFF IP cannot bypass LAST XFF IP (198.51.100.42)
+    for idx, spoof in enumerate(["1.1.1.1", "2.2.2.2", "3.3.3.3"]):
+        r = client.post(
+            "/api/public/morgan/value_preview",
+            json={"query": "What is a 2025 American Silver Eagle MS70 worth?"},
+            headers={"X-Forwarded-For": f"{spoof}, 198.51.100.42"},
+        )
+        assert r.status_code == 200
+        assert r.json()["remaining_anonymous_previews"] == 2 - idx
+
+    # 4th attempt from same LAST IP fails with HTTP 429
+    r4 = client.post(
+        "/api/public/morgan/value_preview",
+        json={"query": "What is a 2025 American Silver Eagle MS70 worth?"},
+        headers={"X-Forwarded-For": "9.9.9.9, 198.51.100.42"},
+    )
+    assert r4.status_code == 429
+    assert "Sign in free" in r4.json()["detail"]["message"] or "sign in free" in r4.json()["detail"]["message"]
+
+    # AI Spend Stop halts anonymous calls with 0 Gemini tokens billed
+    monkeypatch.setattr(
+        morgan_routes,
+        "check_ai_spend_allowed",
+        MagicMock(side_effect=spend_guard.AISpendStopError()),
+    )
+    r_stop = client.post(
+        "/api/public/morgan/value_preview",
+        json={"query": "What is a 2025 American Silver Eagle MS70 worth?"},
+        headers={"X-Forwarded-For": "203.0.113.99"},
+    )
+    assert r_stop.status_code == 200
+    assert r_stop.json()["status"] == "spend_stopped"
+    assert r_stop.json()["tokens_billed"] == 0
+
+
+# T17: E2 Raw-coin condition-first 2-turn flow
+def test_t17_e2_raw_coin_condition_first_2_turn(monkeypatch):
+    _stub_gs(monkeypatch)
+    monkeypatch.setattr(morgan_routes, "db", _FakeFirestore())
+    monkeypatch.setattr(morgan_routes, "genai_client", None)
+
+    # Turn 1: raw unstated condition
+    r1 = client.post(
+        "/api/morgan/copilot",
+        json={"query": "how much is a 1949-D Franklin half worth"},
+    )
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["valuations"][0]["status"] == "needs_condition"
+    assert d1["valuations"][0]["collector_value"] is None
+    assert d1["valuations"][0]["melt_value"]["troy_oz"] == 0.36169
+
+    # Turn 2: condition selected using coin_context from Turn 1
+    r2 = client.post(
+        "/api/morgan/copilot",
+        json={
+            "query": "Light Wear (AU)",
+            "chat_history": [
+                {"role": "user", "content": "how much is a 1949-D Franklin half worth"},
+                {"role": "assistant", "content": d1["response"], "coin_context": d1["coin_context"]},
+            ],
+        },
+    )
+    assert r2.status_code == 200
+    d2 = r2.json()
+    v2 = d2["valuations"][0]
+    assert v2["status"] == "valued"
+    assert "AU50" in v2["collector_value"]["assumed_grade"]
+    assert v2["collector_value"]["low_usd"] == 50.0
+    assert v2["collector_value"]["high_usd"] == 70.0
+
+
+# T18: GEM Advisories #1 (±10% disclosure) & #2 (real Firestore-backed spend guard, no stub)
+def test_t18_gem_advisories_single_point_band_and_real_spend_guard():
+    # (a) Single-point CpgVal emits range_basis & explicit ±10% disclosure
+    sel = select_pricing_for_grade(SYNTH_PRICING_TABLE, grade="MS70", grading_service="CAC", has_cac=True)
+    assert sel["range_basis"] == "estimated_band_from_single_point"
+    assert sel["range_disclosure"] == "Estimated ±10% band around guide retail"
+    assert sel["low_usd"] == 180.0 and sel["high_usd"] == 220.0
+
+    # (b) Real Firestore-backed spend guard enforces $25/day & $250/month (zero stub!)
+    fixed_now = datetime(2026, 12, 10, 17, 0, 0, tzinfo=timezone.utc)
+    day_k, month_k = spend_guard._et_date_keys(fixed_now)
+    db_real = _FakeFirestore()
+
+    # Record $21 -> allowed with warning, then +$4.50 -> $25.50 -> blocked on daily cap
+    spend_guard.record_ai_spend(db_real, model_name="gemini-4-neon", input_tokens=0, output_tokens=0, cost_usd=21.00, now_utc=fixed_now)
+    ok = spend_guard.check_ai_spend_allowed(db_real, route="/test", now_utc=fixed_now)
+    assert ok["daily_usd"] == 21.00
+
+    spend_guard.record_ai_spend(db_real, model_name="gemini-4-neon", input_tokens=0, output_tokens=0, cost_usd=4.50, now_utc=fixed_now)
+    with pytest.raises(spend_guard.AISpendStopError) as exc_d:
+        spend_guard.check_ai_spend_allowed(db_real, route="/test", now_utc=fixed_now)
+    assert exc_d.value.scope == "daily"
+
+    # Monthly cap ($250) stops even when daily spend is $0
+    db_month = _FakeFirestore({
+        f"_metrics/ai_spend_daily/days/{day_k}": {"total_cost_usd": 0.0},
+        f"_metrics/ai_spend_monthly/months/{month_k}": {"total_cost_usd": 250.50},
+    })
+    with pytest.raises(spend_guard.AISpendStopError) as exc_m:
+        spend_guard.check_ai_spend_allowed(db_month, route="/test", now_utc=fixed_now)
+    assert exc_m.value.scope == "monthly"
+
+    # Write-miss post-call policy: returns write_miss=True without raising
+    broken_db = MagicMock()
+    broken_db.collection.side_effect = RuntimeError("firestore down")
+    res_miss = spend_guard.record_ai_spend(broken_db, model_name="gemini-4-neon", input_tokens=100, output_tokens=50, now_utc=fixed_now)
+    assert res_miss["recorded"] is False and res_miss["write_miss"] is True

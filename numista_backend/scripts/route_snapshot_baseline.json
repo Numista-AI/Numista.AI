@@ -1313,6 +1313,28 @@
     "dependencies": []
   },
   {
+    "path": "/api/public/morgan/photo_value_preview",
+    "methods": [
+      "POST"
+    ],
+    "name": "api_public_morgan_photo_value_preview",
+    "tags": [
+      "Morgan AI Proposals & Safe Operations"
+    ],
+    "dependencies": []
+  },
+  {
+    "path": "/api/public/morgan/value_preview",
+    "methods": [
+      "POST"
+    ],
+    "name": "api_public_morgan_value_preview",
+    "tags": [
+      "Morgan AI Proposals & Safe Operations"
+    ],
+    "dependencies": []
+  },
+  {
     "path": "/api/receipts/{user_email}",
     "methods": [
       "GET"
