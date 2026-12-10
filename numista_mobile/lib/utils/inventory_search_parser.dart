@@ -173,9 +173,12 @@ class InventorySearchParser {
       }
 
       if (tokens.isNotEmpty) {
+        final normHaystack = InventoryItemRecord.normalizeSearchToken(item.haystack);
         var allMatch = true;
         for (final token in tokens) {
-          if (!item.haystack.contains(token)) {
+          final normToken = InventoryItemRecord.normalizeSearchToken(token);
+          if (!item.haystack.contains(token) &&
+              (normToken.isEmpty || !normHaystack.contains(normToken))) {
             allMatch = false;
             break;
           }

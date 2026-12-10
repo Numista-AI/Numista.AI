@@ -53,6 +53,9 @@ import '../widgets/collection_card_valuation_row.dart';
 import '../widgets/collection_card_image.dart';
 import '../widgets/batch_valuation_confirm_dialog.dart';
 import '../widgets/custom_print_inventory_sheet.dart';
+import '../models/inventory_container_model.dart';
+import '../services/physical_inventory_service.dart';
+import '../widgets/add_to_box_dialog.dart';
 
 /// Same title the coin cards use: year, mint, and the design name.
 String collectionCardDisplayTitle(Map<String, dynamic> m, {bool virtualChild = false}) {
@@ -145,6 +148,70 @@ class MyCollectionScreen extends StatefulWidget {
     this.holdCountsForTest = false,
     this.initialIsCardViewForTest = true,
   });
+
+  /// Matches both PascalCase/snake_case coin fields and normalized Retailer Item
+  /// No. / SKU / Invoice tokens (e.g. "ST78", "#ST-78", "st646a").
+  static bool matchesCollectionSearchQuery(
+    Map<String, dynamic> m,
+    String rawQuery,
+  ) {
+    final queryLower = rawQuery.toLowerCase();
+    if (queryLower.isEmpty) return true;
+    final trimmedQuery = queryLower.trim();
+    if (trimmedQuery.isEmpty) return true;
+
+    final denomCanonical = DenominationCanon.colloquialMap[trimmedQuery];
+    const searchFields = [
+      _F.year, 'year',
+      _F.denomination, 'denomination',
+      _F.mintMark, 'mint_mark',
+      _F.country, 'country',
+      _F.programSeries, 'program_series',
+      _F.themeSubject, 'theme_subject',
+      _F.variety, 'variety',
+      _F.condition, 'condition',
+      _F.pcgsNumber,
+      _F.meltValue,
+      _F.aiValue, 'ai_estimated_value',
+      _F.storageLocation, 'storage_location',
+      _F.retailerItemNo, 'retailer_item_num', 'item_number', 'retailerItemNo',
+      'retailer_item_no', 'sku',
+      _F.retailerInvoice, 'retailer_invoice_num',
+      'Retailer/Website', 'retailer_website', 'retailer',
+    ];
+
+    for (final k in searchFields) {
+      final val = m[k]?.toString().toLowerCase() ?? '';
+      if (val.isEmpty) continue;
+      if (val.contains(queryLower) || val.contains(trimmedQuery)) {
+        return true;
+      }
+      if (denomCanonical != null &&
+          (k == _F.denomination || k == 'denomination')) {
+        if (val.contains(denomCanonical.toLowerCase())) return true;
+      }
+    }
+
+    // Normalized alphanumeric token matching (e.g. "#ST-78" <-> "ST78")
+    final queryTokens = trimmedQuery
+        .split(RegExp(r'\s+'))
+        .map(InventoryItemRecord.normalizeSearchToken)
+        .where((t) => t.isNotEmpty)
+        .toList();
+    if (queryTokens.isNotEmpty) {
+      final combinedNorm = InventoryItemRecord.normalizeSearchToken(
+        searchFields
+            .map((k) => m[k]?.toString() ?? '')
+            .where((s) => s.trim().isNotEmpty)
+            .join(' '),
+      );
+      if (queryTokens.every(combinedNorm.contains)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   @override
   State<MyCollectionScreen> createState() => _MyCollectionScreenState();
 }
@@ -155,6 +222,8 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
   String _currentTab = 'All';
   /// R3: Sold items keep their doc but stay out of My Collection unless the user asks to see them.
   bool _showSold = false;
+  bool _boxSelectMode = false;
+  final Set<String> _selectedCoinIdsForBox = <String>{};
   String? _selectedCoinId;
   CollectionLimitMode _limitMode = CollectionLimitMode.all;
   String  _searchQuery      = '';
@@ -1159,35 +1228,12 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
         ? originFiltered
         : originFiltered.where((row) => _morganCoinIdsFilter!.contains(row.id)).toList();
 
-    // Phase 3: Search filter (both PascalCase _F keys and snake_case helper keys)
+    // Phase 3: Search filter (both PascalCase _F keys, snake_case & Retailer Item No.)
     if (_searchQuery.isEmpty) return idFiltered;
-    final trimmedQuery = _searchQuery.trim();
-    final denomCanonical = DenominationCanon.colloquialMap[trimmedQuery];
-    return idFiltered.where((row) {
-      final m = row.data;
-      return [
-        _F.year, 'year',
-        _F.denomination, 'denomination',
-        _F.mintMark, 'mint_mark',
-        _F.country, 'country',
-        _F.programSeries, 'program_series',
-        _F.themeSubject, 'theme_subject',
-        _F.variety, 'variety',
-        _F.condition, 'condition',
-        _F.pcgsNumber,
-        _F.meltValue,
-        _F.aiValue, 'ai_estimated_value',
-        _F.storageLocation, 'storage_location',
-      ].any((k) {
-        final val = (m[k]?.toString().toLowerCase() ?? '');
-        if (val.contains(_searchQuery)) return true;
-        if (denomCanonical != null &&
-            (k == _F.denomination || k == 'denomination')) {
-          return val.contains(denomCanonical.toLowerCase());
-        }
-        return false;
-      });
-    }).toList();
+    return idFiltered
+        .where((row) =>
+            MyCollectionScreen.matchesCollectionSearchQuery(row.data, _searchQuery))
+        .toList();
   }
 
   /// Sort CollectionRows — adapted from _sorted() for the CollectionRow pipeline.
@@ -1288,32 +1334,9 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
     }).toList();
 
     if (_searchQuery.isEmpty) return originFiltered;
-    final trimmedQuery = _searchQuery.trim();
-    final denomCanonical = DenominationCanon.colloquialMap[trimmedQuery];
     return originFiltered.where((doc) {
       final m = (doc.data() as Map<String, dynamic>?) ?? {};
-      return [
-        _F.year,
-        _F.denomination, 'denomination',
-        _F.mintMark,
-        _F.country,
-        _F.programSeries,
-        _F.themeSubject,
-        _F.variety,
-        _F.condition,
-        _F.pcgsNumber,
-        _F.meltValue,
-        _F.aiValue,
-        _F.storageLocation,
-      ].any((k) {
-        final val = (m[k]?.toString().toLowerCase() ?? '');
-        if (val.contains(_searchQuery)) return true;
-        if (denomCanonical != null &&
-            (k == _F.denomination || k == 'denomination')) {
-          return val.contains(denomCanonical.toLowerCase());
-        }
-        return false;
-      });
+      return MyCollectionScreen.matchesCollectionSearchQuery(m, _searchQuery);
     }).toList();
   }
 
@@ -1569,6 +1592,87 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
     }
   }
 
+  bool _isRowEligibleForBox(CollectionRow row) {
+    if (row.isVirtualChild || row.snapshot == null) return false;
+    final m = row.data;
+    final tStatus =
+        (m['transferStatus'] ?? '').toString().toLowerCase().trim();
+    if (isSoldItem(m) || isVoidedItem(m) || tStatus == 'pending') {
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _handleBulkAddSelectedToBox(List<CollectionRow> visibleRows) async {
+    if (GuestSeedService.isBrowseDemoMode) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Adding items to boxes is disabled in Browse Demo Mode.'),
+        ),
+      );
+      return;
+    }
+
+    final selectedRecords = <InventoryItemRecord>[];
+    final byId = <String, CollectionRow>{
+      for (final r in visibleRows) r.id: r,
+    };
+    for (final id in _selectedCoinIdsForBox) {
+      final row = byId[id];
+      if (row != null && _isRowEligibleForBox(row)) {
+        selectedRecords.add(
+          InventoryItemRecord.fromMap(
+            collection: 'coins',
+            id: row.id,
+            data: row.data,
+          ),
+        );
+      }
+    }
+    if (selectedRecords.isEmpty) return;
+
+    final target = await PickBoxToAddDialog.show(
+      context,
+      itemCount: selectedRecords.length,
+    );
+    if (target == null || !mounted) return;
+
+    final invSvc = PhysicalInventoryService();
+    try {
+      final res = await invSvc.bulkAddItemsToContainer(
+        items: selectedRecords,
+        container: target,
+      );
+      if (!mounted) return;
+      setState(() {
+        _selectedCoinIdsForBox.clear();
+        _boxSelectMode = false;
+      });
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 10),
+            content: Text(
+              'Added ${res.updatedCount} items to ${target.code} (${target.name}).',
+              style: const TextStyle(fontSize: 16),
+            ),
+            action: SnackBarAction(
+              label: 'Undo',
+              onPressed: () async {
+                await invSvc.undoBulkAddToContainer(res.undoSnapshots);
+              },
+            ),
+          ),
+        );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not add items to box: $e')),
+      );
+    }
+  }
+
   Widget _buildCoinsTab(List<CollectionRow> rows, List<CollectionRow> allRows, {bool advanced = false}) {
     final mediaSize = MediaQuery.sizeOf(context);
     final isWideViewport = mediaSize.width >= 900;
@@ -1666,6 +1770,35 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                   OutlinedButton.icon(
                     onPressed: GuestSeedService.isBrowseDemoMode
                         ? null
+                        : () => setState(() {
+                              _boxSelectMode = !_boxSelectMode;
+                              if (!_boxSelectMode) {
+                                _selectedCoinIdsForBox.clear();
+                              }
+                            }),
+                    icon: Icon(
+                      _boxSelectMode
+                          ? Icons.check_box
+                          : Icons.check_box_outlined,
+                      size: 18,
+                    ),
+                    label: Text(_boxSelectMode ? 'Done Selecting' : 'Select for Box'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 56),
+                      backgroundColor: _boxSelectMode
+                          ? const Color(0xFF1B365D)
+                          : Colors.white,
+                      foregroundColor: _boxSelectMode
+                          ? Colors.white
+                          : const Color(0xFF1B365D),
+                      side: const BorderSide(color: Color(0xFF1B365D)),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 10),
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: GuestSeedService.isBrowseDemoMode
+                        ? null
                         : () => _openCustomPrintSheet(context),
                     icon: const Icon(Icons.print_outlined, size: 18),
                     label: const Text('Print Custom List'),
@@ -1695,6 +1828,82 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
             ],
           ),
         ),
+        if (_boxSelectMode) ...[
+          const SizedBox(height: 8),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF1F5F9),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0xFF1B365D)),
+            ),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  '${_selectedCoinIdsForBox.length} selected for box',
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF0F172A),
+                  ),
+                ),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 56),
+                    textStyle: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  onPressed: () {
+                    setState(() {
+                      for (final r in rows) {
+                        if (_isRowEligibleForBox(r)) {
+                          _selectedCoinIdsForBox.add(r.id);
+                        }
+                      }
+                    });
+                  },
+                  child: Text(
+                    'Select All Shown (${rows.where(_isRowEligibleForBox).length})',
+                  ),
+                ),
+                if (_selectedCoinIdsForBox.isNotEmpty)
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 56),
+                      textStyle: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    onPressed: () => setState(_selectedCoinIdsForBox.clear),
+                    child: const Text('Clear'),
+                  ),
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    minimumSize: const Size(0, 56),
+                    backgroundColor: const Color(0xFF15803D),
+                    foregroundColor: Colors.white,
+                    textStyle: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  onPressed: _selectedCoinIdsForBox.isEmpty
+                      ? null
+                      : () => _handleBulkAddSelectedToBox(rows),
+                  icon: const Icon(Icons.inventory_2_outlined),
+                  label: Text('Add to Box (${_selectedCoinIdsForBox.length})'),
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 6),
 
         // Data view -- three distinct states
@@ -2787,7 +2996,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                 focusedBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(6),
                     borderSide: BorderSide(color: _accent, width: 2.0)),
-                hintText: 'Search by year, series, grade...',
+                hintText: 'Search by year, series, grade, item # (e.g. ST78)...',
                 hintStyle: TextStyle(color: _subtext, fontSize: 14),
                 contentPadding: EdgeInsets.symmetric(horizontal: 12),
                 prefixIcon: Icon(Icons.search, size: 18, color: _subtext),
@@ -3002,7 +3211,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
     final visCols   = _visibleColumns(_cachedCoinsDocs);
     final totalCols = 1 + visCols.length; // col 0 = Actions (pinned)
 
-    const double actionsW   = 96.0;
+    final double actionsW   = _boxSelectMode ? 132.0 : 96.0;
     const double headerH    = 44.0;
     const double dataH      = 44.0;
     const double colPadding = 8.0;
@@ -3179,15 +3388,31 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
             // Actions cell (col 0)
             if (col == 0) {
               final canMutate = crw.snapshot != null; // real doc with valid reference
+              final canSelectBox = _boxSelectMode && _isRowEligibleForBox(crw);
               return TableViewCell(
                 child: InkWell(
-                  onTap: onTap,
+                  onTap: canSelectBox
+                      ? () => setState(() {
+                            if (!_selectedCoinIdsForBox.remove(crw.id)) {
+                              _selectedCoinIdsForBox.add(crw.id);
+                            }
+                          })
+                      : onTap,
                   hoverColor: _accent.withAlpha(20),
                   child: Padding(
                     padding: EdgeInsets.symmetric(horizontal: 2),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (canSelectBox)
+                          Checkbox(
+                            value: _selectedCoinIdsForBox.contains(crw.id),
+                            onChanged: (_) => setState(() {
+                              if (!_selectedCoinIdsForBox.remove(crw.id)) {
+                                _selectedCoinIdsForBox.add(crw.id);
+                              }
+                            }),
+                          ),
                         _iconBtn(
                           Icons.info_outline,
                           crw.isVirtualChild ? 'View Parent Set' : 'View Details',
@@ -3421,16 +3646,27 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
             side: BorderSide(
-              color: crw.id == _selectedCoinId ? _accent : _border,
-              width: crw.id == _selectedCoinId ? 2.0 : 1.0,
+              color: (_boxSelectMode && _selectedCoinIdsForBox.contains(crw.id))
+                  ? const Color(0xFF15803D)
+                  : (crw.id == _selectedCoinId ? _accent : _border),
+              width: (_boxSelectMode && _selectedCoinIdsForBox.contains(crw.id)) ||
+                      crw.id == _selectedCoinId
+                  ? 2.0
+                  : 1.0,
             ),
           ),
           elevation: crw.id == _selectedCoinId ? 4 : 1,
           child: InkWell(
-            onTap: () {
-              setState(() => _selectedCoinId = effectiveId);
-              _openCoinDetailsForRow(crw, docs);
-            },
+            onTap: (_boxSelectMode && _isRowEligibleForBox(crw))
+                ? () => setState(() {
+                      if (!_selectedCoinIdsForBox.remove(crw.id)) {
+                        _selectedCoinIdsForBox.add(crw.id);
+                      }
+                    })
+                : () {
+                    setState(() => _selectedCoinId = effectiveId);
+                    _openCoinDetailsForRow(crw, docs);
+                  },
             borderRadius: BorderRadius.circular(12),
             child: Padding(
               padding: const EdgeInsets.all(8),
@@ -3474,9 +3710,28 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                               ),
                             ),
                           ),
-                        if (m['is_demo'] == true)
+                        if (_boxSelectMode && _isRowEligibleForBox(crw))
                           Positioned(
                             top: 4,
+                            left: 4,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: Colors.white.withAlpha(230),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Checkbox(
+                                value: _selectedCoinIdsForBox.contains(crw.id),
+                                onChanged: (_) => setState(() {
+                                  if (!_selectedCoinIdsForBox.remove(crw.id)) {
+                                    _selectedCoinIdsForBox.add(crw.id);
+                                  }
+                                }),
+                              ),
+                            ),
+                          ),
+                        if (m['is_demo'] == true)
+                          Positioned(
+                            top: _boxSelectMode ? 40 : 4,
                             left: 4,
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),

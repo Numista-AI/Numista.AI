@@ -10,6 +10,7 @@ import '../services/physical_inventory_service.dart';
 import '../services/inventory_label_pdf_service.dart';
 import '../utils/inventory_search_parser.dart';
 import '../utils/sold_item.dart';
+import '../widgets/add_to_box_dialog.dart';
 import '../widgets/custom_print_inventory_sheet.dart';
 import 'supplies_screen.dart';
 
@@ -111,6 +112,7 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
   List<InventoryItemRecord> _worldItems = [];
   List<InventoryItemRecord> _filteredItems = [];
   final Map<String, int> _partialQtyDrafts = {};
+  final Set<String> _selectedItemIds = {};
 
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _containersSub;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _coinsSub;
@@ -487,6 +489,152 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
       ),
     );
     _refocusSearch();
+  }
+
+  List<InventoryItemRecord> get _eligibleFilteredItems => _filteredItems
+      .where((i) => !i.isVoided && !i.isReadOnly)
+      .toList();
+
+  void _toggleSelectedItem(InventoryItemRecord item) {
+    if (item.isVoided || item.isReadOnly) return;
+    final key = '${item.collection}/${item.id}';
+    setState(() {
+      if (!_selectedItemIds.remove(key)) {
+        _selectedItemIds.add(key);
+      }
+    });
+  }
+
+  void _selectAllMatchingItems() {
+    setState(() {
+      for (final item in _eligibleFilteredItems) {
+        _selectedItemIds.add('${item.collection}/${item.id}');
+      }
+    });
+  }
+
+  Future<void> _handleBulkAddToBox() async {
+    final overrideDemo = widget.overrideBrowseDemoModeForTest;
+    final inDemo = overrideDemo ?? GuestSeedService.isBrowseDemoMode;
+    if (inDemo) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Adding items to boxes is disabled in Browse Demo Mode.',
+            style: TextStyle(fontSize: 18),
+          ),
+        ),
+      );
+      return;
+    }
+    final selected = _allActiveItems
+        .where(
+          (i) =>
+              !i.isReadOnly &&
+              _selectedItemIds.contains('${i.collection}/${i.id}'),
+        )
+        .toList();
+    if (selected.isEmpty) return;
+
+    InventoryContainer? target =
+        (_activeContainer != null && _activeContainer!.isOpen)
+            ? _activeContainer
+            : null;
+    target ??= await PickBoxToAddDialog.show(
+      context,
+      itemCount: selected.length,
+      initialOpenContainersForTest: _containers,
+      service: _service,
+    );
+    if (target == null || !mounted) return;
+    final boxTarget = target;
+
+    try {
+      final res = await _service.bulkAddItemsToContainer(
+        items: selected,
+        container: boxTarget,
+      );
+      if (!mounted) return;
+      setState(() {
+        if (!_containers.any((c) => c.id == boxTarget.id)) {
+          _containers = [boxTarget, ..._containers];
+        }
+        _activeContainerId = boxTarget.id;
+        for (final snap in res.undoSnapshots) {
+          final existing = _allActiveItems.firstWhere(
+            (i) => i.collection == snap.collection && i.id == snap.docId,
+            orElse: () => selected.first,
+          );
+          final nextData = Map<String, dynamic>.from(existing.data)
+            ..['Storage Location'] = boxTarget.storageLocation
+            ..['inventoried'] = true
+            ..['inventoried_qty'] = existing.quantity
+            ..['container_id'] = boxTarget.id
+            ..['container_code'] = boxTarget.code;
+          _updateLocalItem(
+            InventoryItemRecord.fromMap(
+              collection: existing.collection,
+              id: existing.id,
+              data: nextData,
+            ),
+          );
+        }
+        _selectedItemIds.clear();
+        _recomputeFiltered();
+      });
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 10),
+            content: Text(
+              'Added ${res.updatedCount} items to ${boxTarget.code} (${boxTarget.name}).',
+              style: const TextStyle(fontSize: 18),
+            ),
+            action: SnackBarAction(
+              label: 'Undo',
+              onPressed: () async {
+                await _service.undoBulkAddToContainer(res.undoSnapshots);
+                if (!mounted) return;
+                setState(() {
+                  for (final snap in res.undoSnapshots) {
+                    final existing = _allActiveItems.firstWhere(
+                      (i) =>
+                          i.collection == snap.collection &&
+                          i.id == snap.docId,
+                      orElse: () => selected.first,
+                    );
+                    final reverted = Map<String, dynamic>.from(existing.data)
+                      ..['Storage Location'] = snap.priorStorageLocation
+                      ..['inventoried'] = snap.priorInventoried
+                      ..['inventoried_qty'] = snap.priorInventoriedQty
+                      ..['container_id'] = snap.priorContainerId
+                      ..['container_code'] = snap.priorContainerCode;
+                    _updateLocalItem(
+                      InventoryItemRecord.fromMap(
+                        collection: existing.collection,
+                        id: existing.id,
+                        data: reverted,
+                      ),
+                    );
+                  }
+                  _recomputeFiltered();
+                });
+              },
+            ),
+          ),
+        );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Could not add items to box: $e',
+            style: const TextStyle(fontSize: 18),
+          ),
+        ),
+      );
+    }
   }
 
   void _handleSearchSubmit() {
@@ -1140,9 +1288,16 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
             usePreviewOriginForQa: usePreviewOrigin,
             currentBaseUri: widget.currentBaseUriForTest ?? Uri.base,
           );
+          final labelSummary =
+              InventoryLabelPdfService.summarizeContainerForLabel(
+            container,
+            containerItems,
+          );
+          final needsContents =
+              InventoryLabelPdfService.needsContentsSheet(containerItems);
           return AlertDialog(
             title: Text(
-              'Print Thermal QR Label (${container.code})',
+              'Print Thermal QR Label & Contents (${container.code})',
               style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
             ),
             content: SingleChildScrollView(
@@ -1150,8 +1305,28 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (needsContents) ...[
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      margin: const EdgeInsets.only(bottom: 10),
+                      decoration: BoxDecoration(
+                        color: _amberTint,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: _amber),
+                      ),
+                      child: Text(
+                        '${labelSummary.totalLines} items across ${labelSummary.groups.length} groups — the 4"x6" label will print "Full list on contents sheet". Also print the 8.5"x11" Contents Sheet for inside the box.',
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                          color: _ink,
+                        ),
+                      ),
+                    ),
+                  ],
                   const Text(
-                    'Label Size (Jadens Thermal Printer):',
+                    'Document Format:',
                     style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
                   ),
                   const SizedBox(height: 8),
@@ -1175,7 +1350,18 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                         onPressed: () => setDlgState(
                           () => size = ThermalLabelSize.large4x6,
                         ),
-                        child: const Text('4" x 6" Manifest + QR'),
+                        child: const Text('4" x 6" Box Label + QR'),
+                      ),
+                      ElevatedButton(
+                        style:
+                            size == ThermalLabelSize.contentsSheetLetter85x11
+                                ? _primaryBtnStyle
+                                : _outlineBtnStyle,
+                        onPressed: () => setDlgState(
+                          () => size =
+                              ThermalLabelSize.contentsSheetLetter85x11,
+                        ),
+                        child: const Text('8.5" x 11" Contents Sheet (Inside Box)'),
                       ),
                     ],
                   ),
@@ -1215,34 +1401,96 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
               ElevatedButton(
                 style: _greenBtnStyle,
                 onPressed: () async {
-                  final bytes = size == ThermalLabelSize.small225x125
-                      ? await InventoryLabelPdfService.buildSmallLabelPdf(
-                          container: container,
-                          items: containerItems,
-                          usePreviewOriginForQa: usePreviewOrigin,
-                          currentBaseUri:
-                              widget.currentBaseUriForTest ?? Uri.base,
-                          overrideBrowseDemoMode:
-                              widget.overrideBrowseDemoModeForTest,
-                        )
-                      : await InventoryLabelPdfService.buildLargeLabelPdf(
-                          container: container,
-                          items: containerItems,
-                          includeValues: includeValues,
-                          usePreviewOriginForQa: usePreviewOrigin,
-                          currentBaseUri:
-                              widget.currentBaseUriForTest ?? Uri.base,
-                          overrideBrowseDemoMode:
-                              widget.overrideBrowseDemoModeForTest,
-                        );
-                  await InventoryLabelPdfService.printLabelPdf(
-                    bytes,
-                    '${container.code}_label.pdf',
-                  );
+                  if (size == ThermalLabelSize.small225x125) {
+                    final bytes =
+                        await InventoryLabelPdfService.buildSmallLabelPdf(
+                      container: container,
+                      items: containerItems,
+                      usePreviewOriginForQa: usePreviewOrigin,
+                      currentBaseUri: widget.currentBaseUriForTest ?? Uri.base,
+                      overrideBrowseDemoMode:
+                          widget.overrideBrowseDemoModeForTest,
+                    );
+                    await InventoryLabelPdfService.printLabelPdf(
+                      bytes,
+                      '${container.code}_small_label.pdf',
+                    );
+                  } else if (size ==
+                      ThermalLabelSize.contentsSheetLetter85x11) {
+                    final bytes =
+                        await InventoryLabelPdfService.buildContentsSheetPdf(
+                      container: container,
+                      items: containerItems,
+                      includeValues: includeValues,
+                      usePreviewOriginForQa: usePreviewOrigin,
+                      currentBaseUri: widget.currentBaseUriForTest ?? Uri.base,
+                      overrideBrowseDemoMode:
+                          widget.overrideBrowseDemoModeForTest,
+                    );
+                    await InventoryLabelPdfService.printLabelPdf(
+                      bytes,
+                      '${container.code}_contents_sheet.pdf',
+                    );
+                  } else {
+                    final bytes =
+                        await InventoryLabelPdfService.buildLargeLabelPdf(
+                      container: container,
+                      items: containerItems,
+                      includeValues: includeValues,
+                      usePreviewOriginForQa: usePreviewOrigin,
+                      currentBaseUri: widget.currentBaseUriForTest ?? Uri.base,
+                      overrideBrowseDemoMode:
+                          widget.overrideBrowseDemoModeForTest,
+                    );
+                    await InventoryLabelPdfService.printLabelPdf(
+                      bytes,
+                      '${container.code}_4x6_label.pdf',
+                    );
+                  }
                   if (ctx.mounted) Navigator.of(ctx).pop();
                 },
-                child: const Text('Generate & Print Label'),
+                child: Text(
+                  size == ThermalLabelSize.contentsSheetLetter85x11
+                      ? 'Print Contents Sheet'
+                      : 'Generate & Print Label',
+                ),
               ),
+              if (needsContents)
+                ElevatedButton(
+                  style: _primaryBtnStyle,
+                  onPressed: () async {
+                    final labelBytes =
+                        await InventoryLabelPdfService.buildLargeLabelPdf(
+                      container: container,
+                      items: containerItems,
+                      includeValues: includeValues,
+                      usePreviewOriginForQa: usePreviewOrigin,
+                      currentBaseUri: widget.currentBaseUriForTest ?? Uri.base,
+                      overrideBrowseDemoMode:
+                          widget.overrideBrowseDemoModeForTest,
+                    );
+                    await InventoryLabelPdfService.printLabelPdf(
+                      labelBytes,
+                      '${container.code}_4x6_label.pdf',
+                    );
+                    final sheetBytes =
+                        await InventoryLabelPdfService.buildContentsSheetPdf(
+                      container: container,
+                      items: containerItems,
+                      includeValues: includeValues,
+                      usePreviewOriginForQa: usePreviewOrigin,
+                      currentBaseUri: widget.currentBaseUriForTest ?? Uri.base,
+                      overrideBrowseDemoMode:
+                          widget.overrideBrowseDemoModeForTest,
+                    );
+                    await InventoryLabelPdfService.printLabelPdf(
+                      sheetBytes,
+                      '${container.code}_contents_sheet.pdf',
+                    );
+                    if (ctx.mounted) Navigator.of(ctx).pop();
+                  },
+                  child: const Text('Print 4x6 + Contents Sheet'),
+                ),
             ],
           );
         },
@@ -1822,7 +2070,8 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                 filled: true,
                 fillColor: _surface,
                 prefixIcon: const Icon(Icons.search, color: _ink, size: 26),
-                hintText: 'Call-out search (e.g. 1899 Morgan Dollar CC)...',
+                hintText:
+                    'Call-out search (e.g. 1899 Morgan Dollar CC or ST78)...',
                 hintStyle: const TextStyle(fontSize: 18, color: _mutedInk),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(10),
@@ -1878,6 +2127,47 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
               ),
             ],
           ),
+          if (!_showContainersView && _eligibleFilteredItems.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: _surface,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: _border),
+              ),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  OutlinedButton(
+                    style: _outlineBtnStyle,
+                    onPressed: _selectAllMatchingItems,
+                    child: Text(
+                      'Select All Matching (${_eligibleFilteredItems.length})',
+                    ),
+                  ),
+                  if (_selectedItemIds.isNotEmpty)
+                    OutlinedButton(
+                      style: _outlineBtnStyle,
+                      onPressed: () => setState(_selectedItemIds.clear),
+                      child: const Text('Clear Selection'),
+                    ),
+                  ElevatedButton(
+                    style: _selectedItemIds.isNotEmpty
+                        ? _greenBtnStyle
+                        : _outlineBtnStyle,
+                    onPressed: _selectedItemIds.isEmpty
+                        ? null
+                        : _handleBulkAddToBox,
+                    child: Text('Add to Box (${_selectedItemIds.length})'),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1886,6 +2176,8 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
   Widget _buildItemCard(InventoryItemRecord item) {
     final activeCode = _activeContainer?.code ?? 'Container';
     final draftQty = _partialQtyDrafts[item.id] ?? item.quantity;
+    final itemKey = '${item.collection}/${item.id}';
+    final isSelected = _selectedItemIds.contains(itemKey);
 
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
@@ -1894,20 +2186,34 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
         color: _surface,
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
-          color: item.inventoried ? _green : _border,
-          width: item.inventoried ? 2 : 1,
+          color: isSelected
+              ? _primary
+              : (item.inventoried ? _green : _border),
+          width: (isSelected || item.inventoried) ? 2 : 1,
         ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            item.title,
-            style: const TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w800,
-              color: _ink,
-            ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              if (!item.isReadOnly)
+                Checkbox(
+                  value: isSelected,
+                  onChanged: (_) => _toggleSelectedItem(item),
+                ),
+              Expanded(
+                child: Text(
+                  item.title,
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    color: _ink,
+                  ),
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 4),
           Text(

@@ -284,6 +284,29 @@ class InventoryItemRecord {
     required this.allocations,
   });
 
+  String get retailerItemNo => extractRetailerItemNo(data);
+
+  static String extractRetailerItemNo(Map<String, dynamic> d) {
+    for (final key in const [
+      'Retailer Item No.',
+      'retailer_item_num',
+      'item_number',
+      'retailerItemNo',
+      'retailer_item_no',
+      'sku',
+    ]) {
+      final raw = d[key];
+      if (raw != null) {
+        final clean = raw.toString().trim();
+        if (clean.isNotEmpty) return clean;
+      }
+    }
+    return '';
+  }
+
+  static String normalizeSearchToken(String raw) =>
+      raw.toLowerCase().replaceAll(RegExp(r'[#\s\-_]+'), '').trim();
+
   static int parseQuantity(dynamic raw) {
     if (raw is int) return raw > 0 ? raw : 1;
     if (raw is num) {
@@ -296,6 +319,8 @@ class InventoryItemRecord {
   }
 
   static String buildHaystack(Map<String, dynamic> d) {
+    final itemNo = extractRetailerItemNo(d);
+    final normItemNo = normalizeSearchToken(itemNo);
     final parts = [
       d['Year'],
       d['Mint Mark'],
@@ -311,6 +336,12 @@ class InventoryItemRecord {
       d['container_code'],
       d['Country'],
       d['Title'],
+      if (itemNo.isNotEmpty) itemNo,
+      if (normItemNo.isNotEmpty && normItemNo != itemNo.toLowerCase()) normItemNo,
+      d['Retailer Invoice #'],
+      d['retailer_invoice_num'],
+      d['Retailer/Website'],
+      d['retailer_website'],
     ];
     return parts
         .where((e) => e != null && e.toString().trim().isNotEmpty)
@@ -376,12 +407,14 @@ class InventoryItemRecord {
     }
 
     final cond = (data['Condition'] ?? '').toString().trim();
+    final itemNo = extractRetailerItemNo(data);
     final cert = (data['Cert #'] ?? data['Certification #'] ?? '').toString().trim();
     final loc = (data['Storage Location'] ?? '').toString().trim();
     final subParts = [
       collection == 'currency'
           ? 'Currency'
           : (collection == 'world_items' ? 'World' : 'Coin'),
+      if (itemNo.isNotEmpty) 'Item #$itemNo',
       if (cond.isNotEmpty) cond,
       if (cert.isNotEmpty) 'Cert #$cert',
       if (qty > 1) 'Qty $qty',

@@ -505,4 +505,137 @@ void main() {
       await tester.binding.setSurfaceSize(null);
     }
   });
+
+  test('T29a (Fix C): estimatePageCountForGroups matches real PDF pages within +-1', () async {
+    const denoms = [
+      'One Cent',
+      'Nickel',
+      'Dime',
+      'Quarter Dollar',
+      'Half Dollar',
+      'Morgan Dollar',
+      'Peace Dollar',
+      'Eisenhower Dollar',
+      'Silver Eagle',
+      'Trade Dollar',
+      'Half Dime',
+      'Twenty Cent',
+      'Three Cent',
+      'Gold Dollar',
+    ];
+    final items331 = List<Map<String, dynamic>>.generate(331, (i) {
+      final denom = denoms[i % denoms.length];
+      return <String, dynamic>{
+        '_collection': 'coins',
+        'Year': '${1880 + (i % 65)}',
+        'Mint Mark': i.isEven ? 'S' : 'O',
+        'Denomination': denom,
+        'Program/Series': '$denom Collectible Proof & Type Issue Number ${i + 1}',
+        'Condition': 'MS-63',
+        'Quantity': 1,
+      };
+    });
+
+    for (final cfg in const [
+      CustomPrintConfig(
+        orientation: PrintOrientation.landscape,
+        density: PrintDensity.largePrint60Plus11pt,
+        includeCoverToc: true,
+      ),
+      CustomPrintConfig(
+        orientation: PrintOrientation.landscape,
+        density: PrintDensity.compact9pt,
+        includeCoverToc: true,
+      ),
+      CustomPrintConfig(
+        orientation: PrintOrientation.portrait,
+        density: PrintDensity.largePrint60Plus11pt,
+        includeCoverToc: true,
+      ),
+      CustomPrintConfig(
+        orientation: PrintOrientation.portrait,
+        density: PrintDensity.compact9pt,
+        includeCoverToc: true,
+      ),
+    ]) {
+      final groups = CustomInventoryPdfService.buildGroupedRows(
+        rawItems: items331,
+        config: cfg,
+      );
+      final est =
+          CustomInventoryPdfService.estimatePageCountForGroups(groups, cfg);
+      final pdfBytes = await CustomInventoryPdfService.generatePdfBytes(
+        rawItems: items331,
+        config: cfg,
+        overrideBrowseDemoMode: false,
+        compressPdf: false,
+      );
+      final rawPdf = latin1.decode(pdfBytes, allowInvalid: true);
+      final actual = int.parse(
+        RegExp(r'/Type\s*/Pages\b[^]*?/Count\s+(\d+)')
+            .firstMatch(rawPdf)!
+            .group(1)!,
+      );
+      expect(
+        (est - actual).abs(),
+        lessThanOrEqualTo(1),
+        reason:
+            'Estimate $est differed from actual $actual by >1 for ${cfg.orientation}/${cfg.density}',
+      );
+    }
+  });
+
+  testWidgets('T29b (Fix C): Phone 390x844 and 360x800 zero clipping around Section 3', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    for (final sz in const [Size(390, 844), Size(360, 800)]) {
+      for (final scale in const [1.0, 1.6]) {
+        await tester.binding.setSurfaceSize(sz);
+        try {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: MediaQuery(
+                data: MediaQueryData(
+                  size: sz,
+                  textScaler: TextScaler.linear(scale),
+                ),
+                child: const Scaffold(
+                  body: CustomPrintInventorySheet(
+                    rawItems: [
+                      {
+                        '_collection': 'coins',
+                        'Year': '1899',
+                        'Mint Mark': 'CC',
+                        'Denomination': 'Dollar',
+                        'Program/Series': 'Morgan Dollar',
+                      },
+                    ],
+                    overrideBrowseDemoModeForTest: false,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final sec3 = find.text('3. Data Categories (Columns)');
+          await tester.ensureVisible(sec3);
+          await tester.pumpAndSettle();
+          expect(sec3, findsOneWidget);
+
+          final checkBoxRow = find.text('[ ] Check-Off Box (Write-In)');
+          await tester.ensureVisible(checkBoxRow);
+          await tester.pumpAndSettle();
+          expect(checkBoxRow, findsOneWidget);
+
+          final secRect = tester.getRect(sec3);
+          final cbRect = tester.getRect(checkBoxRow);
+          expect(secRect.right, lessThanOrEqualTo(sz.width));
+          expect(cbRect.right, lessThanOrEqualTo(sz.width));
+          expect(tester.takeException(), isNull);
+        } finally {
+          await tester.binding.setSurfaceSize(null);
+        }
+      }
+    }
+  });
 }

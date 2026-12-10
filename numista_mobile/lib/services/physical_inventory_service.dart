@@ -40,6 +40,22 @@ class ContainerMoveResult {
   });
 }
 
+class BulkAddToBoxResult {
+  final int updatedCount;
+  final int skippedReadOnlyCount;
+  final int skippedVoidedCount;
+  final int batchCount;
+  final List<InventoryUndoSnapshot> undoSnapshots;
+
+  const BulkAddToBoxResult({
+    required this.updatedCount,
+    required this.skippedReadOnlyCount,
+    required this.skippedVoidedCount,
+    required this.batchCount,
+    required this.undoSnapshots,
+  });
+}
+
 class SingleContainerLookupResult {
   final bool found;
   final InventoryContainer? container;
@@ -683,6 +699,122 @@ class PhysicalInventoryService {
       userDocPath: _userDocPath,
       containerId: containerId,
     );
+  }
+
+  /// Bulk-assigns multiple items into an OPEN container using strictly chunked
+  /// `.update()` operations (`<= 400` writes per batch; zero `.set()` / `.delete()`).
+  Future<BulkAddToBoxResult> bulkAddItemsToContainer({
+    required List<InventoryItemRecord> items,
+    required InventoryContainer container,
+  }) async {
+    if (!container.isOpen) {
+      throw StateError(
+        'Container ${container.code} must be OPEN to add items.',
+      );
+    }
+
+    final seenKeys = <String>{};
+    final ops = <BatchUpdateOp>[];
+    final snapshots = <InventoryUndoSnapshot>[];
+    var skippedReadOnly = 0;
+    var skippedVoided = 0;
+
+    final ts = _store.serverTimestampSentinel();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+
+    for (final item in items) {
+      final dedupKey = '${item.collection}/${item.id}';
+      if (!seenKeys.add(dedupKey)) continue;
+      if (item.isVoided) {
+        skippedVoided++;
+        continue;
+      }
+      if (item.isReadOnly) {
+        skippedReadOnly++;
+        continue;
+      }
+
+      final qty = item.quantity < 1 ? 1 : item.quantity;
+      final priorAllocs = item.allocations.map((e) => e.toMap()).toList();
+      snapshots.add(
+        InventoryUndoSnapshot(
+          collection: item.collection,
+          docId: item.id,
+          priorStorageLocation: item.storageLocation,
+          priorInventoried: item.inventoried,
+          priorInventoriedAt: item.data['inventoried_at'],
+          priorInventoriedQty: item.inventoriedQty,
+          priorContainerId: item.containerId,
+          priorContainerCode: item.containerCode,
+          priorAllocations: priorAllocs,
+        ),
+      );
+
+      final updatedAllocs = List<Map<String, dynamic>>.from(
+        priorAllocs.where((a) => a['container_id'] != container.id),
+      )..add(
+          ContainerAllocation(
+            containerId: container.id,
+            containerCode: container.code,
+            qty: qty,
+            storageLocation: container.storageLocation,
+            at: nowIso,
+          ).toMap(),
+        );
+
+      ops.add(
+        BatchUpdateOp(
+          collectionPath: _collectionPath(item.collection),
+          docId: item.id,
+          data: {
+            'Storage Location': container.storageLocation,
+            'inventoried': true,
+            'inventoried_at': ts,
+            'inventoried_qty': qty,
+            'container_id': container.id,
+            'container_code': container.code,
+            'container_allocations': updatedAllocs,
+            'updated_at': ts,
+          },
+        ),
+      );
+    }
+
+    await _store.commitUpdateBatches(ops, maxOpsPerBatch: maxBatchOps);
+    final batchCount = ops.isEmpty ? 0 : ((ops.length - 1) ~/ maxBatchOps) + 1;
+    return BulkAddToBoxResult(
+      updatedCount: ops.length,
+      skippedReadOnlyCount: skippedReadOnly,
+      skippedVoidedCount: skippedVoided,
+      batchCount: batchCount,
+      undoSnapshots: snapshots,
+    );
+  }
+
+  /// Restores items modified by `bulkAddItemsToContainer` using chunked `.update()` batches.
+  Future<void> undoBulkAddToContainer(
+    List<InventoryUndoSnapshot> snapshots,
+  ) async {
+    if (snapshots.isEmpty) return;
+    final ts = _store.serverTimestampSentinel();
+    final ops = [
+      for (final s in snapshots)
+        BatchUpdateOp(
+          collectionPath: _collectionPath(s.collection),
+          docId: s.docId,
+          data: {
+            'Storage Location': s.priorStorageLocation,
+            'inventoried': s.priorInventoried,
+            'inventoried_at': s.priorInventoriedAt,
+            'inventoried_qty': s.priorInventoriedQty,
+            'container_id': s.priorContainerId,
+            'container_code': s.priorContainerCode,
+            'container_allocations': s.priorAllocations,
+            'updated_at': ts,
+          },
+        ),
+    ];
+    await _store.commitUpdateBatches(ops, maxOpsPerBatch: maxBatchOps);
   }
 
   static String _csvCell(String raw) {

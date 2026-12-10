@@ -55,17 +55,35 @@ class _CustomPrintInventorySheetState extends State<CustomPrintInventorySheet> {
   String _progressLabel = '';
   String? _errorText;
   PrintCancelToken? _cancelToken;
+  List<CustomPrintGroup> _cachedGroups = const [];
 
   @override
   void initState() {
     super.initState();
     _config = widget.initialConfig ?? const CustomPrintConfig();
+    _recomputeGroups();
+  }
+
+  @override
+  void didUpdateWidget(covariant CustomPrintInventorySheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.rawItems, widget.rawItems)) {
+      _recomputeGroups();
+    }
+  }
+
+  void _recomputeGroups() {
+    _cachedGroups = CustomInventoryPdfService.buildGroupedRows(
+      rawItems: widget.rawItems,
+      config: _config,
+    );
   }
 
   void _updateConfig(CustomPrintConfig next) {
     setState(() {
       _config = next;
       _errorText = null;
+      _recomputeGroups();
     });
     CustomPrintConfig.saveToPrefs(next).catchError((_) {});
   }
@@ -95,14 +113,6 @@ class _CustomPrintInventorySheetState extends State<CustomPrintInventorySheet> {
         selectedColumns: current,
       ),
     );
-  }
-
-  int _filteredRowCount() {
-    final groups = CustomInventoryPdfService.buildGroupedRows(
-      rawItems: widget.rawItems,
-      config: _config,
-    );
-    return groups.fold<int>(0, (s, g) => s + g.rows.length);
   }
 
   Future<void> _handlePrintPdf() async {
@@ -197,13 +207,29 @@ class _CustomPrintInventorySheetState extends State<CustomPrintInventorySheet> {
 
   @override
   Widget build(BuildContext context) {
-    final rowCount = _filteredRowCount();
-    final estPages =
-        CustomInventoryPdfService.estimatePageCount(rowCount, _config);
+    final media = MediaQuery.sizeOf(context);
+    final isCompactScreen = media.width < 520;
+    final rowCount = _cachedGroups.fold<int>(0, (s, g) => s + g.rows.length);
+    final estPages = CustomInventoryPdfService.estimatePageCountForGroups(
+      _cachedGroups,
+      _config,
+    );
 
     return FocusTraversalGroup(
       policy: OrderedTraversalPolicy(),
       child: AlertDialog(
+        insetPadding: isCompactScreen
+            ? const EdgeInsets.symmetric(horizontal: 10, vertical: 14)
+            : const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
+        titlePadding: isCompactScreen
+            ? const EdgeInsets.fromLTRB(14, 14, 14, 6)
+            : const EdgeInsets.fromLTRB(24, 20, 24, 8),
+        contentPadding: isCompactScreen
+            ? const EdgeInsets.fromLTRB(14, 8, 14, 10)
+            : const EdgeInsets.fromLTRB(24, 14, 24, 14),
+        actionsPadding: isCompactScreen
+            ? const EdgeInsets.fromLTRB(14, 6, 14, 12)
+            : const EdgeInsets.fromLTRB(24, 8, 24, 18),
         title: const Text(
           'Print Custom Collection Inventory',
           style: TextStyle(
@@ -212,13 +238,20 @@ class _CustomPrintInventorySheetState extends State<CustomPrintInventorySheet> {
             color: _ink,
           ),
         ),
-        content: SizedBox(
-          width: 680,
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
+        content: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 680,
+            maxHeight:
+                (media.height * (isCompactScreen ? 0.54 : 0.68)).clamp(220.0, 620.0),
+          ),
+          child: Scrollbar(
+            thumbVisibility: true,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.only(right: 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
                 Text(
                   'Selected: $rowCount items (~$estPages pages) | Choose exact columns and layout:',
                   style: const TextStyle(
@@ -441,6 +474,7 @@ class _CustomPrintInventorySheetState extends State<CustomPrintInventorySheet> {
                           Expanded(
                             child: Text(
                               kPrintColumnSpecs[id]!.label,
+                              softWrap: true,
                               style: const TextStyle(fontSize: 18, color: _ink),
                             ),
                           ),
@@ -536,6 +570,7 @@ class _CustomPrintInventorySheetState extends State<CustomPrintInventorySheet> {
               ],
             ),
           ),
+        ),
         ),
         actions: [
           Wrap(

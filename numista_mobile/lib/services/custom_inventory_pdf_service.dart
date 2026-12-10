@@ -460,6 +460,168 @@ class CustomInventoryPdfService {
     return bodyPages + (config.includeCoverToc ? 1 : 0);
   }
 
+  static double _measureHelveticaWidthPt(String text, double fontPt) {
+    var units = 0.0;
+    for (final cu in text.codeUnits) {
+      if (cu == 32 ||
+          cu == 105 ||
+          cu == 108 ||
+          cu == 73 ||
+          cu == 46 ||
+          cu == 44 ||
+          cu == 45 ||
+          cu == 47 ||
+          cu == 124) {
+        units += 0.28;
+      } else if (cu == 102 || cu == 106 || cu == 114 || cu == 116) {
+        units += 0.34;
+      } else if (cu == 109 || cu == 119 || cu == 77 || cu == 87) {
+        units += 0.80;
+      } else if (cu >= 65 && cu <= 90) {
+        units += 0.67;
+      } else if (cu >= 48 && cu <= 57) {
+        units += 0.56;
+      } else {
+        units += 0.52;
+      }
+    }
+    return units * fontPt;
+  }
+
+  static int _estimateWrappedLines(
+    String text,
+    double contentWidthPt,
+    double fontPt,
+  ) {
+    final clean = text.trim();
+    if (clean.isEmpty || contentWidthPt <= 4.0) return 1;
+    final spaceW = 0.28 * fontPt;
+    var lines = 1;
+    var lineW = 0.0;
+    for (final word in clean.split(RegExp(r'\s+'))) {
+      if (word.isEmpty) continue;
+      final wordW = _measureHelveticaWidthPt(word, fontPt);
+      if (wordW > contentWidthPt) {
+        if (lineW > 0) {
+          lines++;
+          lineW = 0.0;
+        }
+        final chunks = (wordW / contentWidthPt).ceil();
+        lines += chunks - 1;
+        lineW = wordW - ((chunks - 1) * contentWidthPt);
+      } else if (lineW == 0.0) {
+        lineW = wordW;
+      } else if (lineW + spaceW + wordW <= contentWidthPt) {
+        lineW += spaceW + wordW;
+      } else {
+        lines++;
+        lineW = wordW;
+      }
+    }
+    return lines < 1 ? 1 : lines;
+  }
+
+  /// Accurately estimates rendered PDF page count across per-group `MultiPage`
+  /// sections, orientation height, wrapped cell heights, and multi-page TOC.
+  static int estimatePageCountForGroups(
+    List<CustomPrintGroup> groups,
+    CustomPrintConfig config,
+  ) {
+    if (groups.isEmpty) return 1;
+
+    final isLarge = config.density == PrintDensity.largePrint60Plus11pt;
+    final isLandscape = config.orientation == PrintOrientation.landscape;
+    final rowFontPt = isLarge ? largePrintBodyFontPt : compactBodyFontPt;
+    final rowPadV = isLarge ? 5.0 : 2.8;
+    final lineHeightPt = rowFontPt * 1.16;
+
+    final pageHeightPt = isLandscape ? 612.0 : 792.0;
+    final groupHeaderH = isLarge ? 33.0 : 29.0;
+    final footerH = isLarge ? 20.0 : 18.0;
+    final tableHeaderH = (rowFontPt * 1.18) + 10.0;
+    // Margin top 30 + bottom 36 = 66pt.
+    final usableDataHeightPt =
+        pageHeightPt - 66.0 - groupHeaderH - footerH - tableHeaderH;
+
+    final cols = config.selectedColumns;
+    final rawSum = cols.fold<double>(
+      0.0,
+      (s, c) => s + (kPrintColumnSpecs[c]?.minWidthPt ?? 60.0),
+    );
+    final usableWidthPt = config.usablePageWidthPt;
+    final scale = rawSum > 0 ? usableWidthPt / rawSum : 1.0;
+    final colInnerWidths = <double>[
+      for (final c in cols)
+        (((kPrintColumnSpecs[c]?.minWidthPt ?? 60.0) * scale)
+                    .clamp(22.0, usableWidthPt) -
+                8.0)
+            .clamp(12.0, usableWidthPt),
+    ];
+
+    var tocPages = 0;
+    if (config.includeCoverToc) {
+      final tocUsablePt = pageHeightPt - 72.0 - footerH - 58.0 - 26.0;
+      final tocRowH = isLarge ? 22.0 : 19.5;
+      final tocRowsPerPage = (tocUsablePt / tocRowH).floor().clamp(6, 60);
+      tocPages = (groups.length / tocRowsPerPage).ceil();
+    }
+
+    var bodyPages = 0;
+    for (final group in groups) {
+      if (group.rows.isEmpty) {
+        bodyPages += 1;
+        continue;
+      }
+      var groupPages = 1;
+      var usedY = 0.0;
+      for (var idx = 0; idx < group.rows.length; idx++) {
+        final row = group.rows[idx];
+        // Every 80-row sub-table starts with a repeated header row.
+        if (idx > 0 && idx % _tableChunkSize == 0) {
+          if (usedY + tableHeaderH + (lineHeightPt + 2 * rowPadV) >
+              usableDataHeightPt) {
+            groupPages++;
+            usedY = 0.0;
+          } else {
+            usedY += tableHeaderH;
+          }
+        }
+
+        var maxLines = 1;
+        for (var cIdx = 0; cIdx < cols.length; cIdx++) {
+          final col = cols[cIdx];
+          if (col == PrintColumnId.checkBox) continue;
+          final spec = kPrintColumnSpecs[col]!;
+          final text = truncateWithEllipsis(row.valueFor(col), spec.maxChars);
+          final lines = _estimateWrappedLines(
+            text,
+            colInnerWidths[cIdx],
+            rowFontPt,
+          );
+          if (lines > maxLines) maxLines = lines;
+        }
+        final rowH = (maxLines * lineHeightPt) + (2 * rowPadV) + 0.5;
+        if (usedY > 0 && usedY + rowH > usableDataHeightPt) {
+          groupPages++;
+          usedY = rowH;
+        } else {
+          usedY += rowH;
+        }
+      }
+      bodyPages += groupPages;
+    }
+
+    return tocPages + bodyPages;
+  }
+
+  static int estimatePageCountForItems(
+    List<Map<String, dynamic>> rawItems,
+    CustomPrintConfig config,
+  ) {
+    final groups = buildGroupedRows(rawItems: rawItems, config: config);
+    return estimatePageCountForGroups(groups, config);
+  }
+
   static Map<int, pw.TableColumnWidth> _buildColumnWidths(
     CustomPrintConfig config,
   ) {

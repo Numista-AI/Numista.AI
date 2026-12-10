@@ -1,14 +1,31 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:numista_ai/models/inventory_container_model.dart';
+import 'package:numista_ai/screens/my_collection_screen.dart';
 import 'package:numista_ai/screens/physical_inventory_screen.dart';
 import 'package:numista_ai/services/collection_stats_service.dart';
 import 'package:numista_ai/services/inventory_label_pdf_service.dart';
 import 'package:numista_ai/services/physical_inventory_service.dart';
 import 'package:numista_ai/utils/inventory_label_sanitizer.dart';
 import 'package:numista_ai/utils/inventory_search_parser.dart';
+import 'package:numista_ai/widgets/add_to_box_dialog.dart';
+
+String extractPdfTextTokens(Uint8List bytes) {
+  final raw = latin1.decode(bytes);
+  return RegExp(r'\(((?:\\.|[^\\()])*)\)')
+      .allMatches(raw)
+      .map(
+        (m) => m
+            .group(1)!
+            .replaceAll(r'\(', '(')
+            .replaceAll(r'\)', ')')
+            .replaceAll(r'\\', r'\'),
+      )
+      .join(' ');
+}
 
 class _LoggedOp {
   final String kind; // 'add' | 'update' | 'set' | 'delete' | 'batch_update'
@@ -536,10 +553,7 @@ void main() {
     expect(manifestLines.any((l) => l.startsWith('17.')), isFalse);
     expect(manifestLines.any((l) => l.contains(r'$')), isFalse);
 
-    final pdfTokens = RegExp(r'\(([^()\\]*)\)')
-        .allMatches(largeText)
-        .map((m) => m.group(1)!)
-        .join(' ');
+    final pdfTokens = extractPdfTextTokens(largeBytes);
     expect(pdfTokens.contains('Physical'), isTrue);
     expect(pdfTokens.contains('Inventory'), isTrue);
     expect(pdfTokens.contains('Label'), isTrue);
@@ -939,6 +953,507 @@ void main() {
     expect(
       InventoryLabelPdfService.buildContainerQrUrl(container.id),
       'https://numista.ai/?route=Inventory&container=doc_c6_001',
+    );
+  });
+
+  List<InventoryItemRecord> buildLittleton12CoinTestFixture() {
+    InventoryItemRecord coin(
+      String id,
+      String itemNo,
+      String year,
+      String mint,
+      String grade,
+    ) {
+      return InventoryItemRecord.fromMap(
+        collection: 'coins',
+        id: id,
+        data: {
+          'Retailer Item No.': itemNo,
+          'Year': year,
+          'Mint Mark': mint,
+          'Denomination': 'Dollar',
+          'Program/Series': 'Morgan Dollar',
+          'Condition': grade,
+          'Quantity': 1,
+          'inventoried': true,
+          'inventoried_qty': 1,
+          'container_id': 'BOX-012',
+          'container_code': 'BOX-012',
+        },
+      );
+    }
+
+    // Intentionally unordered to prove natural sorting (ST78, ST609, ST639, ST646A)
+    return [
+      coin('c10', 'ST646A', '1884', 'CC', 'BU'),
+      coin('c4', 'ST609', '1880', 'S', 'BU'),
+      coin('c12', 'ST639', '1887', 'none', 'MS60'),
+      coin('c2', 'ST78', '1884', 'O', 'BU'),
+      coin('c7', 'ST646A', '1882', 'CC', 'BU'),
+      coin('c11', 'ST639', '1885', '', 'MS60'),
+      coin('c1', 'ST78', '1883', 'O', 'BU'),
+      coin('c5', 'ST609', '1881', 'S', 'BU'),
+      coin('c9', 'ST639', '1886', 'NMM', 'MS60'),
+      coin('c3', 'ST78', '1885', 'O', 'BU'),
+      coin('c6', 'ST609', '1882', 'S', 'BU'),
+      coin('c8', 'ST646A', '1883', 'CC', 'BU'),
+    ];
+  }
+
+  test('T19: 12-coin Littleton grouping, natural sort & strictly blank MM on ST639', () {
+    final items = buildLittleton12CoinTestFixture();
+    final groups = InventoryLabelPdfService.groupItemsByRetailerSet(items);
+
+    expect(groups.map((g) => g.code).toList(), [
+      'ST78',
+      'ST609',
+      'ST639',
+      'ST646A',
+    ]);
+    expect(groups.map((g) => g.heading).toList(), [
+      'ST78: 1883-1885 O Morgan Dollar Set (3 coins)',
+      'ST609: 1880-1882 S Morgan Dollar Set (3 coins)',
+      'ST639: 1885-1887 Morgan Dollar Set (3 coins)',
+      'ST646A: 1882-1884 CC Morgan Dollar Set (3 coins)',
+    ]);
+
+    final st639 = groups.firstWhere((g) => g.code == 'ST639');
+    expect(st639.rows.map((r) => r.year).toList(), ['1885', '1886', '1887']);
+    for (final r in st639.rows) {
+      expect(r.mintMark, '');
+      expect(r.grade, 'MS60');
+      expect(r.denomination, 'Morgan Dollar');
+      expect(r.qty, 1);
+    }
+  });
+
+  test('T20: 12-coin 4x6 header metadata, Year range, Denoms & zero PII', () async {
+    final items = buildLittleton12CoinTestFixture();
+    final box = _sampleContainer(
+      id: 'BOX-012',
+      code: 'BOX-012',
+      name: 'Morgan Sets Box 1',
+      storageLocation: 'Vault Shelf C',
+      status: 'sealed',
+      sealSerial: 'SEAL-000120',
+      sealedAt: '2026-12-10T15:30:00Z',
+    );
+    expect(InventoryLabelPdfService.needsContentsSheet(items), isFalse);
+
+    final bytes = await InventoryLabelPdfService.buildLargeLabelPdf(
+      container: box,
+      items: items,
+      collectorHeaderRaw: 'Test Collector PII',
+      includeValues: false,
+      overrideBrowseDemoMode: false,
+      compressPdf: false,
+    );
+    final rawPdf = latin1.decode(bytes);
+    final tokens = extractPdfTextTokens(bytes);
+    expect(
+      RegExp(r'/MediaBox\s*\[\s*0(?:\.0+)?\s+0(?:\.0+)?\s+288(?:\.0+)?\s+432(?:\.0+)?\s*\]')
+          .hasMatch(rawPdf),
+      isTrue,
+    );
+    expect(tokens, contains('BOX-012'));
+    expect(tokens, contains('Morgan Sets Box 1'));
+    expect(tokens, contains('Vault Shelf C'));
+    expect(tokens, contains('SEAL-000120'));
+    expect(tokens, contains('Sealed: 2026-12-10'));
+    expect(tokens, contains('Total: 12 coins | Years 1880-1887'));
+    expect(tokens, contains('Denoms: Morgan Dollar'));
+    expect(tokens, contains('ST78: 1883-1885 O Morgan Dollar Set (3 coins)'));
+    expect(tokens, contains('ST639: 1885-1887 Morgan Dollar Set (3 coins)'));
+    expect(tokens, contains('ST646A: 1882-1884 CC Morgan Dollar Set (3 coins)'));
+    expect(rawPdf.contains('Collector'), isFalse);
+    expect(tokens.contains('By:'), isFalse);
+    expect(tokens.contains('Full list on contents sheet'), isFalse);
+  });
+
+  test('T21: 4x6 overflow triggers "Full list on contents sheet" banner on 1 page', () async {
+    final manyItems = List.generate(
+      22,
+      (i) => InventoryItemRecord.fromMap(
+        collection: 'coins',
+        id: 'over_$i',
+        data: {
+          'Retailer Item No.': 'ST${100 + (i ~/ 5)}',
+          'Year': '${1880 + (i % 8)}',
+          'Mint Mark': 'S',
+          'Denomination': 'Dollar',
+          'Program/Series': 'Morgan Dollar',
+          'Condition': 'MS62',
+          'Quantity': 1,
+        },
+      ),
+    );
+    expect(InventoryLabelPdfService.needsContentsSheet(manyItems), isTrue);
+
+    final box = _sampleContainer(
+      id: 'BOX-OVER',
+      code: 'BOX-OVER',
+      name: 'Overflow Box',
+      status: 'sealed',
+      sealSerial: 'SEAL-000999',
+      sealedAt: '2026-12-10T16:00:00Z',
+    );
+    final bytes = await InventoryLabelPdfService.buildLargeLabelPdf(
+      container: box,
+      items: manyItems,
+      overrideBrowseDemoMode: false,
+      compressPdf: false,
+    );
+    final rawPdf = latin1.decode(bytes);
+    final tokens = extractPdfTextTokens(bytes);
+    expect(
+      RegExp(r'/Type\s*/Pages\b[^]*?/Count\s+1\b').hasMatch(rawPdf),
+      isTrue,
+    );
+    expect(tokens, contains('Full list on contents sheet'));
+  });
+
+  test('T22: 8.5x11 Letter Contents Sheet (11.5pt body, signature line, zero PII, multi-page)', () async {
+    final items12 = buildLittleton12CoinTestFixture();
+    final box12 = _sampleContainer(
+      id: 'BOX-012',
+      code: 'BOX-012',
+      name: 'Morgan Sets Box 1',
+      storageLocation: 'Vault Shelf C',
+      status: 'sealed',
+      sealSerial: 'SEAL-000120',
+      sealedAt: '2026-12-10T15:30:00Z',
+    );
+    final bytes12 = await InventoryLabelPdfService.buildContentsSheetPdf(
+      container: box12,
+      items: items12,
+      overrideBrowseDemoMode: false,
+      compressPdf: false,
+    );
+    final raw12 = latin1.decode(bytes12);
+    final tokens12 = extractPdfTextTokens(bytes12);
+    expect(
+      RegExp(r'/MediaBox\s*\[\s*0(?:\.0+)?\s+0(?:\.0+)?\s+612(?:\.0+)?\s+792(?:\.0+)?\s*\]')
+          .hasMatch(raw12),
+      isTrue,
+    );
+    expect(tokens12, contains('Physical Inventory Contents Sheet'));
+    expect(raw12, contains('11.5 Tf'));
+    expect(raw12, contains('12.5 Tf'));
+    expect(tokens12, contains('Verified By (Signature):'));
+    expect(tokens12, contains('Date:'));
+    expect(tokens12, contains('Total: 12 coins | Years 1880-1887'));
+    expect(
+      tokens12,
+      contains('Physical Inventory Contents Sheet | BOX-012 | Scan QR for live container'),
+    );
+    expect(
+      InventoryLabelPdfService.buildContainerQrUrl(box12.id),
+      'https://numista.ai/?route=Inventory&container=BOX-012',
+    );
+
+    // Multi-page overflow test (45 items)
+    final items45 = List.generate(
+      45,
+      (i) => InventoryItemRecord.fromMap(
+        collection: 'coins',
+        id: 'sheet_$i',
+        data: {
+          'Retailer Item No.': 'ST${200 + (i ~/ 5)}',
+          'Year': '${1880 + (i % 10)}',
+          'Mint Mark': 'O',
+          'Denomination': 'Dollar',
+          'Program/Series': 'Morgan Dollar',
+          'Condition': 'MS63',
+          'Quantity': 1,
+        },
+      ),
+    );
+    final bytes45 = await InventoryLabelPdfService.buildContentsSheetPdf(
+      container: box12,
+      items: items45,
+      overrideBrowseDemoMode: false,
+      compressPdf: false,
+    );
+    final raw45 = latin1.decode(bytes45);
+    final countMatch = RegExp(r'/Type\s*/Pages\b[^]*?/Count\s+(\d+)').firstMatch(raw45)!;
+    expect(int.parse(countMatch.group(1)!), greaterThanOrEqualTo(2));
+  });
+
+  test('T23: Retailer Item No. & #ST-78 normalized search in Inventory & MyCollection', () {
+    final items = buildLittleton12CoinTestFixture();
+    final st78Hits = InventorySearchParser.filterAndSort(items, query: 'ST78');
+    expect(st78Hits.length, 3);
+    expect(st78Hits.every((i) => i.retailerItemNo == 'ST78'), isTrue);
+
+    final hashHyphenHits =
+        InventorySearchParser.filterAndSort(items, query: '#st-78');
+    expect(hashHyphenHits.length, 3);
+
+    final sampleMap = items.firstWhere((i) => i.retailerItemNo == 'ST646A').data;
+    expect(MyCollectionScreen.matchesCollectionSearchQuery(sampleMap, 'st646a'), isTrue);
+    expect(MyCollectionScreen.matchesCollectionSearchQuery(sampleMap, '#ST-646A'), isTrue);
+    expect(MyCollectionScreen.matchesCollectionSearchQuery(sampleMap, 'ST999'), isFalse);
+  });
+
+  test('T24: bulkAddItemsToContainer chunks <=400 .update() ops, enforces open guard & Undo', () async {
+    final store = _FakeInventoryDocStore();
+    final svc = PhysicalInventoryService(
+      store: store,
+      userDocPathProvider: () => 'users/test_user',
+    );
+    final sealedBox = _sampleContainer(id: 'box_s', status: 'sealed');
+    final openBox = _sampleContainer(
+      id: 'box_o',
+      code: 'BOX-OPEN',
+      name: 'Open Set Box',
+      storageLocation: 'Vault Shelf C',
+      status: 'open',
+    );
+
+    final batchItems = <InventoryItemRecord>[
+      InventoryItemRecord.fromMap(
+        collection: 'coins',
+        id: 'sold_skip',
+        data: {'status': 'sold', 'Year': '1880', 'Quantity': 1},
+      ),
+      InventoryItemRecord.fromMap(
+        collection: 'coins',
+        id: 'void_skip',
+        data: {'status': 'voided', 'Year': '1881', 'Quantity': 1},
+      ),
+      for (var i = 0; i < 448; i++)
+        InventoryItemRecord.fromMap(
+          collection: 'coins',
+          id: 'coin_$i',
+          data: {
+            'Retailer Item No.': 'ST78',
+            'Year': '1883',
+            'Mint Mark': 'O',
+            'Quantity': 1,
+          },
+        ),
+    ];
+
+    await expectLater(
+      () => svc.bulkAddItemsToContainer(items: batchItems, container: sealedBox),
+      throwsStateError,
+    );
+
+    final res = await svc.bulkAddItemsToContainer(
+      items: batchItems,
+      container: openBox,
+    );
+    expect(res.updatedCount, 448);
+    expect(res.skippedReadOnlyCount, 1);
+    expect(res.skippedVoidedCount, 1);
+    expect(res.batchCount, 2);
+    expect(store.batchSizes, [400, 48]);
+    expect(store.ops.every((o) => o.kind == 'batch_update'), isTrue);
+
+    await svc.undoBulkAddToContainer(res.undoSnapshots);
+    expect(store.batchSizes, [400, 48, 400, 48]);
+  });
+
+  testWidgets('T25: Inventory & PickBoxToAddDialog multi-select at 360px / 1.6x TextScaler', (tester) async {
+    final store = _FakeInventoryDocStore();
+    final svc = PhysicalInventoryService(
+      store: store,
+      userDocPathProvider: () => 'users/test_user',
+    );
+    final openBox = _sampleContainer(
+      id: 'BOX-012',
+      code: 'BOX-012',
+      name: 'Morgan Sets Box 1',
+      storageLocation: 'Vault Shelf C',
+      status: 'open',
+    );
+    final stItems = buildLittleton12CoinTestFixture()
+        .map(
+          (i) => InventoryItemRecord.fromMap(
+            collection: i.collection,
+            id: i.id,
+            data: Map<String, dynamic>.from(i.data)
+              ..['inventoried'] = false
+              ..['inventoried_qty'] = 0
+              ..['container_id'] = null
+              ..['container_code'] = null,
+          ),
+        )
+        .toList();
+
+    for (final width in [1440.0, 1024.0, 390.0, 360.0]) {
+      await tester.binding.setSurfaceSize(Size(width, 900));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: MediaQueryData(
+              size: Size(width, 900),
+              textScaler: const TextScaler.linear(1.6),
+            ),
+            child: PhysicalInventoryScreen(
+              service: svc,
+              initialContainersForTest: [openBox],
+              initialItemsForTest: stItems,
+              overrideBrowseDemoModeForTest: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'Overflow at width $width');
+    }
+
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PhysicalInventoryScreen(
+          service: svc,
+          initialContainersForTest: [openBox],
+          initialItemsForTest: stItems,
+          overrideBrowseDemoModeForTest: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Filter to ST78 -> Select All Matching (3) -> Add to Box (3)
+    await tester.enterText(find.byType(TextField).first, 'ST78');
+    await tester.pumpAndSettle();
+
+    final selAllBtn = find.widgetWithText(OutlinedButton, 'Select All Matching (3)');
+    expect(selAllBtn, findsOneWidget);
+    expect(tester.getSize(selAllBtn).height, greaterThanOrEqualTo(56.0));
+    await tester.ensureVisible(selAllBtn);
+    await tester.tap(selAllBtn);
+    await tester.pumpAndSettle();
+
+    final addToBoxBtn = find.widgetWithText(ElevatedButton, 'Add to Box (3)');
+    expect(addToBoxBtn, findsOneWidget);
+    await tester.ensureVisible(addToBoxBtn);
+    await tester.tap(addToBoxBtn);
+    await tester.pumpAndSettle();
+
+    expect(store.ops.where((o) => o.kind == 'batch_update').length, 3);
+
+    // Verify reusable PickBoxToAddDialog renders open box cleanly at 360px / 1.6x
+    await tester.binding.setSurfaceSize(const Size(360, 800));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(360, 800),
+            textScaler: TextScaler.linear(1.6),
+          ),
+          child: Scaffold(
+            body: PickBoxToAddDialog(
+              itemCount: 3,
+              initialOpenContainersForTest: [openBox],
+              service: svc,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('BOX-012 · Morgan Sets Box 1 (Vault Shelf C)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.binding.setSurfaceSize(null);
+  });
+
+  test('T27 (Fix A): Reopened unsealed container omits Sealed date on 4x6 and Contents Sheet', () async {
+    final items = buildLittleton12CoinTestFixture();
+    final reopenedBox = _sampleContainer(
+      id: 'box_reopened',
+      code: 'BOX-REOPEN',
+      name: 'Reopened Box',
+      storageLocation: 'Shelf A',
+      status: 'open',
+      sealSerial: null,
+      sealedAt: '2026-12-10T12:00:00Z', // stale historical date retained by reopenContainer
+    );
+    final sealedBox = reopenedBox.copyWith(
+      status: 'sealed',
+      sealSerial: 'SEAL-000555',
+    );
+
+    final openLabelBytes = await InventoryLabelPdfService.buildLargeLabelPdf(
+      container: reopenedBox,
+      items: items,
+      overrideBrowseDemoMode: false,
+      compressPdf: false,
+    );
+    final openLabelTokens = extractPdfTextTokens(openLabelBytes);
+    expect(openLabelTokens, contains('TAMPER SEAL: UNSEALED'));
+    expect(openLabelTokens, contains('Status: OPEN'));
+    expect(openLabelTokens.contains('Sealed:'), isFalse);
+    expect(openLabelTokens.contains('2026-12-10'), isFalse);
+
+    final openSheetBytes = await InventoryLabelPdfService.buildContentsSheetPdf(
+      container: reopenedBox,
+      items: items,
+      overrideBrowseDemoMode: false,
+      compressPdf: false,
+    );
+    final openSheetTokens = extractPdfTextTokens(openSheetBytes);
+    expect(openSheetTokens, contains('TAMPER SEAL: UNSEALED | Status: OPEN'));
+    expect(openSheetTokens.contains('Sealed:'), isFalse);
+
+    final sealedLabelTokens = extractPdfTextTokens(
+      await InventoryLabelPdfService.buildLargeLabelPdf(
+        container: sealedBox,
+        items: items,
+        overrideBrowseDemoMode: false,
+        compressPdf: false,
+      ),
+    );
+    expect(sealedLabelTokens, contains('TAMPER SEAL: SEAL-000555'));
+    expect(sealedLabelTokens, contains('Sealed: 2026-12-10'));
+  });
+
+  test('T28 (Fix B): Long container codes render without mid-code cutoff and >=12pt bold', () async {
+    final long16 = _sampleContainer(
+      id: 'box_ft',
+      code: 'FT-TEST-BOX-SEAL',
+      name: 'FT-TEST seal box',
+      storageLocation: 'Shelf B',
+      status: 'open',
+    );
+    final long26 = _sampleContainer(
+      id: 'box_long26',
+      code: 'VAULT-BOX-MORGAN-SETS-2026',
+      name: 'Vault Morgan Box',
+      storageLocation: 'Shelf C',
+      status: 'open',
+    );
+
+    expect(InventoryLabelPdfService.largeCodeFontSizeForLength(16), 15.5);
+    expect(InventoryLabelPdfService.largeCodeFontSizeForLength(26), 13.0);
+    expect(InventoryLabelPdfService.largeCodeFontSizeForLength(36), 12.0);
+
+    final bytes16 = await InventoryLabelPdfService.buildLargeLabelPdf(
+      container: long16,
+      items: const [],
+      overrideBrowseDemoMode: false,
+      compressPdf: false,
+    );
+    final pdf16 = latin1.decode(bytes16);
+    final tokens16 = extractPdfTextTokens(bytes16);
+    expect(tokens16, contains('FT-TEST-BOX-SEAL'));
+    expect(pdf16, contains('15.5 Tf'));
+    expect(tokens16.contains('FT-TEST-BOX-...'), isFalse);
+
+    final bytes26 = await InventoryLabelPdfService.buildLargeLabelPdf(
+      container: long26,
+      items: const [],
+      overrideBrowseDemoMode: false,
+      compressPdf: false,
+    );
+    final pdf26 = latin1.decode(bytes26);
+    final tokens26 = extractPdfTextTokens(bytes26);
+    expect(pdf26, contains('13 Tf'));
+    expect(
+      tokens26.replaceAll(RegExp(r'\s+'), ''),
+      contains('VAULT-BOX-MORGAN-SETS-2026'),
     );
   });
 }
