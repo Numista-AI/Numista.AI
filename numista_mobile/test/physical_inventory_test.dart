@@ -540,8 +540,9 @@ void main() {
         .allMatches(largeText)
         .map((m) => m.group(1)!)
         .join(' ');
-    expect(pdfTokens.contains('My'), isTrue);
-    expect(pdfTokens.contains('Collection'), isTrue);
+    expect(pdfTokens.contains('Physical'), isTrue);
+    expect(pdfTokens.contains('Inventory'), isTrue);
+    expect(pdfTokens.contains('Label'), isTrue);
     expect(pdfTokens.contains('184'), isTrue);
     expect(pdfTokens.contains('more'), isTrue);
     expect(pdfTokens.contains('items'), isTrue);
@@ -837,5 +838,107 @@ void main() {
     final archiveBtn = find.widgetWithText(OutlinedButton, 'Archive Container');
     expect(archiveBtn, findsOneWidget);
     expect(tester.getSize(archiveBtn).height, greaterThanOrEqualTo(56.0));
+  });
+
+  test('T17a (C4): InventoryContainer.fromMap preserves archived status across reload', () {
+    final reloaded = InventoryContainer.fromMap('box_arch_reload', {
+      'code': 'BOX-010',
+      'name': 'Archive Persistence Box',
+      'type': 'Box',
+      'storage_location': 'Shelf A',
+      'status': 'archived',
+    });
+    expect(reloaded.status, 'archived');
+    expect(reloaded.isArchived, isTrue);
+    expect(reloaded.isOpen, isFalse);
+    expect(reloaded.isSealed, isFalse);
+  });
+
+  testWidgets('T17b (C4): Archiving shows Show Archived (N) and Restore Container restores OPEN',
+      (tester) async {
+    final fakeStore = _FakeInventoryDocStore();
+    final svc = PhysicalInventoryService(
+      store: fakeStore,
+      userDocPathProvider: () => 'users/test_user',
+    );
+    const box = InventoryContainer(
+      id: 'box_c4_ui',
+      code: 'BOX-001',
+      name: 'Safe Box 1',
+      type: 'Box',
+      storageLocation: 'Shelf A',
+      status: 'open',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PhysicalInventoryScreen(
+          service: svc,
+          initialContainersForTest: const [box],
+          initialItemsForTest: const [],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Archive empty container BOX-001
+    final archFinder = find.widgetWithText(OutlinedButton, 'Archive Container');
+    await tester.ensureVisible(archFinder);
+    await tester.tap(archFinder);
+    await tester.pumpAndSettle();
+    expect(fakeStore.ops.last.kind, 'update');
+    expect(fakeStore.ops.last.data['status'], 'archived');
+
+    // Visible "Show Archived (1)" button appears directly in the container bar
+    final showArchivedBtn =
+        find.widgetWithText(OutlinedButton, 'Show Archived (1)');
+    expect(showArchivedBtn, findsOneWidget);
+
+    await tester.ensureVisible(showArchivedBtn);
+    await tester.tap(showArchivedBtn);
+    await tester.pumpAndSettle();
+
+    // Archived container lists with explicit "Restore Container" button
+    final restoreBtn = find.widgetWithText(OutlinedButton, 'Restore Container');
+    expect(restoreBtn, findsOneWidget);
+
+    await tester.tap(restoreBtn);
+    await tester.pumpAndSettle();
+    expect(fakeStore.ops.last.kind, 'update');
+    expect(fakeStore.ops.last.data['status'], 'open');
+  });
+
+  test('T18 (C6): 4x6 label strips collector displayName and sealedBy PII', () async {
+    final container = _sampleContainer(
+      id: 'doc_c6_001',
+      code: 'BOX-SEAL-1',
+      name: 'Safe Box 1',
+      status: 'sealed',
+      sealSerial: 'SEAL-777',
+      sealedAt: '2026-12-10T15:00:00Z',
+      sealedBy: 'Grok Bot (Testing)',
+    );
+    final bytes = await InventoryLabelPdfService.buildLargeLabelPdf(
+      container: container,
+      items: const [],
+      collectorHeaderRaw: 'Grok Bot (Testing)',
+      overrideBrowseDemoMode: false,
+      compressPdf: false,
+    );
+    final rawPdf = latin1.decode(bytes);
+    expect(rawPdf.contains('Grok'), isFalse);
+    expect(rawPdf.contains('Testing'), isFalse);
+    expect(rawPdf.contains('By:'), isFalse);
+    expect(rawPdf.contains('@'), isFalse);
+    final pdfTokens = RegExp(r'\(([^()\\]*)\)')
+        .allMatches(rawPdf)
+        .map((m) => m.group(1)!)
+        .join(' ');
+    expect(pdfTokens, contains('Physical'));
+    expect(pdfTokens, contains('Inventory'));
+    expect(pdfTokens, contains('Label'));
+    expect(
+      InventoryLabelPdfService.buildContainerQrUrl(container.id),
+      'https://numista.ai/?route=Inventory&container=doc_c6_001',
+    );
   });
 }

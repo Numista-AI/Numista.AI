@@ -170,6 +170,23 @@ def test_real_firestore_emulator_physical_inventory_rules():
     )
     assert st == 200
 
+    # 2b. Owner archive & restore status transitions ('archived' -> 'open') -> 200
+    st, _ = _req(
+        "PATCH",
+        f"users/{owner_email}/inventory_containers/BOX-001",
+        owner_jwt,
+        {
+            "fields": {
+                "code": {"stringValue": "BOX-001"},
+                "name": {"stringValue": "Safe Box 1"},
+                "type": {"stringValue": "Box"},
+                "status": {"stringValue": "archived"},
+            }
+        },
+        query="updateMask.fieldPaths=code&updateMask.fieldPaths=name&updateMask.fieldPaths=type&updateMask.fieldPaths=status",
+    )
+    assert st == 200
+
     # 3. Missing required fields OR invalid status -> 403
     st, _ = _req(
         "PATCH",

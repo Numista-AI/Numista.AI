@@ -13,6 +13,7 @@ enum ThermalLabelSize {
 
 class InventoryLabelPdfService {
   static const String canonicalOrigin = 'https://numista.ai';
+  static const String neutralLabelHeader = 'Physical Inventory Label';
 
   // Exact point geometries (72 pt = 1 inch)
   static const double smallLabelWidthPt = 162.0;
@@ -216,8 +217,6 @@ class InventoryLabelPdfService {
     _guardDemoMode(overrideBrowseDemoMode);
 
     final activeItems = items.where((i) => !i.isVoided).toList();
-    final safeHeader = sanitizeCollectorHeaderLabel(collectorHeaderRaw);
-    final safeSealedBy = sanitizeCollectorHeaderLabel(container.sealedBy);
     final qrUrl = buildContainerQrUrl(
       container.id,
       usePreviewOriginForQa: usePreviewOriginForQa,
@@ -256,7 +255,7 @@ class InventoryLabelPdfService {
           crossAxisAlignment: pw.CrossAxisAlignment.start,
           children: [
             pw.Text(
-              truncateWithEllipsis(safeHeader, 36),
+              neutralLabelHeader,
               maxLines: 1,
               style: pw.TextStyle(
                 fontSize: largeMetaFontPt,
@@ -353,7 +352,10 @@ class InventoryLabelPdfService {
                   pw.SizedBox(height: 2),
                   pw.Text(
                     truncateWithEllipsis(
-                      'Date: ${_shortDate(container.sealedAt)} | By: $safeSealedBy',
+                      container.sealedAt != null &&
+                              container.sealedAt!.trim().isNotEmpty
+                          ? 'Sealed: ${_shortDate(container.sealedAt)}'
+                          : 'Status: ${container.isSealed ? "SEALED" : "OPEN"}',
                       44,
                     ),
                     maxLines: 1,

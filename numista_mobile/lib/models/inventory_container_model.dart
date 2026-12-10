@@ -175,15 +175,18 @@ class InventoryContainer {
       sealedAtStr = sealedAtRaw.toString();
     }
 
+    final rawStatus = (data['status'] ?? 'open').toString().toLowerCase().trim();
+    final normalizedStatus = rawStatus == 'sealed'
+        ? 'sealed'
+        : (rawStatus == 'archived' ? 'archived' : 'open');
+
     return InventoryContainer(
       id: id,
       code: (data['code'] ?? id).toString(),
       name: (data['name'] ?? '').toString(),
       type: (data['type'] ?? 'Box').toString(),
       storageLocation: (data['storage_location'] ?? '').toString(),
-      status: (data['status'] ?? 'open').toString().toLowerCase().trim() == 'sealed'
-          ? 'sealed'
-          : 'open',
+      status: normalizedStatus,
       sealSerial: data['seal_serial']?.toString(),
       sealedAt: sealedAtStr,
       sealedBy: data['sealed_by']?.toString(),

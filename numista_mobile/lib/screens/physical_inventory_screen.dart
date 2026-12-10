@@ -631,15 +631,20 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
     }
   }
 
-  Future<void> _openSwitchContainerDialog() async {
+  Future<void> _openSwitchContainerDialog({
+    bool initialShowArchived = false,
+  }) async {
     final visibleActive = _containers.where((c) => !c.isArchived).toList();
-    if (_containers.isEmpty || (visibleActive.isEmpty && _containers.every((c) => c.isArchived))) {
+    if (_containers.isEmpty ||
+        (!initialShowArchived &&
+            visibleActive.isEmpty &&
+            _containers.every((c) => c.isArchived))) {
       if (_containers.isEmpty) {
         await _openNewContainerDialog();
         return;
       }
     }
-    var showArchived = false;
+    var showArchived = initialShowArchived;
     final picked = await showDialog<InventoryContainer>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -707,23 +712,36 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                                 OutlinedButton(
                                   style: _outlineBtnStyle,
                                   onPressed: () async {
-                                    final restored =
-                                        await _service.restoreContainer(
-                                      container: c,
-                                    );
-                                    if (!mounted) return;
-                                    setState(() {
-                                      _containers = _containers
-                                          .map((x) =>
-                                              x.id == restored.id ? restored : x)
-                                          .toList();
-                                      _activeContainerId = restored.id;
-                                    });
-                                    if (ctx.mounted) {
-                                      Navigator.of(ctx).pop(restored);
+                                    try {
+                                      final restored =
+                                          await _service.restoreContainer(
+                                        container: c,
+                                      );
+                                      if (!mounted) return;
+                                      setState(() {
+                                        _containers = _containers
+                                            .map((x) => x.id == restored.id
+                                                ? restored
+                                                : x)
+                                            .toList();
+                                        _activeContainerId = restored.id;
+                                      });
+                                      if (ctx.mounted) {
+                                        Navigator.of(ctx).pop(restored);
+                                      }
+                                    } catch (e) {
+                                      if (!mounted) return;
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            'Restore failed: $e',
+                                            style: const TextStyle(fontSize: 18),
+                                          ),
+                                        ),
+                                      );
                                     }
                                   },
-                                  child: const Text('Restore'),
+                                  child: const Text('Restore Container'),
                                 ),
                               ],
                             ],
@@ -1209,7 +1227,6 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                       : await InventoryLabelPdfService.buildLargeLabelPdf(
                           container: container,
                           items: containerItems,
-                          collectorHeaderRaw: AuthService.displayName,
                           includeValues: includeValues,
                           usePreviewOriginForQa: usePreviewOrigin,
                           currentBaseUri:
@@ -1525,6 +1542,7 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
 
   Widget _buildActiveContainerBar() {
     final active = _activeContainer;
+    final archivedCnt = _containers.where((c) => c.isArchived).length;
     final activeItemCount = active == null
         ? 0
         : _allActiveItems.where((i) => i.containerId == active.id).length;
@@ -1550,10 +1568,23 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
               ),
             ),
             const SizedBox(height: 8),
-            ElevatedButton(
-              style: _primaryBtnStyle,
-              onPressed: _openNewContainerDialog,
-              child: const Text('+ New Container'),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ElevatedButton(
+                  style: _primaryBtnStyle,
+                  onPressed: _openNewContainerDialog,
+                  child: const Text('+ New Container'),
+                ),
+                if (archivedCnt > 0)
+                  OutlinedButton(
+                    style: _outlineBtnStyle,
+                    onPressed: () =>
+                        _openSwitchContainerDialog(initialShowArchived: true),
+                    child: Text('Show Archived ($archivedCnt)'),
+                  ),
+              ],
             ),
           ] else ...[
             Wrap(
@@ -1611,6 +1642,13 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                   onPressed: _openSwitchContainerDialog,
                   child: const Text('Switch Container'),
                 ),
+                if (archivedCnt > 0)
+                  OutlinedButton(
+                    style: _outlineBtnStyle,
+                    onPressed: () =>
+                        _openSwitchContainerDialog(initialShowArchived: true),
+                    child: Text('Show Archived ($archivedCnt)'),
+                  ),
                 ElevatedButton(
                   style: active.isSealed ? _outlineBtnStyle : _greenBtnStyle,
                   onPressed: active.isSealed
@@ -1648,30 +1686,42 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                   OutlinedButton(
                     style: _outlineBtnStyle,
                     onPressed: () async {
-                      final archived = await _service.archiveContainer(
-                        container: active,
-                        itemCount: activeItemCount,
-                      );
-                      if (!mounted) return;
-                      setState(() {
-                        _containers = _containers
-                            .map((c) => c.id == archived.id ? archived : c)
-                            .toList();
-                        final remainingOpen =
-                            _containers.where((c) => !c.isArchived).toList();
-                        _activeContainerId = remainingOpen.isNotEmpty
-                            ? remainingOpen.first.id
-                            : null;
-                        _recomputeFiltered();
-                      });
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            'Archived empty container ${archived.code}.',
-                            style: const TextStyle(fontSize: 18),
+                      try {
+                        final archived = await _service.archiveContainer(
+                          container: active,
+                          itemCount: activeItemCount,
+                        );
+                        if (!mounted) return;
+                        setState(() {
+                          _containers = _containers
+                              .map((c) => c.id == archived.id ? archived : c)
+                              .toList();
+                          final remainingOpen =
+                              _containers.where((c) => !c.isArchived).toList();
+                          _activeContainerId = remainingOpen.isNotEmpty
+                              ? remainingOpen.first.id
+                              : null;
+                          _recomputeFiltered();
+                        });
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              'Archived empty container ${archived.code}.',
+                              style: const TextStyle(fontSize: 18),
+                            ),
                           ),
-                        ),
-                      );
+                        );
+                      } catch (e) {
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              'Archive failed: $e',
+                              style: const TextStyle(fontSize: 18),
+                            ),
+                          ),
+                        );
+                      }
                     },
                     child: const Text('Archive Container'),
                   ),
@@ -1679,15 +1729,27 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                   ElevatedButton(
                     style: _primaryBtnStyle,
                     onPressed: () async {
-                      final restored =
-                          await _service.restoreContainer(container: active);
-                      if (!mounted) return;
-                      setState(() {
-                        _containers = _containers
-                            .map((c) => c.id == restored.id ? restored : c)
-                            .toList();
-                        _recomputeFiltered();
-                      });
+                      try {
+                        final restored =
+                            await _service.restoreContainer(container: active);
+                        if (!mounted) return;
+                        setState(() {
+                          _containers = _containers
+                              .map((c) => c.id == restored.id ? restored : c)
+                              .toList();
+                          _recomputeFiltered();
+                        });
+                      } catch (e) {
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              'Restore failed: $e',
+                              style: const TextStyle(fontSize: 18),
+                            ),
+                          ),
+                        );
+                      }
                     },
                     child: const Text('Restore Container'),
                   ),

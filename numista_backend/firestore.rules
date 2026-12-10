@@ -150,7 +150,7 @@ service cloud.firestore {
       allow read: if isOwner(email);
       allow create, update: if isOwner(email)
         && (!('status' in request.resource.data)
-            || request.resource.data.status in ['open', 'sealed'])
+            || request.resource.data.status in ['open', 'sealed', 'archived'])
         && request.resource.data.keys().hasAll(['code', 'name', 'type']);
       allow delete: if false;
     }
