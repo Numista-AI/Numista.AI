@@ -304,6 +304,7 @@ void main() {
     Future<void> pumpCollection(
       WidgetTester tester, {
       Size size = const Size(1280, 900),
+      void Function(String)? onNavigate,
     }) async {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1.0;
@@ -316,6 +317,7 @@ void main() {
             initialTab: 'Coins',
             initialDocsForTest: buildInventoryFixtureDocs(),
             holdCountsForTest: true,
+            onNavigate: onNavigate,
           ),
         ),
       );
@@ -387,9 +389,21 @@ void main() {
       expect(find.text('1883 Indian Head Cent'), findsOneWidget);
     });
 
-    testWidgets('390x844 mobile layout renders filters and results with zero overflow', (tester) async {
-      await pumpCollection(tester, size: const Size(390, 844));
+    testWidgets('390x844 mobile layout renders full-width search, unclipped AI Reference Search, and filters with zero overflow', (tester) async {
+      await pumpCollection(
+        tester,
+        size: const Size(390, 844),
+        onNavigate: (_) {},
+      );
       expect(tester.takeException(), isNull);
+
+      final searchRect = tester.getRect(find.byType(TextField));
+      expect(searchRect.width, greaterThanOrEqualTo(300));
+
+      final aiBtnFinder = find.text('AI Reference Search');
+      expect(aiBtnFinder, findsOneWidget);
+      expect(tester.getTopRight(aiBtnFinder).dx, lessThanOrEqualTo(390.0));
+
       expect(find.byKey(const Key('collection_mint_mark_filter')), findsOneWidget);
       expect(find.byKey(const Key('collection_denomination_filter')), findsOneWidget);
       expect(find.byKey(const Key('collection_match_count')), findsOneWidget);
