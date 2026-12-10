@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:numista_ai/models/inventory_container_model.dart';
@@ -724,5 +725,117 @@ void main() {
       FlutterError.onError = prevOnError;
       await tester.binding.setSurfaceSize(null);
     }
+  });
+
+  test('T13: unmarkItem clears Storage Location alongside inventoried flags', () async {
+    final fakeStore = _FakeInventoryDocStore();
+    final svc = PhysicalInventoryService(
+      store: fakeStore,
+      userDocPathProvider: () => 'users/test_user',
+    );
+    final item = InventoryItemRecord.fromMap(
+      collection: 'coins',
+      id: 'c_unmark_1',
+      data: {
+        'Year': '1936',
+        'Mint Mark': 'S',
+        'Denomination': 'Nickel',
+        'Program/Series': 'Buffalo Nickel',
+        'Storage Location': 'Vault Shelf A',
+        'inventoried': true,
+        'container_id': 'box_1',
+        'container_code': 'BOX-001',
+      },
+    );
+
+    await svc.unmarkItem(item: item);
+    expect(fakeStore.ops.length, 1);
+    final patch = fakeStore.ops.first.data;
+    expect(patch['Storage Location'], '');
+    expect(patch['inventoried'], isFalse);
+    expect(patch['container_id'], isNull);
+    expect(patch['container_code'], isNull);
+  });
+
+  test('T14: archiveContainer & restoreContainer enforce empty+open guards via update()', () async {
+    final fakeStore = _FakeInventoryDocStore();
+    final svc = PhysicalInventoryService(
+      store: fakeStore,
+      userDocPathProvider: () => 'users/test_user',
+    );
+    const openBox = InventoryContainer(
+      id: 'box_arch_1',
+      code: 'BOX-001',
+      name: 'Safe Box 1',
+      type: 'Box',
+      storageLocation: 'Shelf A',
+      status: 'open',
+    );
+    const sealedBox = InventoryContainer(
+      id: 'box_arch_2',
+      code: 'BOX-002',
+      name: 'Safe Box 2',
+      type: 'Box',
+      storageLocation: 'Shelf B',
+      status: 'sealed',
+    );
+
+    expect(
+      () => svc.archiveContainer(container: sealedBox, itemCount: 0),
+      throwsStateError,
+    );
+    expect(
+      () => svc.archiveContainer(container: openBox, itemCount: 2),
+      throwsStateError,
+    );
+
+    final archived = await svc.archiveContainer(container: openBox, itemCount: 0);
+    expect(archived.isArchived, isTrue);
+    expect(fakeStore.ops.last.kind, 'update');
+    expect(fakeStore.ops.last.data['status'], 'archived');
+
+    final restored = await svc.restoreContainer(container: archived);
+    expect(restored.isOpen, isTrue);
+    expect(fakeStore.ops.last.kind, 'update');
+    expect(fakeStore.ops.last.data['status'], 'open');
+  });
+
+  test('T15: Inventory sidebar entry & Home voided/sold guard exist in source', () {
+    final baseLayout = File('lib/screens/base_layout.dart').readAsStringSync();
+    expect(baseLayout, contains("_buildNavItem('Inventory'"));
+    expect(baseLayout, contains("_NavEntry(route: 'Inventory', label: 'Inventory'"));
+
+    final homeDash = File('lib/screens/home_dashboard.dart').readAsStringSync();
+    expect(homeDash, contains('!isVoidedItem(c) && !isSoldItem(c)'));
+
+    final physSvc = File('lib/services/physical_inventory_service.dart').readAsStringSync();
+    expect(physSvc, contains(".where('code', isEqualTo: cleanId.toUpperCase())"));
+  });
+
+  testWidgets('T16: empty OPEN container renders Archive Container button (56dp+)', (tester) async {
+    final fakeStore = _FakeInventoryDocStore();
+    final svc = PhysicalInventoryService(store: fakeStore);
+    const box = InventoryContainer(
+      id: 'box_empty',
+      code: 'BOX-009',
+      name: 'Empty Safe Box',
+      type: 'Box',
+      storageLocation: 'Shelf Z',
+      status: 'open',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PhysicalInventoryScreen(
+          service: svc,
+          initialContainersForTest: const [box],
+          initialItemsForTest: const [],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final archiveBtn = find.widgetWithText(OutlinedButton, 'Archive Container');
+    expect(archiveBtn, findsOneWidget);
+    expect(tester.getSize(archiveBtn).height, greaterThanOrEqualTo(56.0));
   });
 }

@@ -121,7 +121,7 @@ class InventoryContainer {
   final String name;
   final String type;
   final String storageLocation;
-  final String status; // 'open' | 'sealed'
+  final String status; // 'open' | 'sealed' | 'archived'
   final String? sealSerial;
   final String? sealedAt;
   final String? sealedBy;
@@ -147,6 +147,8 @@ class InventoryContainer {
   });
 
   bool get isSealed => status.toLowerCase().trim() == 'sealed';
+  bool get isArchived => status.toLowerCase().trim() == 'archived';
+  bool get isOpen => !isSealed && !isArchived;
 
   static DateTime? _parseDate(dynamic v) {
     if (v == null) return null;

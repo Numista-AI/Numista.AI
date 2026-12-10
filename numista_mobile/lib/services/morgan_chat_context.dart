@@ -440,8 +440,10 @@ class MorganChatContextService {
         return '$label — \$${value.toStringAsFixed(2)}';
       }).toList();
 
-      // Sort by timestamp to get recently added
-      final sorted = List<Map<String, dynamic>>.from(docDataList);
+      // Sort by timestamp to get recently added (exclude soft-voided/sold)
+      final sorted = docDataList
+          .where((c) => !isVoidedItem(c) && !isSoldItem(c))
+          .toList();
       sorted.sort((a, b) {
         final aTs = a['Added'] ?? a['timestamp'] ?? a['created_at'];
         final bTs = b['Added'] ?? b['timestamp'] ?? b['created_at'];

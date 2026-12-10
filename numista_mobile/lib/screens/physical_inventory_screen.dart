@@ -271,12 +271,13 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
       if (!mounted) return;
       setState(() {
         _containers = list;
+        final visible = list.where((c) => !c.isArchived).toList();
         if (_activeContainerId == null ||
-            !_containers.any((c) => c.id == _activeContainerId)) {
-          final openFirst = _containers.where((c) => !c.isSealed).toList();
+            !visible.any((c) => c.id == _activeContainerId)) {
+          final openFirst = visible.where((c) => c.isOpen).toList();
           _activeContainerId = openFirst.isNotEmpty
               ? openFirst.first.id
-              : (_containers.isNotEmpty ? _containers.first.id : null);
+              : (visible.isNotEmpty ? visible.first.id : null);
         }
         _loading = false;
       });
@@ -631,42 +632,117 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
   }
 
   Future<void> _openSwitchContainerDialog() async {
-    if (_containers.isEmpty) {
-      await _openNewContainerDialog();
-      return;
+    final visibleActive = _containers.where((c) => !c.isArchived).toList();
+    if (_containers.isEmpty || (visibleActive.isEmpty && _containers.every((c) => c.isArchived))) {
+      if (_containers.isEmpty) {
+        await _openNewContainerDialog();
+        return;
+      }
     }
+    var showArchived = false;
     final picked = await showDialog<InventoryContainer>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text(
-          'Switch Active Container',
-          style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
-        ),
-        content: SizedBox(
-          width: 460,
-          child: ListView.separated(
-            shrinkWrap: true,
-            itemCount: _containers.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 8),
-            itemBuilder: (_, i) {
-              final c = _containers[i];
-              return ElevatedButton(
-                style: c.id == _activeContainerId ? _greenBtnStyle : _primaryBtnStyle,
-                onPressed: () => Navigator.of(ctx).pop(c),
-                child: Text(
-                  '${c.code} · ${c.name} (${c.isSealed ? "SEALED" : "OPEN"}) · ${c.storageLocation}',
-                ),
-              );
-            },
-          ),
-        ),
-        actions: [
-          OutlinedButton(
-            style: _outlineBtnStyle,
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Close'),
-          ),
-        ],
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final archivedCnt = _containers.where((c) => c.isArchived).length;
+          final list = showArchived
+              ? _containers
+              : _containers.where((c) => !c.isArchived).toList();
+          return AlertDialog(
+            title: const Text(
+              'Switch Active Container',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+            ),
+            content: SizedBox(
+              width: 480,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (archivedCnt > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: OutlinedButton(
+                        style: _outlineBtnStyle,
+                        onPressed: () =>
+                            setDlgState(() => showArchived = !showArchived),
+                        child: Text(
+                          showArchived
+                              ? 'Hide Archived ($archivedCnt)'
+                              : 'Show Archived ($archivedCnt)',
+                        ),
+                      ),
+                    ),
+                  if (list.isEmpty)
+                    const Text(
+                      'No active containers. Create a new container or show archived.',
+                      style: TextStyle(fontSize: 18),
+                    )
+                  else
+                    Flexible(
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: list.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 8),
+                        itemBuilder: (_, i) {
+                          final c = list[i];
+                          final statusLbl = c.isArchived
+                              ? 'ARCHIVED'
+                              : (c.isSealed ? 'SEALED' : 'OPEN');
+                          return Row(
+                            children: [
+                              Expanded(
+                                child: ElevatedButton(
+                                  style: c.id == _activeContainerId
+                                      ? _greenBtnStyle
+                                      : _primaryBtnStyle,
+                                  onPressed: () => Navigator.of(ctx).pop(c),
+                                  child: Text(
+                                    '${c.code} · ${c.name} ($statusLbl) · ${c.storageLocation}',
+                                  ),
+                                ),
+                              ),
+                              if (c.isArchived) ...[
+                                const SizedBox(width: 8),
+                                OutlinedButton(
+                                  style: _outlineBtnStyle,
+                                  onPressed: () async {
+                                    final restored =
+                                        await _service.restoreContainer(
+                                      container: c,
+                                    );
+                                    if (!mounted) return;
+                                    setState(() {
+                                      _containers = _containers
+                                          .map((x) =>
+                                              x.id == restored.id ? restored : x)
+                                          .toList();
+                                      _activeContainerId = restored.id;
+                                    });
+                                    if (ctx.mounted) {
+                                      Navigator.of(ctx).pop(restored);
+                                    }
+                                  },
+                                  child: const Text('Restore'),
+                                ),
+                              ],
+                            ],
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              OutlinedButton(
+                style: _outlineBtnStyle,
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('Close'),
+              ),
+            ],
+          );
+        },
       ),
     );
     if (picked != null && mounted) {
@@ -1394,7 +1470,7 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
     final invCount = all.where((i) => i.inventoried).length;
     final remaining = total - invCount;
     final quickAdded = all.where((i) => i.addedViaInventory).length;
-    final openCnt = _containers.where((c) => !c.isSealed).length;
+    final openCnt = _containers.where((c) => c.isOpen).length;
     final sealedCnt = _containers.where((c) => c.isSealed).length;
     final pct = total == 0 ? 0.0 : (invCount / total);
 
@@ -1503,7 +1579,9 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                     ),
                   ),
                   child: Text(
-                    active.isSealed ? 'SEALED' : 'OPEN',
+                    active.isArchived
+                        ? 'ARCHIVED'
+                        : (active.isSealed ? 'SEALED' : 'OPEN'),
                     style: TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.w800,
@@ -1566,6 +1644,53 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                   onPressed: () => _openManifestCsvDialog(active),
                   child: const Text('Manifest / CSV'),
                 ),
+                if (active.isOpen && activeItemCount == 0)
+                  OutlinedButton(
+                    style: _outlineBtnStyle,
+                    onPressed: () async {
+                      final archived = await _service.archiveContainer(
+                        container: active,
+                        itemCount: activeItemCount,
+                      );
+                      if (!mounted) return;
+                      setState(() {
+                        _containers = _containers
+                            .map((c) => c.id == archived.id ? archived : c)
+                            .toList();
+                        final remainingOpen =
+                            _containers.where((c) => !c.isArchived).toList();
+                        _activeContainerId = remainingOpen.isNotEmpty
+                            ? remainingOpen.first.id
+                            : null;
+                        _recomputeFiltered();
+                      });
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Archived empty container ${archived.code}.',
+                            style: const TextStyle(fontSize: 18),
+                          ),
+                        ),
+                      );
+                    },
+                    child: const Text('Archive Container'),
+                  ),
+                if (active.isArchived)
+                  ElevatedButton(
+                    style: _primaryBtnStyle,
+                    onPressed: () async {
+                      final restored =
+                          await _service.restoreContainer(container: active);
+                      if (!mounted) return;
+                      setState(() {
+                        _containers = _containers
+                            .map((c) => c.id == restored.id ? restored : c)
+                            .toList();
+                        _recomputeFiltered();
+                      });
+                    },
+                    child: const Text('Restore Container'),
+                  ),
               ],
             ),
           ],

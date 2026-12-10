@@ -333,12 +333,14 @@ class _HomeDashboardState extends State<HomeDashboard> {
 
             // 2. Process Currency collection
             for (final data in currency) {
+              if (isVoidedItem(data) || isSoldItem(data)) continue;
               acquisitionCost += _parseCurrency(data['Cost']);
               faceValue       += _computeFaceValue(data['Denomination']?.toString() ?? '');
             }
 
             // 3. Process World Items collection
             for (final data in worldItems) {
+              if (isVoidedItem(data) || isSoldItem(data)) continue;
               final purchPrice = _parseCurrency(data['purchase_price']);
               acquisitionCost += purchPrice;
               final spotEntry = _parseCurrency(data['spot_value_at_entry']);
@@ -368,8 +370,10 @@ class _HomeDashboardState extends State<HomeDashboard> {
               );
             }
 
-            // ── Last 3 added (using coins) ──────────────────────────────────
-            final sorted = List<Map<String, dynamic>>.from(coins);
+            // ── Last 3 added (using coins; exclude soft-voided/sold items) ─
+            final sorted = coins
+                .where((c) => !isVoidedItem(c) && !isSoldItem(c))
+                .toList();
             sorted.sort((a, b) {
               final aTs = a['Added'] ?? a['timestamp'] ?? a['created_at'];
               final bTs = b['Added'] ?? b['timestamp'] ?? b['created_at'];

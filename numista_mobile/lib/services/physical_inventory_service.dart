@@ -147,22 +147,31 @@ class FirestoreInventoryDocStore implements InventoryDocStore {
       return const SingleContainerLookupResult.notFoundOrNotAllowed();
     }
     try {
-      final containerSnap = await _db
+      var containerSnap = await _db
           .collection('$userDocPath/inventory_containers')
           .doc(cleanId)
           .get();
       if (!containerSnap.exists || containerSnap.data() == null) {
-        return const SingleContainerLookupResult.notFoundOrNotAllowed();
+        final codeQuery = await _db
+            .collection('$userDocPath/inventory_containers')
+            .where('code', isEqualTo: cleanId.toUpperCase())
+            .limit(1)
+            .get();
+        if (codeQuery.docs.isEmpty) {
+          return const SingleContainerLookupResult.notFoundOrNotAllowed();
+        }
+        containerSnap = codeQuery.docs.first;
       }
       final container = InventoryContainer.fromMap(
         containerSnap.id,
         containerSnap.data()!,
       );
+      final resolvedContainerId = container.id;
       final items = <InventoryItemRecord>[];
       for (final sub in const ['coins', 'currency', 'world_items']) {
         final qSnap = await _db
             .collection('$userDocPath/$sub')
-            .where('container_id', isEqualTo: cleanId)
+            .where('container_id', isEqualTo: resolvedContainerId)
             .get();
         for (final doc in qSnap.docs) {
           final rec = InventoryItemRecord.fromMap(
@@ -342,6 +351,7 @@ class PhysicalInventoryService {
     }
     final ts = _store.serverTimestampSentinel();
     await _store.updateDoc(_collectionPath(item.collection), item.id, {
+      'Storage Location': '',
       'inventoried': false,
       'inventoried_at': null,
       'inventoried_qty': 0,
@@ -625,6 +635,45 @@ class PhysicalInventoryService {
       createdAt: container.createdAt,
       updatedAt: container.updatedAt,
     );
+  }
+
+  Future<InventoryContainer> archiveContainer({
+    required InventoryContainer container,
+    required int itemCount,
+  }) async {
+    if (container.isSealed) {
+      throw StateError('Reopen sealed container before archiving.');
+    }
+    if (itemCount > 0) {
+      throw StateError('Remove or unmark all items before archiving.');
+    }
+    final ts = _store.serverTimestampSentinel();
+    await _store.updateDoc(
+      _collectionPath('inventory_containers'),
+      container.id,
+      {
+        'status': 'archived',
+        'archived_at': ts,
+        'updated_at': ts,
+      },
+    );
+    return container.copyWith(status: 'archived');
+  }
+
+  Future<InventoryContainer> restoreContainer({
+    required InventoryContainer container,
+  }) async {
+    final ts = _store.serverTimestampSentinel();
+    await _store.updateDoc(
+      _collectionPath('inventory_containers'),
+      container.id,
+      {
+        'status': 'open',
+        'archived_at': null,
+        'updated_at': ts,
+      },
+    );
+    return container.copyWith(status: 'open');
   }
 
   Future<SingleContainerLookupResult> fetchSingleContainerSnapshot(

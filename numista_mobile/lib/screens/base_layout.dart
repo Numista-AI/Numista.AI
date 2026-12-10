@@ -1151,6 +1151,9 @@ class _BaseLayoutState extends State<BaseLayout> {
                             child: _buildNavItem('My Collection',
                                 icon: Icons.layers_outlined),
                           ),
+                          _buildNavItem('Inventory',
+                              displayLabel: 'Inventory',
+                              icon: Icons.inventory_2_outlined),
                           _buildNavItem('Catalog of American Numismatics',
                               displayLabel: 'Catalog',
                               icon: Icons.auto_stories_outlined),
@@ -1768,6 +1771,7 @@ class _NavEntry {
 const List<_NavEntry> _kTopLevelNavItems = [
   _NavEntry(route: 'Home Dashboard', label: 'Home', icon: Icons.home_outlined),
   _NavEntry(route: 'My Collection', label: 'My Collection', icon: Icons.layers_outlined),
+  _NavEntry(route: 'Inventory', label: 'Inventory', icon: Icons.inventory_2_outlined),
   _NavEntry(route: 'Catalog of American Numismatics', label: 'Catalog', icon: Icons.auto_stories_outlined),
   _NavEntry(route: 'Coin Programs', label: 'Coin Programs', icon: Icons.article_outlined),
   _NavEntry(route: 'My Wishlist', label: 'Wishlist', icon: Icons.favorite_border),
