@@ -668,6 +668,7 @@ class _UnifiedCoinDetailScreenState extends State<UnifiedCoinDetailScreen>
     return Image.network(
       heroUrl,
       key: const Key('hero_coin_image'),
+      webHtmlElementStrategy: SignedStorageImage.webStrategyForUrl(heroUrl),
       errorBuilder: (_, _, _) => _buildHeroPlaceholder(),
     );
   }

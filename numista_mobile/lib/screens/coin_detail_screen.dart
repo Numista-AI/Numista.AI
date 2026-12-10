@@ -14,8 +14,10 @@
 //   );
 
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../widgets/collection_card_valuation_row.dart';
 import '../utils/mint_helpers.dart';
 import '../services/coin_picture_picker.dart';
 import '../widgets/signed_storage_image.dart';
@@ -105,6 +107,26 @@ String collectionDeletePrompt({required String year, required String denominatio
   final label = '${year.trim()} ${denomination.trim()}'.replaceAll(RegExp(r'\s+'), ' ').trim();
   final safe = label.isEmpty ? 'this item' : label;
   return 'Remove "$safe" from your collection? This cannot be undone.';
+}
+
+/// Resolved detail-screen EST. VALUE display including D3 US legal-tender
+/// face-value floor fallback when CPG retail and AI estimate are absent.
+class DetailValuationDisplay {
+  final String amountText;
+  final double numericAmount;
+  final String? subtext;
+  final Key? subtextKey;
+  final bool isAiEstimate;
+  final bool isFaceValueFloor;
+
+  const DetailValuationDisplay({
+    required this.amountText,
+    required this.numericAmount,
+    this.subtext,
+    this.subtextKey,
+    this.isAiEstimate = false,
+    this.isFaceValueFloor = false,
+  });
 }
 
 // ─── Entry point ──────────────────────────────────────────────────────────────
@@ -197,6 +219,89 @@ class CoinDetailScreen extends StatefulWidget {
       return parts.join(' • ');
     }
     return 'Saved original scan on file';
+  }
+
+  /// Parses an AI estimated value string (single dollar amount or range)
+  /// into a numeric dollar value (midpoint for ranges), capped at $100,000.
+  static double parseAiValueStatic(String raw) {
+    if (raw.isEmpty || raw == 'Pending') return 0;
+    final norm = raw
+        .replaceAll(',', '')
+        .replaceAll('\u2013', '-')
+        .replaceAll('\u2014', '-')
+        .replaceAll('\u2012', '-');
+    final rangeMatch = RegExp(r'(\d+\.?\d*)\s*-\s*[^0-9]*(\d+\.?\d*)').firstMatch(norm);
+    if (rangeMatch != null) {
+      final a = double.tryParse(rangeMatch.group(1)!) ?? 0.0;
+      final b = double.tryParse(rangeMatch.group(2)!) ?? 0.0;
+      final mid = (a + b) / 2;
+      return mid > 100000 ? 0.0 : mid;
+    }
+    final v = double.tryParse(norm.replaceAll(RegExp(r'[^\d.]'), '')) ?? 0.0;
+    return v > 100000 ? 0.0 : v;
+  }
+
+  /// Resolves the detail-screen EST. VALUE box: CPG retail > real AI estimate >
+  /// US legal-tender face-value floor (`$0.10` for Roosevelt Dime, etc.) > em dash.
+  static DetailValuationDisplay resolveDetailEstValueDisplay({
+    required double cpgRetail,
+    required String aiEstimatedValue,
+    required String country,
+    required String denomination,
+    String programSeries = '',
+    String valuationSource = '',
+  }) {
+    final estLabel = CollectionValuationLabel.fromMap({
+      'cpgRetail': cpgRetail,
+      'AI Estimated Value': aiEstimatedValue,
+      if (valuationSource.isNotEmpty) 'valuation_source': valuationSource,
+    });
+    if (estLabel.amountText != '—') {
+      final numeric = cpgRetail > 0 ? cpgRetail : parseAiValueStatic(aiEstimatedValue);
+      return DetailValuationDisplay(
+        amountText: estLabel.amountText,
+        numericAmount: numeric,
+        subtext: estLabel.isAiEstimate ? 'AI estimate' : null,
+        isAiEstimate: estLabel.isAiEstimate,
+      );
+    }
+
+    final effectiveDenom = denomination.trim().isNotEmpty ? denomination : programSeries;
+    final faceFloor = CollectionCardValuationRow.resolveEffectiveFaceValue({
+      'Country': country,
+      'Denomination': effectiveDenom,
+    });
+    if (faceFloor > 0) {
+      return DetailValuationDisplay(
+        amountText: '\$${faceFloor.toStringAsFixed(2)}',
+        numericAmount: faceFloor,
+        subtext: 'Face value floor',
+        subtextKey: const Key('est_value_face_floor_subtext'),
+        isAiEstimate: false,
+        isFaceValueFloor: true,
+      );
+    }
+    return const DetailValuationDisplay(amountText: '—', numericAmount: 0.0);
+  }
+
+  /// Returns true on Flutter Web preview channels (`*--*.web.app`) when an image
+  /// URL points to `storage.googleapis.com/numista-uploads-*`, whose bucket CORS
+  /// policy omits ephemeral preview origins, so `_loadAiInsight` avoids logging a
+  /// browser CORS console error from `http.get`.
+  static bool shouldSkipWebCorsImageFetch(
+    String url, {
+    bool isWeb = kIsWeb,
+    String? pageHost,
+  }) {
+    if (!isWeb) return false;
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null || !uri.hasScheme) return false;
+    if (uri.host.toLowerCase() != 'storage.googleapis.com' ||
+        !uri.path.toLowerCase().startsWith('/numista-uploads-')) {
+      return false;
+    }
+    final host = (pageHost ?? Uri.base.host).toLowerCase();
+    return host.contains('--');
   }
 
   /// Convenience: opens the right modal depending on screen width.
@@ -439,7 +544,9 @@ class _CoinDetailScreenState extends State<CoinDetailScreen>
       final parts = <Part>[];
 
       for (final url in [_coin.imageUrlObverse, _coin.imageUrlReverse]) {
-        if (url.isNotEmpty && (url.startsWith('http://') || url.startsWith('https://'))) {
+        if (url.isNotEmpty &&
+            (url.startsWith('http://') || url.startsWith('https://')) &&
+            !CoinDetailScreen.shouldSkipWebCorsImageFetch(url)) {
           try {
             final res = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 4));
             if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
@@ -455,10 +562,10 @@ class _CoinDetailScreenState extends State<CoinDetailScreen>
 
       parts.add(TextPart(_buildAiPrompt()));
 
-      // Stream the response for a live typing feel
+      // Stream the response for a live typing feel (timed out so unavailable AI falls back cleanly)
       final stream = model.generateContentStream([Content.multi(parts)]);
       final buffer = StringBuffer();
-      await for (final chunk in stream) {
+      await for (final chunk in stream.timeout(const Duration(seconds: 20))) {
         final text = chunk.text ?? '';
         if (text.isNotEmpty) {
           buffer.write(text);
@@ -1988,14 +2095,15 @@ class FinancialsTab extends StatelessWidget {
     );
 
 
-    // ── EST. VALUE: the same label as cards, the table, and Recent. ─────
-    final estLabel = CollectionValuationLabel.fromMap({
-      'cpgRetail': coin.cpgRetail,
-      'AI Estimated Value': coin.aiEstimatedValue,
-    });
-    final gCpg = coin.cpgRetail;
-    final greysheetVal = gCpg > 0 ? gCpg : 0.0;
-    final aiDisplay = estLabel.amountText;
+    // ── EST. VALUE: CPG / real AI, with D3 face-value floor fallback ─────
+    final estDisplay = CoinDetailScreen.resolveDetailEstValueDisplay(
+      cpgRetail: coin.cpgRetail,
+      aiEstimatedValue: coin.aiEstimatedValue,
+      country: coin.country,
+      denomination: coin.denomination,
+      programSeries: coin.programSeries,
+    );
+    final aiDisplay = estDisplay.amountText;
 
     // Use the best numeric value for P&L calculation (fee-inclusive per-unit cost)
     final formattedBaseCost = CoinModel.formatDollarString(coin.purchaseCost);
@@ -2004,7 +2112,7 @@ class FinancialsTab extends StatelessWidget {
     final purchaseAmt = isUkn
         ? 0.0
         : (hasFee ? coin.feeInclusiveUnitCost : coin.unitCostNumeric);
-    final estAmt      = greysheetVal > 0 ? greysheetVal : _parseAiValue(coin.aiEstimatedValue);
+    final estAmt      = estDisplay.numericAmount;
     final profit      = estAmt - purchaseAmt;
     final profitPct   = purchaseAmt > 0 ? (profit / purchaseAmt * 100) : null;
 
@@ -2095,7 +2203,8 @@ class FinancialsTab extends StatelessWidget {
               'EST. VALUE',
               aiDisplay,
               aiDisplay == '—' ? _kSubtext(context) : _kAccent(context),
-              subtext: estLabel.isAiEstimate ? 'AI estimate' : null,
+              subtext: estDisplay.subtext,
+              subtextKey: estDisplay.subtextKey,
             ),
           ]),
           const SizedBox(height: 6),
@@ -2253,26 +2362,6 @@ class FinancialsTab extends StatelessWidget {
         ],
       ),
     );
-  }
-
-  double _parseAiValue(String raw) {
-    if (raw.isEmpty || raw == 'Pending') return 0;
-    // Normalise all dash variants and strip commas
-    final norm = raw
-        .replaceAll(',', '')
-        .replaceAll('\u2013', '-')   // en-dash
-        .replaceAll('\u2014', '-')   // em-dash
-        .replaceAll('\u2012', '-');  // figure dash
-    // Match any range: "$15-$25", "$15 - $25", "15-25", etc. allowing optional leading $ or non-digits on second part
-    final rangeMatch = RegExp(r'(\d+\.?\d*)\s*-\s*[^0-9]*(\d+\.?\d*)').firstMatch(norm);
-    if (rangeMatch != null) {
-      final a = double.tryParse(rangeMatch.group(1)!) ?? 0.0;
-      final b = double.tryParse(rangeMatch.group(2)!) ?? 0.0;
-      final mid = (a + b) / 2;
-      return mid > 100000 ? 0.0 : mid;   // sanity cap
-    }
-    final v = double.tryParse(norm.replaceAll(RegExp(r'[^\d.]'), '')) ?? 0.0;
-    return v > 100000 ? 0.0 : v;          // sanity cap
   }
 }
 

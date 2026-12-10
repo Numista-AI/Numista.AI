@@ -5270,7 +5270,10 @@ class WorldItemDetailDialog extends StatelessWidget {
           ),
           clipBehavior: Clip.antiAlias,
           child: url != null && url.isNotEmpty
-              ? Image.network(url, fit: BoxFit.cover,
+              ? Image.network(
+                  url,
+                  fit: BoxFit.cover,
+                  webHtmlElementStrategy: SignedStorageImage.webStrategyForUrl(url),
                   errorBuilder: (ctx, err, st) => Center(
                     child: Text(item.itemCategory.emoji, style: const TextStyle(fontSize: 32)),
                   ))
