@@ -501,6 +501,52 @@ void main() {
       expect(CollectionSearchFilter.matchesSearchQuery(peace, 'morgan dollar'), isFalse);
     });
 
+    test('N8b: "silver dollar" matches Dollar coins ONLY and excludes Quarter Dollar & Half Dollar', () {
+      final silverQuarter = {
+        'Year': '2026',
+        'Denomination': 'Quarter Dollar',
+        'Program/Series': 'Semiquincentennial Quarter Dollar',
+        'Metal Content': '99.9% Silver',
+        'Is Silver': true,
+        'Description': '2026 Silver Proof Semiquincentennial Quarter Dollar',
+        'item_type': 'coin',
+      };
+      final silverHalf = {
+        'Year': '1943',
+        'Denomination': 'Half Dollar',
+        'Program/Series': 'Walking Liberty Half Dollar',
+        'Metal Content': '90% Silver',
+        'Is Silver': true,
+        'Description': '1943 Walking Liberty Silver Half Dollar',
+        'item_type': 'coin',
+      };
+      final morganDollar = {
+        'Year': '1883',
+        'Mint Mark': 'O',
+        'Denomination': 'Dollar',
+        'Program/Series': 'Morgan Dollar',
+        'Is Silver': true,
+        'item_type': 'coin',
+      };
+      final silverEagle = {
+        'Year': '2025',
+        'Mint Mark': 'W',
+        'Denomination': r'$1',
+        'Program/Series': 'American Silver Eagle',
+        'Is Silver': true,
+        'item_type': 'coin',
+      };
+      expect(CollectionSearchFilter.matchesSearchQuery(silverQuarter, 'silver dollar'), isFalse);
+      expect(CollectionSearchFilter.matchesSearchQuery(silverHalf, 'silver dollar'), isFalse);
+      expect(CollectionSearchFilter.matchesSearchQuery(morganDollar, 'silver dollar'), isTrue);
+      expect(CollectionSearchFilter.matchesSearchQuery(silverEagle, 'silver dollar'), isTrue);
+      // Verify "half dollar" and "quarter dollar" also stay strict to their denomination
+      expect(CollectionSearchFilter.matchesSearchQuery(silverQuarter, 'half dollar'), isFalse);
+      expect(CollectionSearchFilter.matchesSearchQuery(silverHalf, 'half dollar'), isTrue);
+      expect(CollectionSearchFilter.matchesSearchQuery(silverHalf, 'quarter dollar'), isFalse);
+      expect(CollectionSearchFilter.matchesSearchQuery(silverQuarter, 'quarter dollar'), isTrue);
+    });
+
     test('N9: missing, null, or malformed fields never throw', () {
       final malformed = <String, dynamic>{
         'Year': null,
@@ -704,6 +750,8 @@ void main() {
       // 2. Tap card "Related (1)" pill on coin_078 -> opens FindRelatedCoinsSheet
       final cardRelatedBtn = find.byKey(const Key('coin_card_find_related_coin_078'));
       expect(cardRelatedBtn, findsOneWidget);
+      await tester.ensureVisible(cardRelatedBtn);
+      await pumpFrames(tester);
       await tester.tap(cardRelatedBtn);
       await pumpFrames(tester);
 
@@ -758,6 +806,8 @@ void main() {
 
       final cardRelatedBtn = find.byKey(const Key('coin_card_find_related_coin_078'));
       expect(cardRelatedBtn, findsOneWidget);
+      await tester.ensureVisible(cardRelatedBtn);
+      await pumpFrames(tester);
       await tester.tap(cardRelatedBtn);
       await pumpFrames(tester);
       expect(tester.takeException(), isNull);

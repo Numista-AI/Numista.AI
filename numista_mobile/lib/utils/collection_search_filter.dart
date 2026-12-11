@@ -1017,6 +1017,12 @@ class CollectionSearchFilter {
           entry.rawDenominationLower == parsed.purePhraseDenomLower) {
         return SearchMatchTier.general;
       }
+      // Multi-word pure denomination phrases must not fall through to loose
+      // substring matching (e.g. "silver dollar" matching "Quarter Dollar" or
+      // "Half Dollar" via isSilver + "dollar" substring).
+      if (parsed.isMultiToken) {
+        return null;
+      }
     }
 
     if (parsed.tokens.isEmpty) return SearchMatchTier.general;

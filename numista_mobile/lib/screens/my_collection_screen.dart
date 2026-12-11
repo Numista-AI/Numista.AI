@@ -151,68 +151,14 @@ class MyCollectionScreen extends StatefulWidget {
     this.initialIsCardViewForTest = true,
   });
 
-  /// Matches both PascalCase/snake_case coin fields and normalized Retailer Item
-  /// No. / SKU / Invoice tokens (e.g. "ST78", "#ST-78", "st646a").
+  /// Matches both PascalCase/snake_case coin fields, slab certs, varieties,
+  /// and normalized Retailer Item No. / SKU / Invoice tokens (e.g. "ST78",
+  /// "#ST-78", "st646a") via [CollectionSearchFilter.matchesSearchQuery].
   static bool matchesCollectionSearchQuery(
     Map<String, dynamic> m,
     String rawQuery,
-  ) {
-    final queryLower = rawQuery.toLowerCase();
-    if (queryLower.isEmpty) return true;
-    final trimmedQuery = queryLower.trim();
-    if (trimmedQuery.isEmpty) return true;
-
-    final denomCanonical = DenominationCanon.colloquialMap[trimmedQuery];
-    const searchFields = [
-      _F.year, 'year',
-      _F.denomination, 'denomination',
-      _F.mintMark, 'mint_mark',
-      _F.country, 'country',
-      _F.programSeries, 'program_series',
-      _F.themeSubject, 'theme_subject',
-      _F.variety, 'variety',
-      _F.condition, 'condition',
-      _F.pcgsNumber,
-      _F.meltValue,
-      _F.aiValue, 'ai_estimated_value',
-      _F.storageLocation, 'storage_location',
-      _F.retailerItemNo, 'retailer_item_num', 'item_number', 'retailerItemNo',
-      'retailer_item_no', 'sku',
-      _F.retailerInvoice, 'retailer_invoice_num',
-      'Retailer/Website', 'retailer_website', 'retailer',
-    ];
-
-    for (final k in searchFields) {
-      final val = m[k]?.toString().toLowerCase() ?? '';
-      if (val.isEmpty) continue;
-      if (val.contains(queryLower) || val.contains(trimmedQuery)) {
-        return true;
-      }
-      if (denomCanonical != null &&
-          (k == _F.denomination || k == 'denomination')) {
-        if (val.contains(denomCanonical.toLowerCase())) return true;
-      }
-    }
-
-    // Normalized alphanumeric token matching (e.g. "#ST-78" <-> "ST78")
-    final queryTokens = trimmedQuery
-        .split(RegExp(r'\s+'))
-        .map(InventoryItemRecord.normalizeSearchToken)
-        .where((t) => t.isNotEmpty)
-        .toList();
-    if (queryTokens.isNotEmpty) {
-      final combinedNorm = InventoryItemRecord.normalizeSearchToken(
-        searchFields
-            .map((k) => m[k]?.toString() ?? '')
-            .where((s) => s.trim().isNotEmpty)
-            .join(' '),
-      );
-      if (queryTokens.every(combinedNorm.contains)) {
-        return true;
-      }
-    }
-    return false;
-  }
+  ) =>
+      CollectionSearchFilter.matchesSearchQuery(m, rawQuery);
 
   @override
   State<MyCollectionScreen> createState() => _MyCollectionScreenState();
