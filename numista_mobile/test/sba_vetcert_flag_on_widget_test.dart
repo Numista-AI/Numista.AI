@@ -37,9 +37,11 @@ void main() {
         expect(trustFinder, findsOneWidget);
         expect(footerFinder, findsOneWidget);
         expect(find.text(SbaVetCertCopy.w1), findsAtLeastNWidgets(1));
-        expect(find.text(SbaVetCertCopy.w2Vo), findsAtLeastNWidgets(2));
-        expect(find.text(SbaVetCertCopy.w5), findsAtLeastNWidgets(2));
-        expect(find.text(SbaVetCertCopy.w3Label), findsAtLeastNWidgets(2));
+        // N3-A (default): first page shows W2-VO and Verify once (in trust block),
+        // while W5 accompanies both the trust-block icon and the compact footer icon.
+        expect(find.text(SbaVetCertCopy.w2Vo), findsOneWidget);
+        expect(find.text(SbaVetCertCopy.w5), findsNWidgets(2));
+        expect(find.text(SbaVetCertCopy.w3Label), findsOneWidget);
         expect(find.text(SbaVetCertCopy.w4), findsNothing);
 
         // On 390px phone, trust block sits physically above the Sign In tab/button

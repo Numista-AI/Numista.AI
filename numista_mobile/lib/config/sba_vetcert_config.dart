@@ -102,8 +102,9 @@ class SbaVetCertConfig {
     );
   }
 
-  /// Validates that [rawUrl] is a safe direct SBA profile URL (never
-  /// `veterans.certify.sba.gov`, never bare root, never a search-results URL).
+  /// Validates that [rawUrl] is the exact canonical direct SBA profile URL for
+  /// SGroup LLC (never `veterans.certify.sba.gov`, never bare root, never a
+  /// search-results URL, never another entity's profile path).
   static String? validateSbaDirectListingUrl(String? rawUrl) {
     final trimmed = (rawUrl ?? '').trim();
     if (trimmed.isEmpty) return null;
@@ -116,7 +117,8 @@ class SbaVetCertConfig {
     if (!uri.path.startsWith('/profile/') || uri.path.length <= '/profile/'.length) {
       return null;
     }
-    if (uri.hasQuery || uri.path.contains('/search')) return null;
+    if (uri.hasQuery || uri.hasFragment || uri.path.contains('/search')) return null;
+    if (uri.toString() != SbaVetCertCopy.w3DirectUrl) return null;
     return uri.toString();
   }
 

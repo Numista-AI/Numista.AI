@@ -255,7 +255,13 @@ Future<void> main() async {
     await Firebase.initializeApp(
       options: DefaultFirebaseOptions.currentPlatform,
     ).timeout(const Duration(seconds: 12));
-    unawaited(AiConfig.init());
+    // S5: Resolve cached/fast Remote Config behind #numista-splash before frame 1
+    // (0.000 CLS); if a cold fetch exceeds 400ms it continues in background so
+    // the <=60s kill-switch / sunset check still applies immediately on arrival.
+    await AiConfig.init().timeout(
+      const Duration(milliseconds: 400),
+      onTimeout: () {},
+    );
   } on TimeoutException {
     // Timed out — proceed anyway. The auth StreamBuilder may still resolve
     // once Firebase connects in the background.
