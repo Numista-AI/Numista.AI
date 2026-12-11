@@ -1623,4 +1623,45 @@ void main() {
     expect(sheetTokens, contains('Verified By (Signature):'));
     expect(sheetTokens, contains('Date:'));
   });
+
+  test('T32 (CSP Print Fix): firebase.json CSP frame-src allows blob: without altering other directives', () {
+    final raw = File('firebase.json').readAsStringSync();
+    final parsed = jsonDecode(raw) as Map<String, dynamic>;
+    final headersList =
+        (parsed['hosting'] as Map<String, dynamic>)['headers'] as List<dynamic>;
+    final catchAll = headersList
+        .cast<Map<String, dynamic>>()
+        .firstWhere((entry) => entry['source'] == '**');
+    final cspHeader = (catchAll['headers'] as List<dynamic>)
+        .cast<Map<String, dynamic>>()
+        .firstWhere((h) => h['key'] == 'Content-Security-Policy')['value']
+        as String;
+
+    final directives = <String, String>{};
+    for (final part in cspHeader.split(';')) {
+      final trimmed = part.trim();
+      if (trimmed.isEmpty) continue;
+      final spaceIdx = trimmed.indexOf(' ');
+      expect(spaceIdx, greaterThan(0));
+      directives[trimmed.substring(0, spaceIdx)] =
+          trimmed.substring(spaceIdx + 1).trim();
+    }
+
+    expect(
+      directives['frame-src'],
+      "'self' blob: https://apis.google.com https://accounts.google.com "
+      'https://*.google.com https://*.firebaseapp.com https://*.run.app',
+    );
+    expect(directives['frame-src'], isNot(contains(' *')));
+    expect(directives.keys, [
+      'default-src',
+      'script-src',
+      'worker-src',
+      'style-src',
+      'font-src',
+      'img-src',
+      'connect-src',
+      'frame-src',
+    ]);
+  });
 }
