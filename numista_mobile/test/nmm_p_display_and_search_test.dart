@@ -200,6 +200,27 @@ void main() {
         nmmP.any((r) => (r['nac_code'] as String).contains('.1885.CC.')),
         isFalse,
       );
+      // Regression: explicit 'P'-marked coins mentioning 1885 in title (e.g. 2012-P Grover Cleveland 1885-89) must NOT match "1885 nmm (p)"
+      expect(
+        nmmP.any((r) => r['nac_code'] == 'NAC1.CN.US.1D.PRESIDENTI.2012.P.GROVERCLEV.G'),
+        isFalse,
+      );
+      expect(
+        nmmP.every((r) => (formatCatalogMintMarkDisplay(r) ?? '').startsWith('NMM')),
+        isTrue,
+      );
+
+      final explicit2012P = CatalogBrowseScreen.filterEntriesForTest(
+        allRows,
+        selectedType: 'coin',
+        selectedEra: 'all',
+        photosOnly: false,
+        query: '2012 p',
+      );
+      expect(
+        explicit2012P.any((r) => r['nac_code'] == 'NAC1.CN.US.1D.PRESIDENTI.2012.P.GROVERCLEV.G'),
+        isTrue,
+      );
 
       final nmmW = CatalogBrowseScreen.filterEntriesForTest(
         allRows,

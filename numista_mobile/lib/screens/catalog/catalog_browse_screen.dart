@@ -247,13 +247,19 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
           return fields.any((f) => f.toLowerCase().contains(q));
         }
 
+        final isNmmDisplay = displayMark.startsWith('NMM');
+        final facCode = _extractCatalogFacCode(item);
+        final effectiveMintMark = (displayMark.isEmpty || isNmmDisplay)
+            ? ''
+            : (_kFacToMintMarkCode[facCode] ?? displayMark);
+        final effectiveMint = displayMark.isEmpty ? '' : facility;
+
         return MintHelpers.matchesMintAwareSearch(
           q,
           [name, series, denom, nac, yearStr, aliases, facility, displayMark],
-          mint: facility,
-          mintMark: MintHelpers.readMintMark(item),
-          knownNoMintMark: item['mint_mark_on_coin'] == false ||
-              displayMark.startsWith('NMM'),
+          mint: effectiveMint,
+          mintMark: effectiveMintMark,
+          knownNoMintMark: isNmmDisplay,
           extraMintTokens: mintTokens,
         );
       }
