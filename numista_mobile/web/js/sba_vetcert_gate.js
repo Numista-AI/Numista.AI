@@ -36,7 +36,8 @@ function validateListingUrl(raw) {
     if (u.hostname.toLowerCase() === 'veterans.certify.sba.gov') return null;
     if (u.hostname.toLowerCase() !== 'search.certifications.sba.gov') return null;
     if (!u.pathname.startsWith('/profile/') || u.pathname.length <= '/profile/'.length) return null;
-    if (u.search || u.pathname.includes('/search')) return null;
+    if (u.search || u.hash || u.pathname.includes('/search')) return null;
+    if (u.toString() !== DEFAULTS.sba_vetcert_listing_url) return null;
     return u.toString();
   } catch (_) {
     return null;
@@ -91,7 +92,7 @@ function renderFooterSlot(slot, state) {
     return;
   }
   while (slot.firstChild) slot.removeChild(slot.firstChild);
-  slot.style.cssText = 'max-width:780px;margin:24px auto;padding:16px;background:#fff;border:1.5px solid #1E3A8A;display:flex;flex-wrap:wrap;align-items:flex-start;gap:16px;font-family:Inter,system-ui,sans-serif;color:#0F172A;';
+  slot.style.cssText = 'max-width:780px;min-height:164px;margin:24px auto;padding:16px;background:#fff;border:1.5px solid #1E3A8A;display:flex;flex-wrap:wrap;align-items:flex-start;gap:16px;font-family:Inter,system-ui,sans-serif;color:#0F172A;';
 
   const img = document.createElement('img');
   img.src = VOSB_ICON_SRC;
@@ -120,7 +121,7 @@ function renderFooterSlot(slot, state) {
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
     a.textContent = W3_LABEL;
-    a.style.cssText = 'display:inline-flex;align-items:center;min-height:48px;font-size:18px;font-weight:700;color:#1D4ED8;text-decoration:underline;';
+    a.style.cssText = 'display:inline-flex;align-items:center;min-height:48px;font-size:18px;font-weight:700;color:#1D4F91;text-decoration:underline;';
     textCol.appendChild(a);
   }
 
@@ -144,10 +145,25 @@ function renderPhase2JsonLd(state) {
   document.head.appendChild(s);
 }
 
+function statesEqual(a, b) {
+  return (
+    a.isActive === b.isActive &&
+    a.listingUrl === b.listingUrl &&
+    a.showVerifyLink === b.showVerifyLink &&
+    a.showPhase2JsonLd === b.showPhase2JsonLd
+  );
+}
+
 async function initSbaVetCertGate() {
   const slot = document.getElementById('sba-vetcert-footer-slot');
-  clearAndHideFooter(slot);
   removeOrgJsonLd();
+
+  // S5: Evaluate build defaults synchronously on DOMContentLoaded so the footer
+  // paints on first render with min-height reserved (0.000 CLS) instead of
+  // popping in after an async Remote Config fetch.
+  const initialState = evaluateSbaVetCertGate(DEFAULTS, Date.now());
+  renderFooterSlot(slot, initialState);
+  renderPhase2JsonLd(initialState);
 
   try {
     const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
@@ -167,9 +183,11 @@ async function initSbaVetCertGate() {
       sba_vetcert_listed_name: getString(rc, 'sba_vetcert_listed_name'),
       sba_vetcert_schema_enabled: getBoolean(rc, 'sba_vetcert_schema_enabled'),
     };
-    const state = evaluateSbaVetCertGate(params, Date.now());
-    renderFooterSlot(slot, state);
-    renderPhase2JsonLd(state);
+    const liveState = evaluateSbaVetCertGate(params, Date.now());
+    if (!statesEqual(initialState, liveState)) {
+      renderFooterSlot(slot, liveState);
+      renderPhase2JsonLd(liveState);
+    }
   } catch (_) {
     // Strictly fail closed on any unexpected error.
     clearAndHideFooter(slot);

@@ -91,7 +91,6 @@ class _LoginScreenState extends State<LoginScreen>
   static const _blue     = Color(0xFF1565C0); // Primary blue (matches owl)
   static const _blueSoft = Color(0xFFE3F2FD); // Light blue fills
   static const _text     = Color(0xFF0F172A); // Near-black
-  static const _sub      = Color(0xFF64748B); // Medium gray
   static const _grey     = Color(0xFF94A3B8); // Hint gray
   static const _border   = Color(0xFFCBD5E1); // Input borders
   static const _inputBg  = Color(0xFFF8FAFC); // Input fill
@@ -252,13 +251,14 @@ class _LoginScreenState extends State<LoginScreen>
                   flex: 4,
                   child: Container(
                     color: _surface,
-                    child: Center(
+                    child: Align(
+                      alignment: Alignment.topCenter,
                       child: SingleChildScrollView(
-                        padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 20),
+                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 440),
                           child: Container(
-                            padding: const EdgeInsets.all(24),
+                            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
                             decoration: BoxDecoration(
                               color: _surface,
                               borderRadius: BorderRadius.circular(16),
@@ -292,7 +292,7 @@ class _LoginScreenState extends State<LoginScreen>
                     // ── Compact mobile header ──────────────────────────────
                     Container(
                       width: double.infinity,
-                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                       decoration: const BoxDecoration(
                         gradient: LinearGradient(
                           begin: Alignment.topLeft,
@@ -300,80 +300,63 @@ class _LoginScreenState extends State<LoginScreen>
                           colors: [Color(0xFFF0F4FA), Color(0xFFE8EFF8)],
                         ),
                       ),
-                      child: Column(
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              _buildBrandMedallion(52),
-                              const SizedBox(width: 14),
-                              const Flexible(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'NUMISTA.AI',
-                                      style: TextStyle(
-                                        color: _text,
-                                        fontSize: 24,
-                                        fontWeight: FontWeight.w900,
-                                        letterSpacing: 1.5,
-                                      ),
-                                    ),
-                                    Text(
-                                      'AI-Powered Coin Collection Manager',
-                                      style: TextStyle(color: _sub, fontSize: NumistaTheme.textBodySm),
-                                    ),
-                                    SizedBox(height: 2),
-                                    Text(
-                                      'Independent platform — not affiliated with Numista.com',
-                                      style: TextStyle(color: Color(0xFF475569), fontSize: 12),
-                                    ),
-                                  ],
+                          _buildBrandMedallion(40),
+                          const SizedBox(width: 12),
+                          const Flexible(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'NUMISTA.AI',
+                                  style: TextStyle(
+                                    color: _text,
+                                    fontSize: 22,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 1.2,
+                                  ),
                                 ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 16),
-                          // Mini stats strip
-                          Container(
-                            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 20),
-                            decoration: BoxDecoration(
-                              color: _surface,
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: _border),
-                            ),
-                            child: const FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  _StatBadge(value: '274', label: 'U.S. Coin &\nNote Series'),
-                                  _StatDivider(),
-                                  _StatBadge(value: '3,202', label: 'Cataloged\nIssues'),
-                                  _StatDivider(),
-                                  _StatBadge(value: 'U.S. & World', label: 'AI Photo &\nSlabs'),
-                                ],
-                              ),
+                                Text(
+                                  'AI-Powered Coin Collection Manager',
+                                  style: TextStyle(
+                                    color: Color(0xFF334155),
+                                    fontSize: NumistaTheme.textLg,
+                                    height: 1.25,
+                                  ),
+                                ),
+                                SizedBox(height: 2),
+                                Text(
+                                  'Independent platform — not affiliated with Numista.com',
+                                  style: TextStyle(
+                                    color: Color(0xFF334155),
+                                    fontSize: NumistaTheme.textLg,
+                                    height: 1.25,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],
                       ),
                     ),
 
-                    // ── SBA VetCert Trust Block (Option A — 2nd in reading order) ──
+                    // ── SBA VetCert Trust Block (2nd in reading order — strictly above auth form) ──
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
                       child: SbaVetCertTrustBlock(
                         onAboutTap: () => _openPublicRoute('/about'),
                       ),
                     ),
 
-                    // ── Auth form ──────────────────────────────────────────
+                    // ── Auth form (mini stats strip placed below auth actions & above footer) ──
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-                      child: _showResetForm ? _buildResetForm() : _buildAuthForm(),
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      child: _showResetForm
+                          ? _buildResetForm()
+                          : _buildAuthForm(showNarrowMiniStats: true),
                     ),
                   ],
                 ),
@@ -398,43 +381,43 @@ class _LoginScreenState extends State<LoginScreen>
         ),
       ),
       child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 52, vertical: 40),
+        padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 20),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // Logo medallion
-            _buildBrandMedallion(92),
-            const SizedBox(height: 20),
+            _buildBrandMedallion(64),
+            const SizedBox(height: 12),
 
             // Headline
             const Text(
               'NUMISTA.AI',
               style: TextStyle(
                 color: _text,
-                fontSize: 40,
+                fontSize: 36,
                 fontWeight: FontWeight.w900,
-                letterSpacing: 2,
+                letterSpacing: 1.8,
               ),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 4),
             const Text(
               'AI-Powered Coin Collection Manager',
-              style: TextStyle(color: _sub, fontSize: 16),
+              style: TextStyle(color: Color(0xFF334155), fontSize: NumistaTheme.textLg),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 4),
             // SU-8: Visible non-affiliation disclaimer near logo
             const Text(
               'Independent platform — not affiliated with Numista.com',
-              style: TextStyle(color: Color(0xFF475569), fontSize: 13, fontWeight: FontWeight.w500),
+              style: TextStyle(color: Color(0xFF334155), fontSize: NumistaTheme.textLg, fontWeight: FontWeight.w500),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 12),
 
-            // SBA VetCert Trust Block (Option A — 2nd in reading order)
+            // SBA VetCert Trust Block (2nd in reading order)
             SbaVetCertTrustBlock(
               onAboutTap: () => _openPublicRoute('/about'),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 16),
 
             // Feature bullets
             ...const [
@@ -475,10 +458,10 @@ class _LoginScreenState extends State<LoginScreen>
                   const SizedBox(width: 14),
                   Expanded(
                     child: Padding(
-                      padding: const EdgeInsets.only(top: 8),
+                      padding: const EdgeInsets.only(top: 4),
                       child: Text(
                         f.$2,
-                        style: const TextStyle(color: _text, fontSize: 14, height: 1.4),
+                        style: const TextStyle(color: _text, fontSize: NumistaTheme.textLg, height: 1.35),
                       ),
                     ),
                   ),
@@ -486,7 +469,7 @@ class _LoginScreenState extends State<LoginScreen>
               ),
             )),
 
-            const SizedBox(height: 32),
+            const SizedBox(height: 24),
 
             // Stats strip
             Container(
@@ -513,7 +496,7 @@ class _LoginScreenState extends State<LoginScreen>
             const SizedBox(height: 10),
             const Text(
               'Coverage includes U.S. Mint reference catalogs plus AI recognition for world coins & slabs.',
-              style: TextStyle(color: _sub, fontSize: NumistaTheme.textBodySm, height: 1.35),
+              style: TextStyle(color: Color(0xFF334155), fontSize: NumistaTheme.textLg, height: 1.35),
             ),
           ],
         ),
@@ -522,7 +505,7 @@ class _LoginScreenState extends State<LoginScreen>
   }
 
   // ─── Auth Form ────────────────────────────────────────────────────────────
-  Widget _buildAuthForm() {
+  Widget _buildAuthForm({bool showNarrowMiniStats = false}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -541,18 +524,20 @@ class _LoginScreenState extends State<LoginScreen>
             indicatorSize: TabBarIndicatorSize.tab,
             labelColor: Colors.white,
             unselectedLabelColor: const Color(0xFF334155),
-            labelStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-            unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+            labelStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: NumistaTheme.textLg),
+            unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: NumistaTheme.textLg),
             labelPadding: const EdgeInsets.symmetric(horizontal: 8),
             dividerColor: Colors.transparent,
             tabs: const [
               Tab(
+                height: 48,
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   child: Text('Sign In', maxLines: 1),
                 ),
               ),
               Tab(
+                height: 48,
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   child: Text('Create Account', maxLines: 1),
@@ -561,54 +546,85 @@ class _LoginScreenState extends State<LoginScreen>
             ],
           ),
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 12),
 
         // Error / success banners
-        if (_error != null) ...[ _banner(_error!, isError: true), const SizedBox(height: 12) ],
-        if (_successMsg != null) ...[ _banner(_successMsg!, isError: false), const SizedBox(height: 12) ],
+        if (_error != null) ...[ _banner(_error!, isError: true), const SizedBox(height: 10) ],
+        if (_successMsg != null) ...[ _banner(_successMsg!, isError: false), const SizedBox(height: 10) ],
 
         // SU-7: Render only active tab so Create Account does not inherit PIN keypad height
         _tabCtrl.index == 0 ? _buildSignInTab() : _buildCreateTab(),
 
-        const SizedBox(height: 20),
+        const SizedBox(height: 8),
         SizedBox(width: double.infinity, child: _divider('or')),
-        const SizedBox(height: 20),
+        const SizedBox(height: 8),
 
-        // Google Sign-In
-        _googleButton(),
+        // Responsive secondary auth actions: Google + Explore Demo Vault side-by-side
+        // (stacks automatically on narrow widths < 340px or textScale > 1.35 for 200% zoom safety)
+        _buildSecondaryAuthActions(),
+
+        if (showNarrowMiniStats) ...[
+          const SizedBox(height: 16),
+          _buildNarrowMiniStats(),
+        ],
 
         const SizedBox(height: 16),
-        SizedBox(width: double.infinity, child: _divider('explore without an account')),
-        const SizedBox(height: 16),
-
-        // ── Single Primary Demo CTA (Zero-Write, Instant Load) ─────────
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              side: const BorderSide(color: Color(0xFF8C7355), width: 1.5),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              backgroundColor: const Color(0xFFFBF8F3),
-            ),
-            onPressed: _loading ? null : _browseDemo,
-            icon: const Icon(Icons.explore_outlined, size: 18, color: Color(0xFF8C7355)),
-            label: const Text(
-              'Explore Demo Vault',
-              style: TextStyle(
-                color: Color(0xFF8C7355),
-                fontSize: 14,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-        ),
-
-        const SizedBox(height: 24),
         NumistaPublicFooter(
           onAboutTap: () => _openPublicRoute('/about'),
+          compactOnFirstPage: true,
         ),
       ],
+    );
+  }
+
+  Widget _buildSecondaryAuthActions() {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+        final sideBySide = constraints.maxWidth >= 340 && textScale <= 1.35;
+        if (sideBySide) {
+          return Row(
+            children: [
+              Expanded(child: _googleButton()),
+              const SizedBox(width: 10),
+              Expanded(child: _demoButton()),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _googleButton(),
+            const SizedBox(height: 10),
+            _demoButton(),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildNarrowMiniStats() {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+      decoration: BoxDecoration(
+        color: _surface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: _border),
+      ),
+      child: const FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceAround,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _StatBadge(value: '274', label: 'U.S. Coin &\nNote Series'),
+            _StatDivider(),
+            _StatBadge(value: '3,202', label: 'Cataloged\nIssues'),
+            _StatDivider(),
+            _StatBadge(value: 'U.S. & World', label: 'AI Photo &\nSlabs'),
+          ],
+        ),
+      ),
     );
   }
 
@@ -626,12 +642,12 @@ class _LoginScreenState extends State<LoginScreen>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
           _label('Email Address'),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
           _textField(controller: _emailCtrl, hint: 'your@email.com', keyboardType: TextInputType.emailAddress, autofillHints: const [AutofillHints.username, AutofillHints.email]),
-          const SizedBox(height: 16),
+          const SizedBox(height: 10),
           // ── Credential label row ──────────────────────────────────────────
           _label(_usePasswordSignIn ? 'Password' : '6-Digit PIN'),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
           // ── Credential input — PIN or password ───────────────────────────
           if (_usePasswordSignIn)
             _passwordField(_pinCtrl, _pinSignInVisible,
@@ -695,26 +711,34 @@ class _LoginScreenState extends State<LoginScreen>
               ),
             ),
           ],
-          const SizedBox(height: 16),
+          const SizedBox(height: 6),
           // Forgot PIN / Reset link — visible in both PIN and password mode
           Center(
             child: SizedBox(
-              height: NumistaTheme.tapTarget,
+              height: 48,
               child: TextButton(
                 style: TextButton.styleFrom(
-                  minimumSize: const Size(double.infinity, NumistaTheme.tapTarget),
+                  minimumSize: const Size(double.infinity, 48),
                 ),
                 onPressed: () => setState(() { _showResetForm = true; _error = null; }),
-                child: Text(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
                     _usePasswordSignIn ? 'Forgot your password?' : 'Forgot your PIN?',
-                    style: const TextStyle(color: _grey, fontSize: NumistaTheme.textLg)),
+                    style: const TextStyle(color: Color(0xFF475569), fontSize: NumistaTheme.textLg),
+                  ),
+                ),
               ),
             ),
           ),
 
-          const SizedBox(height: 16),
-          _primaryButton(label: _loading ? 'Signing in…' : 'Sign In', onTap: _loading ? null : _signIn),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
+          _primaryButton(
+            key: const Key('login_sign_in_submit_button'),
+            label: _loading ? 'Signing in…' : 'Sign In',
+            onTap: _loading ? null : _signIn,
+          ),
+          const SizedBox(height: 8),
           // ── SU-4: Explicit Password / 6-Digit PIN segmented toggle ────────
           _buildAuthModeToggle(
             usePassword: _usePasswordSignIn,
@@ -730,14 +754,20 @@ class _LoginScreenState extends State<LoginScreen>
               _error = null;
             }),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
           // SU-3: Clear CTA for first-time visitors on Sign In tab
           Center(
             child: TextButton(
+              style: TextButton.styleFrom(
+                minimumSize: const Size(48, 48),
+              ),
               onPressed: () => setState(() => _tabCtrl.animateTo(1)),
-              child: const Text(
-                'New here? Create a free account',
-                style: TextStyle(color: _blue, fontSize: 14, fontWeight: FontWeight.w600),
+              child: const FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  'New here? Create a free account',
+                  style: TextStyle(color: Color(0xFF1D4F91), fontSize: NumistaTheme.textLg, fontWeight: FontWeight.w600),
+                ),
               ),
             ),
           ),
@@ -752,15 +782,15 @@ class _LoginScreenState extends State<LoginScreen>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
           _label('Your Name (optional)'),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
           _textField(controller: _nameCtrl, hint: 'e.g. Alex', keyboardType: TextInputType.name),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           _label('Email Address'),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
           _textField(controller: _emailCreateCtrl, hint: 'your@email.com', keyboardType: TextInputType.emailAddress, autofillHints: const [AutofillHints.username, AutofillHints.email]),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           _label(_usePasswordCreate ? 'Choose a Password' : 'Choose a 6-Digit PIN'),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
           _usePasswordCreate
               ? _passwordField(_pinCreateCtrl, _pinCreateVisible,
                   () => setState(() => _pinCreateVisible = !_pinCreateVisible))
@@ -772,7 +802,7 @@ class _LoginScreenState extends State<LoginScreen>
               padding: const EdgeInsets.only(top: 6),
               child: _strengthHint(_pinCreateCtrl.text),
             ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           // ── SU-4: Explicit Password / 6-Digit PIN segmented toggle ────────
           _buildAuthModeToggle(
             usePassword: _usePasswordCreate,
@@ -785,19 +815,19 @@ class _LoginScreenState extends State<LoginScreen>
               _error = null;
             }),
           ),
-          const SizedBox(height: 8),
-          // Terms of Use + Privacy Policy acceptance (SU-9: 44x44 minimum hit target)
+          const SizedBox(height: 6),
+          // Terms of Use + Privacy Policy acceptance (48x48 minimum hit target)
           InkWell(
             onTap: () => setState(() => _termsAccepted = !_termsAccepted),
             borderRadius: BorderRadius.circular(6),
             child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
+              padding: const EdgeInsets.symmetric(vertical: 2),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   SizedBox(
-                    width: 44,
-                    height: 44,
+                    width: 48,
+                    height: 48,
                     child: Checkbox(
                       value: _termsAccepted,
                       activeColor: _blue,
@@ -807,61 +837,64 @@ class _LoginScreenState extends State<LoginScreen>
                   const SizedBox(width: 4),
                   Expanded(
                     child: RichText(
-                        text: TextSpan(
-                          style: const TextStyle(color: _sub, fontSize: NumistaTheme.textBodySm, height: 1.4),
-                          children: [
-                            const TextSpan(text: 'I agree to the Numista.AI '),
-                            WidgetSpan(
-                              child: GestureDetector(
-                                onTap: () {
-                                  Navigator.of(context).push(
-                                    MaterialPageRoute(builder: (_) => const TermsScreen()),
-                                  );
-                                },
-                                child: const Text('Terms of Use',
-                                    style: TextStyle(color: _blue, fontSize: NumistaTheme.textBodySm,
-                                        decoration: TextDecoration.underline)),
-                              ),
+                      text: TextSpan(
+                        style: const TextStyle(color: Color(0xFF334155), fontSize: NumistaTheme.textLg, height: 1.35),
+                        children: [
+                          const TextSpan(text: 'I agree to the Numista.AI '),
+                          WidgetSpan(
+                            child: GestureDetector(
+                              onTap: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(builder: (_) => const TermsScreen()),
+                                );
+                              },
+                              child: const Text('Terms of Use',
+                                  style: TextStyle(color: Color(0xFF1D4F91), fontSize: NumistaTheme.textLg,
+                                      fontWeight: FontWeight.w600,
+                                      decoration: TextDecoration.underline)),
                             ),
-                            const TextSpan(text: ' and '),
-                            WidgetSpan(
-                              child: GestureDetector(
-                                onTap: () {
-                                  Navigator.of(context).push(
-                                    MaterialPageRoute(builder: (_) => const PrivacyScreen()),
-                                  );
-                                },
-                                child: const Text('Privacy Policy',
-                                    style: TextStyle(color: _blue, fontSize: NumistaTheme.textBodySm,
-                                        decoration: TextDecoration.underline)),
-                              ),
+                          ),
+                          const TextSpan(text: ' and '),
+                          WidgetSpan(
+                            child: GestureDetector(
+                              onTap: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(builder: (_) => const PrivacyScreen()),
+                                );
+                              },
+                              child: const Text('Privacy Policy',
+                                  style: TextStyle(color: Color(0xFF1D4F91), fontSize: NumistaTheme.textLg,
+                                      fontWeight: FontWeight.w600,
+                                      decoration: TextDecoration.underline)),
                             ),
-                            const TextSpan(text: '.'),
-                          ],
-                        ),
+                          ),
+                          const TextSpan(text: '.'),
+                        ],
                       ),
+                    ),
                   ),
                 ],
               ),
             ),
           ),
           const SizedBox(height: 8),
-          // SU-6: Vault explanation helper line
-          const Text(
-            'Your Vault is your private workspace for collections, valuations, and estate records.',
-            style: TextStyle(color: Color(0xFF475569), fontSize: 12, height: 1.35),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 10),
           _primaryButton(
+            key: const Key('login_create_account_submit_button'),
             label: _loading ? 'Setting up your vault...' : 'Create My Account and Vault',
             onTap: (_loading || !_termsAccepted) ? null : _createAccount,
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
+          // SU-6: Vault explanation helper line
+          const Text(
+            'Your Vault is your private workspace for collections, valuations, and estate records.',
+            style: TextStyle(color: Color(0xFF334155), fontSize: NumistaTheme.textLg, height: 1.3),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 6),
           if (!_termsAccepted)
             const Text(
               'Please accept the Terms of Use and Privacy Policy above to create your account.',
-              style: TextStyle(color: _grey, fontSize: NumistaTheme.textBodySm),
+              style: TextStyle(color: Color(0xFF475569), fontSize: NumistaTheme.textLg),
               textAlign: TextAlign.center,
             ),
         ],
@@ -899,13 +932,16 @@ class _LoginScreenState extends State<LoginScreen>
                           ? [BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 3)]
                           : null,
                     ),
-                    child: Text(
-                      'Password',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: usePassword ? FontWeight.w700 : FontWeight.w500,
-                        color: usePassword ? _text : const Color(0xFF475569),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        'Password',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: usePassword ? FontWeight.w700 : FontWeight.w500,
+                          color: usePassword ? _text : const Color(0xFF475569),
+                        ),
                       ),
                     ),
                   ),
@@ -924,13 +960,16 @@ class _LoginScreenState extends State<LoginScreen>
                           ? [BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 3)]
                           : null,
                     ),
-                    child: Text(
-                      '6-Digit PIN',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: !usePassword ? FontWeight.w700 : FontWeight.w500,
-                        color: !usePassword ? _text : const Color(0xFF475569),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        '6-Digit PIN',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: !usePassword ? FontWeight.w700 : FontWeight.w500,
+                          color: !usePassword ? _text : const Color(0xFF475569),
+                        ),
                       ),
                     ),
                   ),
@@ -958,19 +997,20 @@ class _LoginScreenState extends State<LoginScreen>
             style: TextStyle(color: _text, fontSize: 26, fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
         const Text("Enter your account email address. We'll send a PIN reset link from auth@numista.ai directly to your Inbox.",
-            style: TextStyle(color: _sub, fontSize: 14)),
-        const SizedBox(height: 32),
+            style: TextStyle(color: Color(0xFF334155), fontSize: NumistaTheme.textLg)),
+        const SizedBox(height: 24),
         if (_error != null) ...[ _banner(_error!, isError: true), const SizedBox(height: 16) ],
         if (_successMsg != null) ...[ _banner(_successMsg!, isError: false), const SizedBox(height: 16) ],
         _label('Email Address'),
         const SizedBox(height: 6),
         _textField(controller: _resetEmailCtrl, hint: 'your@email.com', keyboardType: TextInputType.emailAddress),
-        const SizedBox(height: 24),
+        const SizedBox(height: 20),
         _primaryButton(label: _loading ? 'Sending…' : 'Send PIN Reset Link', onTap: _loading ? null : _sendResetLink),
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
         TextButton(
+          style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
           onPressed: () => setState(() { _showResetForm = false; _error = null; _successMsg = null; }),
-          child: const Text('← Back to Sign In', style: TextStyle(color: _sub)),
+          child: const Text('← Back to Sign In', style: TextStyle(color: Color(0xFF1D4F91), fontSize: NumistaTheme.textLg)),
         ),
       ],
     );
@@ -1014,20 +1054,26 @@ class _LoginScreenState extends State<LoginScreen>
   }
 
   Widget _label(String text) => Text(text,
-      style: const TextStyle(color: _sub, fontSize: NumistaTheme.textBodySm, fontWeight: FontWeight.w600, letterSpacing: 0.5));
+      style: const TextStyle(
+        color: Color(0xFF334155),
+        fontSize: NumistaTheme.textLg,
+        fontWeight: FontWeight.w600,
+        height: 1.25,
+        letterSpacing: 0.3,
+      ));
 
   Widget _textField({required TextEditingController controller, required String hint, TextInputType? keyboardType, List<String>? autofillHints}) =>
       TextField(
         controller: controller,
         keyboardType: keyboardType,
         autofillHints: autofillHints,
-        style: const TextStyle(color: _text, fontSize: 14),
+        style: const TextStyle(color: _text, fontSize: NumistaTheme.textLg),
         decoration: InputDecoration(
           hintText: hint,
-          hintStyle: TextStyle(color: _grey.withAlpha(160), fontSize: 14),
+          hintStyle: TextStyle(color: _grey.withAlpha(180), fontSize: NumistaTheme.textLg),
           filled: true,
           fillColor: _inputBg,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
           border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: _border)),
           enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: _border)),
           focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Color(0xFF1D4F91), width: 2.0)),
@@ -1068,32 +1114,59 @@ class _LoginScreenState extends State<LoginScreen>
         ),
       );
 
-  Widget _primaryButton({required String label, required VoidCallback? onTap}) =>
+  Widget _primaryButton({Key? key, required String label, required VoidCallback? onTap}) =>
       ElevatedButton(
+        key: key,
         onPressed: onTap,
         style: ElevatedButton.styleFrom(
+          minimumSize: const Size(double.infinity, NumistaTheme.tapTargetLg),
           backgroundColor: _blue,
           foregroundColor: Colors.white,
           disabledBackgroundColor: _blue.withAlpha(100),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          padding: const EdgeInsets.symmetric(vertical: 16),
-          textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          textStyle: const TextStyle(fontSize: NumistaTheme.textLg, fontWeight: FontWeight.w700),
         ),
         child: _loading
             ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-            : Text(label),
+            : FittedBox(fit: BoxFit.scaleDown, child: Text(label, maxLines: 1)),
       );
 
   Widget _googleButton() => OutlinedButton.icon(
         onPressed: _loading ? null : _googleSignIn,
-        icon: const Text('G ', style: TextStyle(color: Color(0xFF4285F4), fontSize: 18, fontWeight: FontWeight.bold)),
-        label: const Text('Continue with Google'),
+        icon: const Text('G', style: TextStyle(color: Color(0xFF4285F4), fontSize: 18, fontWeight: FontWeight.bold)),
+        label: const FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text('Continue with Google', maxLines: 1),
+        ),
         style: OutlinedButton.styleFrom(
+          minimumSize: const Size(0, 50),
           foregroundColor: _text,
           side: const BorderSide(color: _border),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          padding: const EdgeInsets.symmetric(vertical: 14),
-          textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          textStyle: const TextStyle(fontSize: NumistaTheme.textLg, fontWeight: FontWeight.w600),
+        ),
+      );
+
+  Widget _demoButton() => OutlinedButton.icon(
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size(0, 50),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          side: const BorderSide(color: Color(0xFF8C7355), width: 1.5),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          backgroundColor: const Color(0xFFFBF8F3),
+          foregroundColor: const Color(0xFF8C7355),
+          textStyle: const TextStyle(
+            fontSize: NumistaTheme.textLg,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        onPressed: _loading ? null : _browseDemo,
+        icon: const Icon(Icons.explore_outlined, size: 18, color: Color(0xFF8C7355)),
+        label: const FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text('Explore Demo Vault', maxLines: 1),
         ),
       );
 
@@ -1130,13 +1203,13 @@ class _LoginScreenState extends State<LoginScreen>
         controller: ctrl,
         obscureText: !visible,
         autofillHints: const [AutofillHints.password],
-        style: const TextStyle(color: _text, fontSize: 14),
+        style: const TextStyle(color: _text, fontSize: NumistaTheme.textLg),
         decoration: InputDecoration(
           hintText: 'Min. 8 characters',
-          hintStyle: TextStyle(color: _grey.withAlpha(140), fontSize: 14),
+          hintStyle: TextStyle(color: _grey.withAlpha(180), fontSize: NumistaTheme.textLg),
           filled: true,
           fillColor: _inputBg,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
           border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: _border)),
           enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: _border)),
           focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: _blue, width: 1.5)),

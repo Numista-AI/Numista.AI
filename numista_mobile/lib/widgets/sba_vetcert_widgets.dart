@@ -107,9 +107,11 @@ class SbaVetCertTrustBlock extends StatelessWidget {
         final isActive = isWeb && state.isActive;
 
         if (!isActive) {
+          // S3-A (default): compact bordered W1 + About box with zero SBA icons/copy.
           return Container(
+            key: const Key('sba_vetcert_flag_off_w1_box'),
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
               color: Colors.white,
               border: Border.all(color: const Color(0xFFCBD5E1)),
@@ -126,7 +128,7 @@ class SbaVetCertTrustBlock extends StatelessWidget {
                     color: Color(0xFF0F172A),
                     fontSize: 18,
                     fontWeight: FontWeight.w600,
-                    height: 1.4,
+                    height: 1.35,
                   ),
                 ),
                 _AccessibleTextLink(
@@ -139,13 +141,15 @@ class SbaVetCertTrustBlock extends StatelessWidget {
         }
 
         final screenWidth = MediaQuery.sizeOf(context).width;
-        final double iconWidth = screenWidth >= 1280 ? 96 : 80;
-        final double iconHeight = screenWidth >= 1280 ? 120 : 100;
+        final isPhone = screenWidth < 600;
+        final double iconWidth = screenWidth >= 1280 ? 96 : (isPhone ? 64 : 80);
+        final double iconHeight = screenWidth >= 1280 ? 120 : (isPhone ? 80 : 100);
+        final textScale = MediaQuery.textScalerOf(context).scale(1.0);
 
         return Container(
           key: const Key('sba_vetcert_trust_block'),
           width: double.infinity,
-          padding: const EdgeInsets.all(16),
+          padding: isPhone ? const EdgeInsets.all(10) : const EdgeInsets.all(14),
           decoration: BoxDecoration(
             color: Colors.white,
             border: Border.all(color: const Color(0xFF1E3A8A), width: 1.5),
@@ -153,7 +157,7 @@ class SbaVetCertTrustBlock extends StatelessWidget {
           ),
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final stackVertical = constraints.maxWidth < 340;
+              final stackVertical = constraints.maxWidth < 290 || textScale > 1.35;
               final iconWidget = SbaVetCertIcon(
                 isSdvosb: false,
                 width: iconWidth,
@@ -161,6 +165,78 @@ class SbaVetCertTrustBlock extends StatelessWidget {
                 stateOverride: state,
                 isWebOverride: isWeb,
               );
+              final linksWidget = Wrap(
+                spacing: isPhone ? 8 : 12,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (state.showVerifyLink)
+                    _VerifyOnSbaLink(url: state.listingUrl),
+                  _AccessibleTextLink(
+                    label: 'About',
+                    onTap: onAboutTap,
+                  ),
+                ],
+              );
+
+              if (!stackVertical && isPhone) {
+                // Compact phone two-band layout inside the same white SBA card:
+                // Band 1: Unlinked 64x80 icon (16px clear space) beside W1 + W2-VO.
+                // Band 2: Full-width W5 directly below + Verify & About links.
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        iconWidget,
+                        const SizedBox(width: 6),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                SbaVetCertCopy.w1,
+                                style: TextStyle(
+                                  color: Color(0xFF0F172A),
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.3,
+                                ),
+                              ),
+                              SizedBox(height: 4),
+                              Text(
+                                SbaVetCertCopy.w2Vo,
+                                style: TextStyle(
+                                  color: Color(0xFF0F172A),
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.3,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      SbaVetCertCopy.w5,
+                      style: TextStyle(
+                        color: Color(0xFF1E293B),
+                        fontSize: 18,
+                        fontWeight: FontWeight.w400,
+                        height: 1.35,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    linksWidget,
+                  ],
+                );
+              }
+
               final copyWidget = Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
@@ -195,19 +271,7 @@ class SbaVetCertTrustBlock extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 12,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      if (state.showVerifyLink)
-                        _VerifyOnSbaLink(url: state.listingUrl),
-                      _AccessibleTextLink(
-                        label: 'About',
-                        onTap: onAboutTap,
-                      ),
-                    ],
-                  ),
+                  linksWidget,
                 ],
               );
 
@@ -238,12 +302,14 @@ class NumistaPublicFooter extends StatelessWidget {
   final VoidCallback? onAboutTap;
   final SbaVetCertState? stateOverride;
   final bool? isWebOverride;
+  final bool compactOnFirstPage;
 
   const NumistaPublicFooter({
     super.key,
     this.onAboutTap,
     this.stateOverride,
     this.isWebOverride,
+    this.compactOnFirstPage = false,
   });
 
   void _openRoute(BuildContext context, String route) {
@@ -327,7 +393,8 @@ class NumistaPublicFooter extends StatelessWidget {
                 ),
                 child: LayoutBuilder(
                   builder: (context, constraints) {
-                    final vertical = constraints.maxWidth < 360;
+                    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+                    final vertical = constraints.maxWidth < 360 || textScale > 1.35;
                     final icon = SbaVetCertIcon(
                       isSdvosb: false,
                       width: 80,
@@ -335,19 +402,23 @@ class NumistaPublicFooter extends StatelessWidget {
                       stateOverride: state,
                       isWebOverride: isWeb,
                     );
+                    // N3-A (default): First page shows compact icon + W5 only
+                    // (avoiding duplicate W2-VO/Verify); other pages show full footer.
                     final textCol = Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          SbaVetCertCopy.w2Vo,
-                          style: TextStyle(
-                            color: Color(0xFF0F172A),
-                            fontSize: 18,
-                            fontWeight: FontWeight.w600,
-                            height: 1.4,
+                        if (!compactOnFirstPage) ...[
+                          const Text(
+                            SbaVetCertCopy.w2Vo,
+                            style: TextStyle(
+                              color: Color(0xFF0F172A),
+                              fontSize: 18,
+                              fontWeight: FontWeight.w600,
+                              height: 1.4,
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 6),
+                          const SizedBox(height: 6),
+                        ],
                         const Text(
                           SbaVetCertCopy.w5,
                           style: TextStyle(
@@ -356,7 +427,7 @@ class NumistaPublicFooter extends StatelessWidget {
                             height: 1.45,
                           ),
                         ),
-                        if (state.showVerifyLink) ...[
+                        if (!compactOnFirstPage && state.showVerifyLink) ...[
                           const SizedBox(height: 8),
                           _VerifyOnSbaLink(url: state.listingUrl),
                         ],
@@ -510,7 +581,7 @@ class _VerifyOnSbaLink extends StatelessWidget {
                 child: Text(
                   SbaVetCertCopy.w3Label,
                   style: TextStyle(
-                    color: Color(0xFF1D4ED8),
+                    color: Color(0xFF1D4F91),
                     fontSize: 18,
                     fontWeight: FontWeight.w700,
                     decoration: TextDecoration.underline,
@@ -518,7 +589,7 @@ class _VerifyOnSbaLink extends StatelessWidget {
                 ),
               ),
               SizedBox(width: 6),
-              Icon(Icons.open_in_new, size: 18, color: Color(0xFF1D4ED8)),
+              Icon(Icons.open_in_new, size: 18, color: Color(0xFF1D4F91)),
             ],
           ),
         ),
@@ -546,7 +617,7 @@ class _AccessibleTextLink extends StatelessWidget {
             child: Text(
               label,
               style: const TextStyle(
-                color: Color(0xFF1D4ED8),
+                color: Color(0xFF1D4F91),
                 fontSize: 18,
                 fontWeight: FontWeight.w600,
                 decoration: TextDecoration.underline,

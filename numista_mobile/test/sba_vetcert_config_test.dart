@@ -96,6 +96,18 @@ void main() {
         isNull,
       );
       expect(
+        SbaVetCertConfig.validateSbaDirectListingUrl(
+          'https://search.certifications.sba.gov/profile/WRONG0000000/99999',
+        ),
+        isNull,
+      );
+      expect(
+        SbaVetCertConfig.validateSbaDirectListingUrl(
+          '${SbaVetCertCopy.w3DirectUrl}#frag',
+        ),
+        isNull,
+      );
+      expect(
         SbaVetCertConfig.validateSbaDirectListingUrl(SbaVetCertCopy.w3DirectUrl),
         equals(SbaVetCertCopy.w3DirectUrl),
       );
