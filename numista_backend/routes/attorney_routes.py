@@ -248,13 +248,14 @@ async def get_attorney_snapshot(
 
     # ── Step 1: Read coins ───────────────────────────────────────────────────
     try:
+        from services.item_state import is_inactive_item
         coins_snap = db.collection("users").document(uid).collection("coins").stream()
         coins = []
         total_value = 0.0
         for coin_doc in coins_snap:
             coin_data = coin_doc.to_dict() or {}
-            if coin_data.get("status") == "sold":
-                continue  # R3: Sold items are records, not inventory
+            if is_inactive_item(coin_data):
+                continue  # R3 / Fix 3b: Sold & voided items are not active inventory
             filtered = _filter_coin(coin_data)
             filtered["coin_id"] = coin_doc.id   # always include doc ID
             coins.append(filtered)

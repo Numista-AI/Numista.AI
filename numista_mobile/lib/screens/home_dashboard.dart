@@ -117,7 +117,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
             ? GuestSeedService.getDemoCoinsStream()
             : FirebaseFirestore.instance.collection(AuthService.coinsPath).snapshots();
     subCoins = coinsStream.listen((snap) {
-      coins = snap.docs.where((d) => !isSoldItem(d.data())).map((d) => {'id': d.id, ...d.data()}).toList();
+      coins = snap.docs.where((d) => !isInactiveCollectionItem(d.data())).map((d) => {'id': d.id, ...d.data()}).toList();
       coinsSeen = true;
       emitWhenComplete();
     }, onError: (e) => controller.addError(e));
@@ -126,7 +126,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
         ? FirebaseFirestore.instance.collection(AuthService.currencyPath).snapshots()
         : const Stream<QuerySnapshot<Map<String, dynamic>>>.empty();
     subCurrency = currencyStream.listen((snap) {
-      currency = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+      currency = snap.docs.where((d) => !isInactiveCollectionItem(d.data())).map((d) => {'id': d.id, ...d.data()}).toList();
       currencySeen = true;
       emitWhenComplete();
     }, onError: (e) => controller.addError(e));
@@ -135,7 +135,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
         ? FirebaseFirestore.instance.collection(AuthService.coinsPath.replaceAll('/coins', '/world_items')).snapshots()
         : const Stream<QuerySnapshot<Map<String, dynamic>>>.empty();
     subWorldItems = worldItemsStream.listen((snap) {
-      worldItems = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+      worldItems = snap.docs.where((d) => !isInactiveCollectionItem(d.data())).map((d) => {'id': d.id, ...d.data()}).toList();
       worldSeen = true;
       emitWhenComplete();
     }, onError: (e) => controller.addError(e));

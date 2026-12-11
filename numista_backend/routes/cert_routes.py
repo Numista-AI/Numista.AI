@@ -295,8 +295,9 @@ def check_cert_exists(
         matches = list(coins_ref.where("certNo", "==", clean_cert).limit(5).stream())
         if not matches:
             matches = list(coins_ref.where("cert_num", "==", clean_cert).limit(5).stream())
-        # A Sold item does not block saving the same cert again (e.g. bought back): ignore Sold docs.
-        matches = [m for m in matches if (m.to_dict() or {}).get("status") != "sold"]
+        # A Sold or voided item does not block saving the same cert again: ignore inactive docs.
+        from services.item_state import is_inactive_item
+        matches = [m for m in matches if not is_inactive_item(m.to_dict() or {})]
         if matches:
             existing_id = matches[0].id
     except Exception as e:
@@ -340,8 +341,9 @@ def cert_save(
         matches = list(coins_ref.where("certNo", "==", clean_cert).limit(5).stream())
         if not matches:
             matches = list(coins_ref.where("cert_num", "==", clean_cert).limit(5).stream())
-        # A Sold item does not block saving the same cert again (e.g. bought back): ignore Sold docs.
-        matches = [m for m in matches if (m.to_dict() or {}).get("status") != "sold"]
+        # A Sold or voided item does not block saving the same cert again: ignore inactive docs.
+        from services.item_state import is_inactive_item
+        matches = [m for m in matches if not is_inactive_item(m.to_dict() or {})]
         if matches:
             existing_id = matches[0].id
     except Exception as e:

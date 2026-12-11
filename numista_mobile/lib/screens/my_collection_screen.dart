@@ -1072,6 +1072,9 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
       final tStatus = m['transferStatus']?.toString() ?? '';
       if (tStatus == 'transferred') return false;
 
+      // Voided / undone items are never active collection rows (even if Show sold is enabled)
+      if (isVoidedItem(m)) return false;
+
       // Sold items (status == 'sold') are hidden unless "Show sold" is on
       if (isSoldItem(m) && !_showSold) return false;
 
@@ -1238,6 +1241,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
     final List<QueryDocumentSnapshot> visible = docs.where((doc) {
       final m = (doc.data() as Map<String, dynamic>?) ?? {};
       if (m.isEmpty) return false;
+      if (isVoidedItem(m)) return false;
       final tStatus = m['transferStatus']?.toString() ?? '';
       if (tStatus == 'transferred') return false;
       final itemType = m['item_type']?.toString().toLowerCase().trim() ?? '';
@@ -1748,7 +1752,9 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                         final usingTestDocs = widget.initialDocsForTest != null;
                         final coinsDocs = _cachedCoinsDocs.isNotEmpty ? _cachedCoinsDocs : (coinsSnap.data?.docs ?? []);
                         final currencyDocs = currencySnap.data?.docs ?? [];
-                        final worldDocs = worldSnap.data ?? [];
+                        final worldDocs = (worldSnap.data ?? [])
+                            .where((item) => !isInactiveCollectionItem(item.toFirestore()))
+                            .toList();
                         final countsReady = collectionCountsReady(
                           authResolved: usingTestDocs ||
                               GuestSeedService.isBrowseDemoMode ||
@@ -2387,7 +2393,9 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return Center(child: CircularProgressIndicator());
         }
-        final items = snapshot.data ?? [];
+        final items = (snapshot.data ?? [])
+            .where((item) => !isInactiveCollectionItem(item.toFirestore()))
+            .toList();
         final legacyOther = CollectionStatsService.visibleLegacyDocsForTab(
           'Non-Legal Tender',
           _cachedCoinsDocs.map((d) => d.data()).toList(),

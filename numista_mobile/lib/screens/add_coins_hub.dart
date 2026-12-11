@@ -567,7 +567,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
               await base.where('mint_mark', isNull: true).limit(5).get(),
             ]
           : [await base.where('mint_mark', isEqualTo: mint).limit(5).get()];
-      if (canonicalMatches.any((s) => s.docs.any((d) => !isSoldItem(d.data())))) return true;
+      if (canonicalMatches.any((s) => s.docs.any((d) => !isInactiveCollectionItem(d.data())))) return true;
 
       final legacyMatches = mint.isEmpty
           ? [
@@ -575,7 +575,7 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
               await base.where('Mint Mark', isNull: true).limit(5).get(),
             ]
           : [await base.where('Mint Mark', isEqualTo: mint).limit(5).get()];
-      return legacyMatches.any((s) => s.docs.any((d) => !isSoldItem(d.data())));
+      return legacyMatches.any((s) => s.docs.any((d) => !isInactiveCollectionItem(d.data())));
     } catch (_) {
       return false;
     }

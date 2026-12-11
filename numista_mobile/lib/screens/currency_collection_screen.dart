@@ -8,6 +8,7 @@ import '../services/guest_seed_service.dart';
 import '../services/currency_image_service.dart';
 import '../services/collection_stats_service.dart';
 import '../utils/collection_item_labels.dart';
+import '../utils/sold_item.dart';
 
 /// ─────────────────────────────────────────────────────────────────────────────
 ///  CurrencyCollectionScreen
@@ -145,6 +146,7 @@ class _CurrencyCollectionScreenState extends State<CurrencyCollectionScreen> {
           .listen((snap) {
         _currencyNotes = snap.docs
             .map((d) => {'id': d.id, '_storage': 'currency', ...d.data()})
+            .where((m) => !isVoidedItem(m))
             .toList();
         _currencySeen = true;
         _publishNotes();

@@ -207,6 +207,15 @@ EstateGateView estateGateView({
 // ─────────────────────────────────────────────────────────────────────────────
 class EstatePlanningScreen extends StatefulWidget {
   @visibleForTesting
+  static const List<String> tabLabels = [
+    'Trust Schedule A',
+    'Custody Transfers',
+    'Routine Spot-Checks',
+    'Audit Log & Basis',
+    'Generate Report',
+  ];
+
+  @visibleForTesting
   final Stream<Map<String, dynamic>>? tierStreamOverride;
   @visibleForTesting
   final String? userEmailOverride;
@@ -214,6 +223,12 @@ class EstatePlanningScreen extends StatefulWidget {
   final String? userUidOverride;
   @visibleForTesting
   final Future<bool> Function(String uid)? estateAccessFetcherOverride;
+  @visibleForTesting
+  final Stream<EstateProfile?> Function(String uid)? profileStreamOverride;
+  @visibleForTesting
+  final Future<int> Function(String uid)? coinCountLoaderOverride;
+  @visibleForTesting
+  final Future<List<EstateReportRecord>> Function(String uid)? reportHistoryLoaderOverride;
 
   const EstatePlanningScreen({
     super.key,
@@ -221,6 +236,9 @@ class EstatePlanningScreen extends StatefulWidget {
     this.userEmailOverride,
     this.userUidOverride,
     this.estateAccessFetcherOverride,
+    this.profileStreamOverride,
+    this.coinCountLoaderOverride,
+    this.reportHistoryLoaderOverride,
   });
 
   @override
@@ -266,7 +284,7 @@ class _EstatePlanningScreenState extends State<EstatePlanningScreen>
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 4, vsync: this);
+    _tabs = TabController(length: 5, vsync: this);
     _listenToTier();
     _checkServerEstateAccess();
   }
@@ -358,10 +376,19 @@ class _EstatePlanningScreenState extends State<EstatePlanningScreen>
                       ? TabBarView(
                           controller: _tabs,
                           children: [
-                            _ProfileTab(uid: _uid),
+                            _ProfileTab(
+                              uid: _uid,
+                              profileStreamOverride: widget.profileStreamOverride,
+                            ),
                             _CustodyTransfersTab(uid: _uid),
                             _SpotChecksTab(uid: _uid),
                             _DocumentRegisterTab(uid: _uid),
+                            _GenerateTab(
+                              uid: _uid,
+                              profileStreamOverride: widget.profileStreamOverride,
+                              coinCountLoaderOverride: widget.coinCountLoaderOverride,
+                              reportHistoryLoaderOverride: widget.reportHistoryLoaderOverride,
+                            ),
                           ],
                         )
                       : _PremiumGate(onUpgrade: _showUpgradeSheet),
@@ -616,6 +643,7 @@ class _EstatePlanningScreenState extends State<EstatePlanningScreen>
             ),
             TabBar(
               controller: _tabs,
+              isScrollable: true,
               indicatorColor: _kGold,
               indicatorWeight: 2,
               labelColor: _kGold,
@@ -631,6 +659,7 @@ class _EstatePlanningScreenState extends State<EstatePlanningScreen>
                 Tab(icon: Icon(Icons.handshake_outlined, size: 16), text: 'Custody Transfers'),
                 Tab(icon: Icon(Icons.verified_user_outlined, size: 16), text: 'Routine Spot-Checks'),
                 Tab(icon: Icon(Icons.receipt_long_outlined, size: 16), text: 'Audit Log & Basis'),
+                Tab(icon: Icon(Icons.picture_as_pdf_outlined, size: 16), text: 'Generate Report'),
               ],
             ),
           ],
@@ -645,7 +674,8 @@ class _EstatePlanningScreenState extends State<EstatePlanningScreen>
 // ─────────────────────────────────────────────────────────────────────────────
 class _ProfileTab extends StatefulWidget {
   final String uid;
-  const _ProfileTab({required this.uid});
+  final Stream<EstateProfile?> Function(String uid)? profileStreamOverride;
+  const _ProfileTab({required this.uid, this.profileStreamOverride});
 
   @override
   State<_ProfileTab> createState() => _ProfileTabState();
@@ -672,11 +702,20 @@ class _ProfileTabState extends State<_ProfileTab> {
   @override
   void initState() {
     super.initState();
-    _sub = EstateProfileService.watchProfile(widget.uid).listen((p) {
-      if (!mounted) return;
-      if (p != null) _applyProfile(p);
-      if (_loading) setState(() => _loading = false);
-    });
+    try {
+      final stream = widget.profileStreamOverride != null
+          ? widget.profileStreamOverride!(widget.uid)
+          : EstateProfileService.watchProfile(widget.uid);
+      _sub = stream.listen((p) {
+        if (!mounted) return;
+        if (p != null) _applyProfile(p);
+        if (_loading) setState(() => _loading = false);
+      }, onError: (_) {
+        if (mounted && _loading) setState(() => _loading = false);
+      });
+    } catch (_) {
+      _loading = false;
+    }
     // If stream takes time, show form quickly
     Future.delayed(const Duration(seconds: 1), () {
       if (mounted && _loading) setState(() => _loading = false);
@@ -1760,7 +1799,15 @@ class _DivisionTabState extends State<_DivisionTab> {
 // ─────────────────────────────────────────────────────────────────────────────
 class _GenerateTab extends StatefulWidget {
   final String uid;
-  const _GenerateTab({required this.uid});
+  final Stream<EstateProfile?> Function(String uid)? profileStreamOverride;
+  final Future<int> Function(String uid)? coinCountLoaderOverride;
+  final Future<List<EstateReportRecord>> Function(String uid)? reportHistoryLoaderOverride;
+  const _GenerateTab({
+    required this.uid,
+    this.profileStreamOverride,
+    this.coinCountLoaderOverride,
+    this.reportHistoryLoaderOverride,
+  });
 
   @override
   State<_GenerateTab> createState() => _GenerateTabState();
@@ -1795,14 +1842,23 @@ class _GenerateTabState extends State<_GenerateTab> {
   @override
   void initState() {
     super.initState();
-    _profileSub = EstateProfileService.watchProfile(widget.uid).listen((p) {
-      if (mounted) {
-        setState(() {
-          _profile = p;
-          _loadingProfile = false;
-        });
-      }
-    });
+    try {
+      final stream = widget.profileStreamOverride != null
+          ? widget.profileStreamOverride!(widget.uid)
+          : EstateProfileService.watchProfile(widget.uid);
+      _profileSub = stream.listen((p) {
+        if (mounted) {
+          setState(() {
+            _profile = p;
+            _loadingProfile = false;
+          });
+        }
+      }, onError: (_) {
+        if (mounted && _loadingProfile) setState(() => _loadingProfile = false);
+      });
+    } catch (_) {
+      _loadingProfile = false;
+    }
     _loadCoinCount();
     _loadHistory();
     Future.delayed(const Duration(seconds: 1), () {
@@ -1812,22 +1868,41 @@ class _GenerateTabState extends State<_GenerateTab> {
 
   Future<void> _loadCoinCount() async {
     if (widget.uid.isEmpty) return;
-    if (FirebaseAuth.instance.currentUser == null) return; // demo/signed-out guard — prevents Firestore 403
+    if (widget.coinCountLoaderOverride != null) {
+      final count = await widget.coinCountLoaderOverride!(widget.uid);
+      if (mounted) setState(() => _coinCount = count < 0 ? 0 : count);
+      return;
+    }
     try {
+      if (FirebaseAuth.instance.currentUser == null) return; // demo/signed-out guard — prevents Firestore 403
       final coinsCol = FirebaseFirestore.instance
           .collection('users')
           .doc(widget.uid)
           .collection('coins');
-      final totalSnap = await coinsCol.count().get();
-      final soldSnap = await coinsCol.where('status', isEqualTo: 'sold').count().get();
-      final activeCount = (totalSnap.count ?? 0) - (soldSnap.count ?? 0);
+      final snaps = await Future.wait([
+        coinsCol.count().get(),
+        coinsCol.where('status', isEqualTo: 'sold').count().get(),
+        coinsCol.where('status', isEqualTo: 'voided').count().get(),
+        coinsCol.where('status', isEqualTo: 'undone').count().get(),
+      ]);
+      final activeCount = (snaps[0].count ?? 0) -
+          (snaps[1].count ?? 0) -
+          (snaps[2].count ?? 0) -
+          (snaps[3].count ?? 0);
       if (mounted) setState(() => _coinCount = activeCount < 0 ? 0 : activeCount);
     } catch (_) {}
   }
 
   Future<void> _loadHistory() async {
     setState(() => _loadingHistory = true);
-    final history = await EstateReportService.getReportHistory(widget.uid);
+    List<EstateReportRecord> history = [];
+    try {
+      history = widget.reportHistoryLoaderOverride != null
+          ? await widget.reportHistoryLoaderOverride!(widget.uid)
+          : await EstateReportService.getReportHistory(widget.uid);
+    } catch (_) {
+      history = [];
+    }
     if (mounted) setState(() { _history = history; _loadingHistory = false; });
   }
 
@@ -4050,36 +4125,40 @@ class _EphemeralWizardDialogState extends State<_EphemeralWizardDialog> {
                 ),
               ),
               Divider(color: _kCardBorder(context), height: 20),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: Text('Cancel', style: TextStyle(color: _kTextSecondary(context))),
-                  ),
-                  const Spacer(),
-                  if (_step > 1)
-                    OutlinedButton(
-                      onPressed: _back,
-                      style: OutlinedButton.styleFrom(
-                        side: BorderSide(color: _kCardBorder(context)),
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: Text('Cancel', style: TextStyle(color: _kTextSecondary(context))),
+                    ),
+                    if (_step > 1)
+                      OutlinedButton(
+                        onPressed: _back,
+                        style: OutlinedButton.styleFrom(
+                          side: BorderSide(color: _kCardBorder(context)),
+                        ),
+                        child: Text('Back', style: TextStyle(color: _kTextPrimary(context))),
                       ),
-                      child: Text('Back', style: TextStyle(color: _kTextPrimary(context))),
-                    ),
-                  const SizedBox(width: 8),
-                  if (_step < 3)
-                    ElevatedButton(
-                      onPressed: _next,
-                      style: ElevatedButton.styleFrom(backgroundColor: _kGold),
-                      child: Text('Next', style: TextStyle(color: _kNavy(context), fontWeight: FontWeight.bold)),
-                    )
-                  else
-                    ElevatedButton(
-                      onPressed: _submit,
-                      style: ElevatedButton.styleFrom(backgroundColor: Color(0xFF10B981)),
-                      child: Text('Generate PDF', style: TextStyle(color: _kNavy(context), fontWeight: FontWeight.bold)),
-                    ),
-                ],
+                    if (_step < 3)
+                      ElevatedButton(
+                        onPressed: _next,
+                        style: ElevatedButton.styleFrom(backgroundColor: _kGold),
+                        child: Text('Next', style: TextStyle(color: _kNavy(context), fontWeight: FontWeight.bold)),
+                      )
+                    else
+                      ElevatedButton(
+                        onPressed: _submit,
+                        style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF10B981)),
+                        child: Text('Generate PDF', style: TextStyle(color: _kNavy(context), fontWeight: FontWeight.bold)),
+                      ),
+                  ],
+                ),
               ),
             ],
           ),

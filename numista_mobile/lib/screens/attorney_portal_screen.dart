@@ -150,7 +150,7 @@ class _AttorneyPortalScreenState extends State<AttorneyPortalScreen> {
             .get();
 
         coins = coinsSnap.docs
-            .where((d) => !isSoldItem(d.data()))
+            .where((d) => !isInactiveCollectionItem(d.data()))
             .map((d) => {'id': d.id, ...d.data()})
             .toList();
       }

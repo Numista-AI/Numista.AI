@@ -757,8 +757,14 @@ def initialize_estate_upgrade():
     uid = auth_user["primary_id"]
 
     try:
+        def _is_inactive(data: dict) -> bool:
+            st = str(data.get('status') or '').strip().lower()
+            return st in ('sold', 'voided', 'undone') or bool(
+                data.get('voided') is True or data.get('is_voided') is True or data.get('undone') is True
+            )
+
         coins_ref = db.collection('users').document(uid).collection('coins').stream()
-        coin_docs = [cd for cd in coins_ref if (cd.to_dict() or {}).get('status') != 'sold']  # R3
+        coin_docs = [cd for cd in coins_ref if not _is_inactive(cd.to_dict() or {})]  # R3 / Fix 3b
         total_coins = len(coin_docs)
         total_fmv = 0.0
 

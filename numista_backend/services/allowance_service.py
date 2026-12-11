@@ -32,7 +32,10 @@ def is_eligible_item(data: Dict[str, Any]) -> bool:
     """True when an item counts toward the Free item limit and can be locked."""
     if data.get("is_demo") is True or data.get("is_demo_cleared") is True:
         return False
-    if data.get("status") == "sold":
+    status = str(data.get("status") or "").strip().lower()
+    if status in ("sold", "voided", "undone"):
+        return False
+    if data.get("voided") is True or data.get("is_voided") is True or data.get("undone") is True:
         return False
     return True
 

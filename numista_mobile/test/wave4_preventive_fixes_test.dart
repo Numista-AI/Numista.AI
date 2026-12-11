@@ -1,12 +1,16 @@
-import 'package:flutter/widgets.dart';
+import 'dart:async';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:numista_ai/models/estate_models.dart';
 import 'package:numista_ai/screens/ai_chat_screen.dart';
 import 'package:numista_ai/screens/coin_detail_screen.dart';
 import 'package:numista_ai/screens/estate_planning_screen.dart';
+import 'package:numista_ai/services/collection_stats_service.dart';
 import 'package:numista_ai/services/melt_value_service.dart';
 import 'package:numista_ai/services/morgan_chat_context.dart';
 import 'package:numista_ai/services/portfolio_snapshot_service.dart';
 import 'package:numista_ai/utils/collection_valuation_label.dart';
+import 'package:numista_ai/utils/sold_item.dart';
 import 'package:numista_ai/widgets/collection_card_valuation_row.dart';
 import 'package:numista_ai/widgets/signed_storage_image.dart';
 
@@ -304,6 +308,154 @@ void main() {
         ),
         isFalse,
       );
+    });
+  });
+
+  group('Fix 3a — EstatePlanningScreen mounts Generate Report tab & _EphemeralWizardDialog', () {
+    testWidgets('mounts 5 tabs including Generate Report and opens _EphemeralWizardDialog', (tester) async {
+      tester.view.physicalSize = const Size(1280, 1800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final tierCtrl = StreamController<Map<String, dynamic>>.broadcast();
+      final profileCtrl = StreamController<EstateProfile?>.broadcast();
+      addTearDown(tierCtrl.close);
+      addTearDown(profileCtrl.close);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: EstatePlanningScreen(
+            tierStreamOverride: tierCtrl.stream,
+            userEmailOverride: 'grokbot@numista.ai',
+            userUidOverride: 'uid_grokbot',
+            estateAccessFetcherOverride: (_) async => true,
+            profileStreamOverride: (_) => profileCtrl.stream,
+            coinCountLoaderOverride: (_) async => 331,
+            reportHistoryLoaderOverride: (_) async => const [],
+          ),
+        ),
+      );
+
+      tierCtrl.add({'stripe_tier': 'estate', 'is_lifetime_family_estate': true});
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(EstatePlanningScreen.tabLabels.length, 5);
+      expect(find.text('Generate Report'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Generate Report'));
+      await tester.tap(find.text('Generate Report'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      profileCtrl.add(const EstateProfile(jurisdiction: 'NY'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+
+      final genBtn = find.text('Generate Estate Report');
+      final listScrollable = find.descendant(
+        of: find.byType(ListView),
+        matching: find.byType(Scrollable),
+      );
+      if (listScrollable.evaluate().isNotEmpty) {
+        await tester.scrollUntilVisible(genBtn, 250, scrollable: listScrollable.last);
+      }
+      expect(genBtn, findsOneWidget);
+      await tester.tap(genBtn);
+      await tester.pumpAndSettle();
+
+      // D12 _EphemeralWizardDialog opens at Step 1 of 3 ("Owner Identity")
+      expect(find.text('Step 1 of 3'), findsOneWidget);
+      expect(find.text('Owner Identity'), findsOneWidget);
+
+      // Synthetic owner name is blocked inline on Step 1; real legal name advances to Step 2 & Step 3 ("Generate PDF")
+      await tester.enterText(find.byType(TextFormField).first, 'John Doe');
+      await tester.tap(find.text('Next'));
+      await tester.pumpAndSettle();
+      expect(find.text('Step 1 of 3'), findsOneWidget);
+
+      // With no beneficiary aliases, _next() intentionally skips Step 2 and advances to Step 3 ("Executor & Counsel" + "Generate PDF")
+      await tester.enterText(find.byType(TextFormField).first, 'Arthur Collector');
+      await tester.tap(find.text('Next'));
+      await tester.pumpAndSettle();
+      expect(find.text('Step 3 of 3'), findsOneWidget);
+      expect(find.text('Executor & Counsel'), findsOneWidget);
+      expect(find.text('Generate PDF'), findsOneWidget);
+
+      await tester.tap(find.text('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Step 1 of 3'), findsOneWidget);
+    });
+  });
+
+  group('Fix 3b — Voided & undone items excluded from counts, totals, and Morgan', () {
+    test('isVoidedItem and isInactiveCollectionItem identify voided/undone variants without false positives', () {
+      expect(isVoidedItem({'status': 'voided', 'Program/Series': 'FT-TEST 1899 Morgan Dollar CC'}), isTrue);
+      expect(isVoidedItem({'status': 'undone'}), isTrue);
+      expect(isVoidedItem({'status': 'VOIDED'}), isTrue);
+      expect(isVoidedItem({'voided': true}), isTrue);
+      expect(isVoidedItem({'is_voided': true}), isTrue);
+      expect(isVoidedItem({'undone': true}), isTrue);
+
+      expect(isVoidedItem({'status': 'sold'}), isFalse);
+      expect(isInactiveCollectionItem({'status': 'sold'}), isTrue);
+      expect(isInactiveCollectionItem({'status': 'voided'}), isTrue);
+      expect(isInactiveCollectionItem({'status': 'staged'}), isFalse);
+      expect(isInactiveCollectionItem({'status': 'pending'}), isFalse);
+      expect(isInactiveCollectionItem({}), isFalse);
+    });
+
+    test('CollectionStatsService & MorganChatContextService exclude voided and undone items', () async {
+      final sampleCoins = [
+        {'id': 'c1', 'Year': '1921', 'Denomination': 'Dollar', 'Program/Series': 'Morgan Dollar', 'cpgRetail': 45.0},
+        {'id': 'c2', 'Year': '2026', 'Denomination': 'Cent', 'Program/Series': 'Lincoln Cent', 'cpgRetail': 0.20},
+        // Exact FT-TEST undone Quick-Add voided item from P28_SMOKE_WAVE4_d746c1a7_FAIL:
+        {
+          'id': '7YqFYwXb0UQal3Bm3n1b',
+          'Program/Series': 'FT-TEST 1899 Morgan Dollar CC',
+          'status': 'voided',
+          'cpg_retail': 0,
+          'estimated_value': 0,
+          'valuation_source': 'inventory_quick_add_pending',
+        },
+        {'id': 'v2', 'Program/Series': 'Undone Test Coin', 'status': 'undone', 'cpgRetail': 999.0},
+      ];
+
+      final counts = CollectionStatsService.computeUnifiedCounts(
+        coinsDocs: sampleCoins,
+        currencyDocs: [
+          {'id': 'n1', 'Denomination': r'$1 Note'},
+          {'id': 'n_void', 'Denomination': r'$5 Note', 'status': 'voided'},
+        ],
+        worldDocsCount: 2,
+      );
+      expect(counts.ownedCoinLots, 2);
+      expect(counts.currencyCount, 1);
+      expect(counts.otherItemsCount, 2);
+      expect(counts.totalOwnedItems, 5);
+
+      expect(CollectionStatsService.isExcludedFromOwnedTotals({'status': 'voided'}), isTrue);
+      expect(CollectionStatsService.isExcludedFromOwnedTotals({'status': 'undone'}), isTrue);
+
+      final totals = CollectionStatsService.computeTotals(
+        coinsDocs: sampleCoins,
+        currencyDocs: const [],
+        worldItems: const [],
+      );
+      expect(totals.coins.itemCount, 2);
+      expect(totals.coins.portfolioValue, closeTo(45.20, 0.001));
+
+      final ctx = await MorganChatContextService.load(
+        overrideUserName: 'Grok',
+        collectionFetcher: (path) async {
+          if (path.endsWith('coins')) return sampleCoins;
+          return [];
+        },
+        valuationStateFetcher: () async => null,
+      );
+      expect(ctx.ownedCoinLots, 2);
+      expect(ctx.systemPrompt, isNot(contains('FT-TEST 1899 Morgan Dollar CC')));
+      expect(ctx.systemPrompt, isNot(contains('Undone Test Coin')));
     });
   });
 }

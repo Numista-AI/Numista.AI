@@ -144,7 +144,7 @@ from routes.morgan_routes import (
     execute_morgan_web_lookup,
 )
 from routes.analytics_routes import analytics_router
-from services.item_state import is_sold_item, unsold_docs
+from services.item_state import is_inactive_item, is_sold_item, unsold_docs
 from routes.catalog_routes import public_router as catalog_public_router, write_router as catalog_write_router
 from routes.deps import (
     get_current_user,
@@ -10312,9 +10312,9 @@ def checklist_add_coins(req: ChecklistAddRequest, _user: dict = Depends(get_curr
                 .where('program_id', '==', req.program_id)
                 .where('Year', '==', slot.year)
             )
-            # A Sold item does not make a new copy a duplicate: over-fetch, then ignore Sold docs.
+            # A Sold or voided item does not make a new copy a duplicate: over-fetch, then ignore inactive docs.
             existing = [e for e in query_docs_by_mint_mark(base_q, slot.mint_mark, limit=5)
-                        if not is_sold_item(e.to_dict() or {})]
+                        if not is_inactive_item(e.to_dict() or {})]
             if existing:
                 duplicate_warning = True
                 break

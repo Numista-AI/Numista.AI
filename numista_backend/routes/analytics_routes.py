@@ -21,6 +21,7 @@ from routes.deps import (
     MODEL_FLASH,
     check_and_increment_dual_rate_cap,
 )
+from services.item_state import is_inactive_item
 from services.analytics_tools import (
     build_vault_snapshot,
     find_duplicates,
@@ -59,7 +60,7 @@ class MorganAnalyticsResponse(BaseModel):
 def _load_vault_snapshot(uid: str, advanced_mode: bool) -> List[Dict[str, Any]]:
     """Single-read vault fetch per Morgan Analytics turn."""
     docs_iter = db.collection("users").document(uid).collection("coins").stream()
-    raw_docs = [(doc.id, doc.to_dict() or {}) for doc in docs_iter if (doc.to_dict() or {}).get("status") != "sold"]  # R3
+    raw_docs = [(doc.id, doc.to_dict() or {}) for doc in docs_iter if not is_inactive_item(doc.to_dict() or {})]  # R3 / Fix 3b
     return build_vault_snapshot(raw_docs, advanced_mode=advanced_mode)
 
 

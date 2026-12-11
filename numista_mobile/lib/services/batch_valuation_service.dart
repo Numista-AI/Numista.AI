@@ -504,7 +504,7 @@ class BatchValuationService {
     DateTime? now,
     Duration recentWindow = recentValuationWindow,
   }) {
-    if (isSoldItem(data)) return true; // R3: never re-value Sold items
+    if (isInactiveCollectionItem(data)) return true; // R3 / Fix 3b: never re-value Sold or Voided items
     if (data['is_demo'] == true) return true;
     if (data['is_supply'] == true ||
         data['item_type']?.toString().trim().toLowerCase() == 'supply') {
@@ -862,7 +862,7 @@ class BatchValuationService {
     final currencyRef = FirebaseFirestore.instance.collection(AuthService.currencyPath);
 
     final coinsSnap = await coinsRef.get();
-    final unsoldCoins = coinsSnap.docs.where((d) => !isSoldItem(d.data())).toList();
+    final unsoldCoins = coinsSnap.docs.where((d) => !isInactiveCollectionItem(d.data())).toList();
     final List<ValuationTask> tasks = [];
 
     for (final doc in unsoldCoins) {
@@ -871,7 +871,7 @@ class BatchValuationService {
     }
 
     final currencySnap = await currencyRef.get();
-    final unsoldCurrency = currencySnap.docs.where((d) => !isSoldItem(d.data())).toList();
+    final unsoldCurrency = currencySnap.docs.where((d) => !isInactiveCollectionItem(d.data())).toList();
     for (final doc in unsoldCurrency) {
       final task = buildCurrencyTask(doc.id, doc.data(), now: nowUtc);
       if (task != null) tasks.add(task);

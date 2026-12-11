@@ -24,6 +24,7 @@ import 'http_auth_client.dart';
 import '../constants.dart';
 import 'auth_service.dart';
 import 'guest_seed_service.dart';
+import '../utils/sold_item.dart';
 
 // ── Data Models ───────────────────────────────────────────────────────────────
 
@@ -519,6 +520,7 @@ class WorldItemService {
         .orderBy('created_at', descending: true)
         .snapshots()
         .map((snap) => snap.docs
+            .where((doc) => !isVoidedItem(doc.data()))
             .map((doc) => WorldItem.fromFirestore(doc))
             .toList())
         .asBroadcastStream();

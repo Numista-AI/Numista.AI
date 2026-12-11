@@ -76,7 +76,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 final data = d.data();
                 final itemType =
                     (data['item_type'] ?? '').toString().toLowerCase().trim();
-                return data['is_supply'] != true && itemType != 'supply' && !isSoldItem(data);
+                return data['is_supply'] != true &&
+                    itemType != 'supply' &&
+                    !isInactiveCollectionItem(data);
               })
               .map((d) => CoinModel.fromMap(d.data(), d.id))
               .toList();

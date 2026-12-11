@@ -155,7 +155,7 @@ class _BaseLayoutState extends State<BaseLayout> {
       return snap.docs
           .where((d) {
             final data = d.data();
-            if (isSoldItem(data)) return false; // R3: Sold items excluded from active search
+            if (isInactiveCollectionItem(data)) return false; // R3 / Fix 3b: Sold & voided excluded from active search
             final denom   = (data['Denomination']   ?? '').toString().toLowerCase();
             final year    = (data['Year']            ?? '').toString().toLowerCase();
             final series  = (data['Program/Series']  ?? '').toString().toLowerCase();

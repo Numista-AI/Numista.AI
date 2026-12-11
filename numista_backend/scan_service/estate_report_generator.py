@@ -123,8 +123,14 @@ def fetch_coins(db: firestore.Client, uid: str) -> tuple[list[dict], list[dict]]
     Each row carries '_doc_id' = row['coin_id'] for estate override matching.
     """
     try:
+        def _is_inactive(data: dict) -> bool:
+            st = str(data.get('status') or '').strip().lower()
+            return st in ('sold', 'voided', 'undone') or bool(
+                data.get('voided') is True or data.get('is_voided') is True or data.get('undone') is True
+            )
+
         docs = (d for d in db.collection('users').document(uid).collection('coins').stream()
-                if (d.to_dict() or {}).get('status') != 'sold')  # R3: Sold items are listed from the sold archive
+                if not _is_inactive(d.to_dict() or {}))  # R3 / Fix 3b: Sold & voided excluded
         inventory, stats = expand_collection_inventory(docs, include_financial=True)
 
         # Stamp _doc_id on every row (gate 2: grouping keys on _doc_id)
