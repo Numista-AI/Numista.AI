@@ -21,7 +21,7 @@ import logging
 import re
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from config import GEMINI_HYDROGEN_MODEL, GEMINI_NEON_MODEL, gemini4_thinking_config
 from routes.valuation_routes import (
@@ -124,6 +124,66 @@ class CoinValueQuery(BaseModel):
     side_visible: Literal["obverse", "reverse", "both", "unknown"] = "unknown"
     user_message: str = ""
     uses_prior_coin_context: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_gemini_payload(cls, data: Any) -> Any:
+        """Coerce raw Gemini JSON scalars (e.g. int year=2025) and nulls into field defaults."""
+        if not isinstance(data, dict):
+            return data
+        out = dict(data)
+        str_fields = (
+            "year",
+            "denomination",
+            "mint_mark",
+            "program_series",
+            "theme_subject",
+            "grade",
+            "grading_service",
+            "designation",
+            "cert_number",
+            "condition",
+            "metal_content",
+            "user_message",
+        )
+        bool_fields = (
+            "has_cac",
+            "is_slabbed",
+            "is_silver",
+            "is_gold",
+            "uses_prior_coin_context",
+        )
+        for field in str_fields:
+            if field in out:
+                v = out[field]
+                if v is None or isinstance(v, bool):
+                    out[field] = ""
+                elif isinstance(v, float) and v.is_integer():
+                    out[field] = str(int(v))
+                elif isinstance(v, (int, float)):
+                    out[field] = str(v)
+                elif isinstance(v, str):
+                    s = v.strip()
+                    out[field] = "" if s.lower() in {"none", "null", "n/a"} else s
+                else:
+                    out[field] = str(v).strip()
+        for field in bool_fields:
+            if field in out:
+                v = out[field]
+                if v is None:
+                    out[field] = False
+                elif isinstance(v, bool):
+                    out[field] = v
+                elif isinstance(v, (int, float)):
+                    out[field] = bool(v)
+                elif isinstance(v, str):
+                    out[field] = v.strip().lower() in {"true", "1", "yes"}
+                else:
+                    out[field] = bool(v)
+        if "side_visible" in out:
+            sv = str(out["side_visible"] or "").strip().lower()
+            out["side_visible"] = sv if sv in ("obverse", "reverse", "both", "unknown") else "unknown"
+        return out
 
 
 def infer_precious_metal_spec(

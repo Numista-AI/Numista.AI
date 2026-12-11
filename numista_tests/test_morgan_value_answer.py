@@ -805,3 +805,125 @@ def test_t18_gem_advisories_single_point_band_and_real_spend_guard(monkeypatch, 
     res_dis = spend_guard.check_ai_spend_allowed(_FakeFirestore(), route="/test", now_utc=fixed_now)
     assert res_dis["disabled"] is True
     assert "event=GEMINI_SPEND_GUARD_DISABLED" in caplog.text
+
+
+# T19: Live Gemini int/null JSON normalization in CoinValueQuery across E1 and E2
+def test_t19_coin_value_query_normalizes_gemini_int_and_null_payloads(monkeypatch):
+    import services.morgan_valuation_service as mvs
+
+    _stub_gs(monkeypatch)
+    fake_db = _FakeFirestore()
+    monkeypatch.setattr(morgan_routes, "db", fake_db)
+    monkeypatch.setattr(mvs, "check_ai_spend_allowed", lambda *a, **kw: {"allowed": True})
+    monkeypatch.setattr(mvs, "record_ai_spend", lambda *a, **kw: {"recorded": True})
+
+    # (a) Direct model normalization against integer year + None/null/bool fields
+    q = CoinValueQuery(
+        year=2025,
+        denomination="Dollar",
+        mint_mark=None,
+        program_series="American Silver Eagle",
+        theme_subject=None,
+        grade="MS70",
+        grading_service="null",
+        has_cac=None,
+        designation=None,
+        is_slabbed=None,
+        condition=None,
+        metal_content=None,
+        is_silver="true",
+        is_gold=None,
+        side_visible=None,
+        uses_prior_coin_context=None,
+    )
+    assert q.year == "2025"
+    assert q.mint_mark == ""
+    assert q.theme_subject == ""
+    assert q.grading_service == ""
+    assert q.has_cac is False
+    assert q.designation == ""
+    assert q.is_slabbed is False
+    assert q.condition == ""
+    assert q.is_silver is True
+    assert q.is_gold is False
+    assert q.side_visible == "unknown"
+    assert q.uses_prior_coin_context is False
+
+    # Mock live Gemini returning integer year + JSON nulls for optional fields
+    ase_resp = MagicMock()
+    ase_resp.text = json.dumps({
+        "year": 2025,
+        "denomination": "Dollar",
+        "mint_mark": None,
+        "program_series": "American Silver Eagle",
+        "theme_subject": None,
+        "grade": "MS70",
+        "grading_service": None,
+        "has_cac": None,
+        "designation": None,
+        "is_slabbed": None,
+        "condition": None,
+        "metal_content": "99.9% Silver",
+        "is_silver": True,
+        "is_gold": False,
+        "uses_prior_coin_context": False,
+    })
+    ase_resp.usage_metadata = MagicMock(prompt_token_count=42, candidates_token_count=28)
+
+    raw_franklin_resp = MagicMock()
+    raw_franklin_resp.text = json.dumps({
+        "year": 1949,
+        "denomination": "Half Dollar",
+        "mint_mark": "D",
+        "program_series": "Franklin Half Dollars",
+        "theme_subject": None,
+        "grade": None,
+        "grading_service": None,
+        "has_cac": None,
+        "designation": None,
+        "is_slabbed": None,
+        "condition": None,
+        "metal_content": "90% Silver",
+        "is_silver": True,
+        "is_gold": None,
+        "uses_prior_coin_context": None,
+    })
+    raw_franklin_resp.usage_metadata = MagicMock(prompt_token_count=40, candidates_token_count=25)
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = [ase_resp, ase_resp, raw_franklin_resp]
+    monkeypatch.setattr(morgan_routes, "genai_client", mock_client)
+
+    # (b) Signed-out E1 (/api/public/morgan/value_preview)
+    r_pub = client.post(
+        "/api/public/morgan/value_preview",
+        json={"query": "What is a 2025 American Silver Eagle MS70 worth?"},
+        headers={"X-Forwarded-For": "203.0.113.77"},
+    )
+    assert r_pub.status_code == 200
+    d_pub = r_pub.json()
+    assert d_pub["is_signed_out_preview"] is True
+    assert d_pub["valuations"][0]["status"] == "valued"
+    assert d_pub["valuations"][0]["collector_value"]["low_usd"] == 135.0
+    assert d_pub["valuations"][0]["melt_value"]["troy_oz"] == 1.0
+
+    # (c)(i) Signed-in stated-grade (/api/morgan/copilot)
+    r_copilot_ase = client.post(
+        "/api/morgan/copilot",
+        json={"query": "What is a 2025 American Silver Eagle MS70 worth?"},
+    )
+    assert r_copilot_ase.status_code == 200
+    d_ase = r_copilot_ase.json()
+    assert d_ase["valuations"][0]["status"] == "valued"
+    assert d_ase["valuations"][0]["collector_value"]["low_usd"] == 135.0
+
+    # (c)(ii) Signed-in raw coin E2 (/api/morgan/copilot -> needs_condition + melt)
+    r_copilot_raw = client.post(
+        "/api/morgan/copilot",
+        json={"query": "how much is a 1949-D Franklin half worth"},
+    )
+    assert r_copilot_raw.status_code == 200
+    d_raw = r_copilot_raw.json()
+    assert d_raw["valuations"][0]["status"] == "needs_condition"
+    assert d_raw["valuations"][0]["collector_value"] is None
+    assert d_raw["valuations"][0]["melt_value"]["troy_oz"] == 0.36169
