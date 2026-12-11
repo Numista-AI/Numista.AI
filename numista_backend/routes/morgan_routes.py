@@ -930,6 +930,9 @@ async def api_morgan_copilot(
             safe_ctx = wrap_user_data(payload.collection_context or "")
             system_instruction = (
                 "You are Morgan, a patient, plain-English numismatic Co-Pilot inside Numista.AI. "
+                "When referring to a coin without a stamped mint mark, display 'NMM (P)' for confirmed "
+                "Philadelphia strikes (or 'NMM (W)', 'NMM (S)', etc. only when confirmed by source data, "
+                "and 'NMM' alone if unknown — never guess). "
                 "Respond with JSON: {\"response\": str, \"actions\": list}. "
                 "Never suggest more than 3 actions. Allowed actions: "
                 f"{[a.value for a in MorganAllowedActionId]}. "

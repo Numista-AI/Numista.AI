@@ -227,37 +227,49 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
         return sa.whereType<String>().join(' ').toLowerCase();
       }
 
-      // Pass 1: Direct substring matches across metadata + search_aliases (Wave 2 Component D)
-      final directMatches = filtered.where((item) {
+      bool matchesCatalogItem(Map<String, dynamic> item, {required bool directOnly}) {
         final name = (item['name'] as String? ?? '').toLowerCase();
         final series = (item['series'] as String? ?? '').toLowerCase();
         final denom = (item['denomination'] as String? ?? '').toLowerCase();
         final nac = (item['nac_code'] as String? ?? '').toLowerCase();
         final yearStr = item['year']?.toString() ?? '';
         final aliases = aliasesJoined(item);
-        return name.contains(q) ||
-            series.contains(q) ||
-            denom.contains(q) ||
-            nac.contains(q) ||
-            yearStr.contains(q) ||
-            aliases.contains(q);
-      }).toList();
+        final facility = MintHelpers.readMintFacility(item);
+        final displayMark = formatCatalogMintMarkDisplay(item) ?? '';
+        final mintTokens = catalogMintSearchTokens(item);
+
+        if (directOnly) {
+          final fields = [name, series, denom, nac, yearStr, aliases, facility, displayMark];
+          if (q.length == 1 && {'p', 'd', 's', 'o', 'w', 'c', 'm'}.contains(q)) {
+            return mintTokens.contains(q);
+          }
+          if (mintTokens.contains(q)) return true;
+          return fields.any((f) => f.toLowerCase().contains(q));
+        }
+
+        return MintHelpers.matchesMintAwareSearch(
+          q,
+          [name, series, denom, nac, yearStr, aliases, facility, displayMark],
+          mint: facility,
+          mintMark: MintHelpers.readMintMark(item),
+          knownNoMintMark: item['mint_mark_on_coin'] == false ||
+              displayMark.startsWith('NMM'),
+          extraMintTokens: mintTokens,
+        );
+      }
+
+      // Pass 1: Direct phrase/token matches across metadata + search_aliases + mint display
+      final directMatches = filtered
+          .where((item) => matchesCatalogItem(item, directOnly: true))
+          .toList();
 
       if (directMatches.isNotEmpty) {
         result = directMatches;
       } else {
-        // Pass 2: Multi-token fallback across combined metadata + search_aliases haystack
-        final tokens = q.split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
-        result = filtered.where((item) {
-          final name = (item['name'] as String? ?? '').toLowerCase();
-          final series = (item['series'] as String? ?? '').toLowerCase();
-          final denom = (item['denomination'] as String? ?? '').toLowerCase();
-          final nac = (item['nac_code'] as String? ?? '').toLowerCase();
-          final yearStr = item['year']?.toString() ?? '';
-          final aliases = aliasesJoined(item);
-          final haystack = '$name $series $denom $nac $yearStr $aliases';
-          return tokens.every((token) => haystack.contains(token));
-        }).toList();
+        // Pass 2: Multi-token fallback across combined metadata + mint-aware tokens
+        result = filtered
+            .where((item) => matchesCatalogItem(item, directOnly: false))
+            .toList();
       }
     }
     return result;
@@ -2183,6 +2195,70 @@ const Map<String, String> _kFacToMintMarkCode = <String, String>{
   'PH': 'M',
 };
 
+const Map<String, String> _kFacToNmmDisplay = <String, String>{
+  'P': 'NMM (P)',
+  'D': 'NMM (D)',
+  'S': 'NMM (S)',
+  'O': 'NMM (O)',
+  'CC': 'NMM (CC)',
+  'W': 'NMM (W)',
+  'C': 'NMM (C)',
+  'DD': 'NMM (D - Dahlonega)',
+  'PH': 'NMM (M - Manila)',
+};
+
+String _formatCatalogNmmDisplay(Map<String, dynamic> item) {
+  final fac = _extractCatalogFacCode(item);
+  final fromFac = _kFacToNmmDisplay[fac];
+  if (fromFac != null) return fromFac;
+  final rawFacility = MintHelpers.readMintFacility(item);
+  final fromText = MintHelpers.trustedNmmLabelForFacility(rawFacility);
+  if (fromText != null) return fromText;
+  return 'NMM';
+}
+
+Set<String> catalogMintSearchTokens(Map<String, dynamic> item) {
+  final tokens = <String>{};
+  final rawFacility = MintHelpers.readMintFacility(item);
+  final fac = _extractCatalogFacCode(item);
+  final display = formatCatalogMintMarkDisplay(item);
+  if (display == null) {
+    if (rawFacility.isNotEmpty) {
+      tokens.add(rawFacility.toLowerCase());
+    }
+    return tokens;
+  }
+  final lowDisp = display.toLowerCase();
+  tokens.add(lowDisp);
+  if (lowDisp.startsWith('nmm')) {
+    tokens.addAll({'nmm', 'no mint mark'});
+    final facDisplay = _kFacToNmmDisplay[fac] ??
+        MintHelpers.trustedNmmLabelForFacility(rawFacility);
+    if (facDisplay != null) {
+      final parenMatch = RegExp(r'\(([a-z]+)(?:\s*-|\))').firstMatch(facDisplay.toLowerCase());
+      if (parenMatch != null) {
+        final code = parenMatch.group(1)!;
+        tokens.addAll({code, '($code)'});
+      }
+      if (rawFacility.isNotEmpty) {
+        tokens.add(rawFacility.toLowerCase());
+        if (rawFacility.toLowerCase().contains('philadelphia')) tokens.add('philadelphia');
+        if (rawFacility.toLowerCase().contains('west point')) tokens.addAll({'west point', 'west', 'point'});
+        if (rawFacility.toLowerCase().contains('san francisco')) tokens.addAll({'san francisco', 'san', 'francisco'});
+        if (rawFacility.toLowerCase().contains('denver')) tokens.add('denver');
+        if (rawFacility.toLowerCase().contains('manila')) tokens.add('manila');
+      }
+    }
+  } else {
+    final code = _kFacToMintMarkCode[fac]?.toLowerCase() ?? lowDisp;
+    tokens.addAll({code, '($code)'});
+    if (rawFacility.isNotEmpty) {
+      tokens.add(rawFacility.toLowerCase());
+    }
+  }
+  return tokens;
+}
+
 String _extractCatalogFacCode(Map<String, dynamic> item) {
   final nac = (item['nac_code'] as String? ?? '').trim().toUpperCase();
   final parts = nac.split('.');
@@ -2249,13 +2325,14 @@ String? formatCatalogMintMarkDisplay(Map<String, dynamic> item) {
     return explicit;
   }
 
-  // P2: unknown (null) -> row hidden, never 'No Mint Mark'.
+  // P2: unknown (null) -> row hidden, never NMM.
   final mm = item['mint_mark_on_coin'];
   if (mm == null) return null;
 
-  // P3: explicit no mint mark on coin.
+  // P3: explicit no mint mark on coin -> facility-specific "NMM (<fac>)" when
+  // trusted source proves a single U.S. Mint facility, else bare "NMM".
   if (mm == false || (mm is String && mm.trim().toLowerCase() == 'false')) {
-    return 'No Mint Mark';
+    return _formatCatalogNmmDisplay(item);
   }
 
   // P4: mint mark present on coin -> enforce historical plausibility guard.
@@ -2264,7 +2341,7 @@ String? formatCatalogMintMarkDisplay(Map<String, dynamic> item) {
     final year = _extractCatalogYear(item);
     final nac = item['nac_code']?.toString() ?? '';
     if (!catalogMarkIsHistoricallyPlausible(fac, year, nac)) {
-      return fac == 'P' ? 'No Mint Mark' : null;
+      return fac == 'P' ? 'NMM (P)' : null;
     }
     return _kFacToMintMarkDisplay[fac] ?? 'Yes (mint mark on coin)';
   }

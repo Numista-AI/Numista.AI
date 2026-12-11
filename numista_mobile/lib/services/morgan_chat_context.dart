@@ -5,6 +5,7 @@ import 'dart:convert';
 import '../services/auth_service.dart';
 import '../services/collection_stats_service.dart';
 import '../services/guest_seed_service.dart';
+import '../utils/mint_helpers.dart';
 import '../utils/sold_item.dart';
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -417,7 +418,11 @@ class MorganChatContextService {
       // Build top coins list
       final topCoinsByValue = ranked.take(10).map((item) {
         final year   = item['Year']?.toString().replaceAll(RegExp(r'\.0$'), '') ?? '';
-        final mint   = item['Mint Mark']?.toString() ?? '';
+        final mint   = MintHelpers.formatMintMarkForDisplay(
+          MintHelpers.readMintFacility(item),
+          MintHelpers.readMintMark(item),
+          knownNoMintMark: item['mint_mark_verified_none'] == true,
+        );
         final series = item['Program/Series']?.toString() ?? '';
         final theme  = item['Theme/Subject']?.toString() ?? '';
         final denom  = item['Denomination']?.toString() ?? '';
@@ -431,10 +436,11 @@ class MorganChatContextService {
                     ? denom
                     : 'Coin';
 
-        final yearMint = [
-          if (year.isNotEmpty && year != 'Multiple') year,
-          if (mint.isNotEmpty && mint != 'Multiple') mint,
-        ].join('-');
+        final yearMint = (mint.isNotEmpty && mint != 'Multiple')
+            ? (mint.startsWith('NMM')
+                ? [if (year.isNotEmpty && year != 'Multiple') year, mint].join(' ')
+                : [if (year.isNotEmpty && year != 'Multiple') year, mint].join('-'))
+            : (year.isNotEmpty && year != 'Multiple' ? year : '');
 
         final label = yearMint.isNotEmpty ? '$yearMint $name' : name;
         return '$label — \$${value.toStringAsFixed(2)}';
@@ -453,10 +459,16 @@ class MorganChatContextService {
 
       final recentlyAdded = sorted.take(5).map((item) {
         final year   = item['Year']?.toString().replaceAll(RegExp(r'\.0$'), '') ?? '';
+        final mint   = MintHelpers.formatMintMarkForDisplay(
+          MintHelpers.readMintFacility(item),
+          MintHelpers.readMintMark(item),
+          knownNoMintMark: item['mint_mark_verified_none'] == true,
+        );
         final series = item['Program/Series']?.toString() ?? '';
         final denom  = item['Denomination']?.toString() ?? '';
         final name = series.isNotEmpty && series != 'Multiple' ? series : denom;
-        return year.isNotEmpty ? '$year $name' : name;
+        final ym = [if (year.isNotEmpty) year, if (mint.isNotEmpty) mint].join(' ');
+        return ym.isNotEmpty ? '$ym $name' : name;
       }).where((s) => s.trim().isNotEmpty).toList();
 
       final portfolioTotals = CollectionStatsService.computeTotals(

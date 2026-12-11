@@ -20,7 +20,7 @@ def test_canonical_fixtures_f01_through_f14():
     cases = [
         # (id, kwargs, expected_mint, expected_mm, expected_rule, compact, detail)
         ("F01", dict(year="1921", raw_mint_mark="", series="Morgan Dollars", denomination="Dollar"),
-         "Philadelphia", "", 10, "NMM", "No Mint Mark"),
+         "Philadelphia", "", 10, "NMM (P)", "NMM (P)"),
         ("F02", dict(year="1921", raw_mint_mark="D", series="Morgan Dollars", denomination="Dollar"),
          "Denver", "D", 3, "D", "D"),
         ("F03", dict(year="1943", raw_mint_mark="P", series="Jefferson Nickels", denomination="5 Cents", metal_content="35% Silver"),
@@ -28,11 +28,11 @@ def test_canonical_fixtures_f01_through_f14():
         ("F04", dict(year="1943", raw_mint_mark="", series="Jefferson Nickels", denomination="5 Cents", variety="War Nickel", metal_content="35% Silver"),
          "", "", 11, "", ""),
         ("F05", dict(year="1942", raw_mint_mark="", series="Jefferson Nickels", denomination="5 Cents", variety="Type 1", metal_content="Copper-Nickel"),
-         "Philadelphia", "", 10, "NMM", "No Mint Mark"),
+         "Philadelphia", "", 10, "NMM (P)", "NMM (P)"),
         ("F06", dict(year="1974", raw_mint_mark="", series="Lincoln Cents", denomination="Cent"),
-         "Philadelphia", "", 10, "NMM", "No Mint Mark"),
+         "Philadelphia", "", 10, "NMM (P)", "NMM (P)"),
         ("F07", dict(year="1958", raw_mint_mark="", series="Franklin Half Dollars", denomination="Half Dollar", strike_type="Proof"),
-         "Philadelphia", "", 10, "NMM", "No Mint Mark"),
+         "Philadelphia", "", 10, "NMM (P)", "NMM (P)"),
         ("F08", dict(year="1980", raw_mint_mark="P", series="Washington Quarters", denomination="Quarter"),
          "Philadelphia", "P", 1, "P", "P"),
         ("F09", dict(year="1849", raw_mint_mark="D", series="Liberty Head Gold", denomination="$5 Half Eagle"),
@@ -40,11 +40,11 @@ def test_canonical_fixtures_f01_through_f14():
         ("F10", dict(year="1849", raw_mint_mark="C", series="Liberty Head Gold", denomination="$5 Half Eagle"),
          "Charlotte", "C", 4, "C", "C"),
         ("F11", dict(year="2026", raw_mint_mark="", series="Morgan Dollars", denomination="Dollar", strike_type="Enhanced Uncirculated", variety="Enhanced Uncirculated", retailer_item_no="26XE"),
-         "West Point", "", 9, "", ""),
+         "West Point", "", 9, "NMM (W)", "NMM (W)"),
         ("F12", dict(year="2026", raw_mint_mark="", series="Morgan Dollars", denomination="Dollar", strike_type="Reverse Proof", variety="Reverse Proof", retailer_item_no="26XF"),
-         "Philadelphia", "", 10, "NMM", "No Mint Mark"),
+         "Philadelphia", "", 10, "NMM (P)", "NMM (P)"),
         ("F13", dict(year="1964", raw_mint_mark="None", series="Roosevelt Dimes", denomination="Dime"),
-         "Philadelphia", "", 10, "NMM", "No Mint Mark"),
+         "Philadelphia", "", 10, "NMM (P)", "NMM (P)"),
         ("F14", dict(year="2015", raw_mint_mark="", series="Canadian Maple Leaf", denomination="$5 CAD", country="Canada"),
          "", "", 11, "", ""),
     ]
@@ -71,7 +71,7 @@ def test_dual_key_priority_prefers_snake_case():
     doc = {"mint": "West Point", "mint_mark": "", "Mint Mark": "P"}
     assert read_mint_facility(doc) == "West Point"
     assert read_mint_mark(doc) == ""
-    assert format_mint_facility_and_mark("Philadelphia", "") == "Philadelphia (NMM)"
+    assert format_mint_facility_and_mark("Philadelphia", "") == "Philadelphia — NMM (P)"
     assert format_mint_facility_and_mark("Denver", "D") == "Denver (D)"
 
 
@@ -133,3 +133,41 @@ def test_f2_main_header_map_does_not_route_mint_into_mint_mark():
     assert header_map["mint"] == "Mint"
     assert header_map["mint mark"] == "Mint Mark"
     assert "'mint_mark': 'Mint Mark'" not in src
+
+
+def test_nmm_p_dart_python_parity_and_never_guess_guard():
+    from numista_backend.services.mint_helpers import mint_search_tokens
+    from numista_backend.vertex_search.coin_search_endpoint import _normalize_coin_search_query
+
+    # 1885 Morgan Silver Dollar (doc eb509379 profile)
+    assert format_mint_mark_for_display("Philadelphia", "") == "NMM (P)"
+    assert format_mint_facility_and_mark("Philadelphia", "") == "Philadelphia — NMM (P)"
+    assert {"nmm", "nmm (p)", "p", "(p)", "philadelphia", "no mint mark"} <= mint_search_tokens("Philadelphia", "")
+
+    # Non-Philadelphia NMM cases & Manila/Dahlonega disambiguation
+    assert format_mint_mark_for_display("West Point Mint", "") == "NMM (W)"
+    assert format_mint_mark_for_display("San Francisco", "") == "NMM (S)"
+    assert format_mint_mark_for_display("Denver", "") == "NMM (D)"
+    assert format_mint_mark_for_display("Manila Mint (United States Mint at Manila)", "") == "NMM (M - Manila)"
+    assert format_mint_mark_for_display("Manila Mint (United States Mint at Manila)", "", compact=True) == "NMM (M)"
+    assert format_mint_mark_for_display("Dahlonega", "") == "NMM (D - Dahlonega)"
+
+    # Never guess on unknown, multi-mint, private contractors, or banknotes
+    assert format_mint_mark_for_display("", "", known_no_mint_mark=True) == "NMM"
+    assert format_mint_mark_for_display("", "", known_no_mint_mark=False) == ""
+    assert format_mint_mark_for_display("West Point Mint (gold coin) and Philadelphia Mint (silver medal)", "", known_no_mint_mark=True) == "NMM"
+    assert format_mint_mark_for_display("Private contractor for the Confederacy (Robert Lovett, Jr., Philadelphia)", "", known_no_mint_mark=True) == "NMM"
+    assert format_mint_mark_for_display("Moffat & Co., San Francisco (private; not a U.S. Mint)", "", known_no_mint_mark=True) == "NMM"
+
+    # Input sanitizer strips synthetic NMM display values back to empty mint_mark, never guessing Philly on bare NMM
+    assert read_mint_mark({"mint_mark": "NMM (P)"}) == ""
+    assert resolve_two_field_mint(raw_mint_mark="NMM (P)", raw_mint="") == ("Philadelphia", "", 10)
+    assert resolve_two_field_mint(raw_mint_mark="NMM (W)", raw_mint="") == ("West Point", "", 11)
+    assert resolve_two_field_mint(raw_mint_mark="NMM", raw_mint="") == ("", "", 11)
+
+    # Search endpoint NMM normalization + legacy "None (P)" removed from main.py
+    assert _normalize_coin_search_query("1885 NMM (P)") == "1885 Philadelphia no mint mark"
+    assert _normalize_coin_search_query("NMM (W) Morgan") == "West Point no mint mark Morgan"
+    main_src = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+    assert 'return "None (P)"' not in main_src
+    assert 'display as "NMM (P)"' in main_src

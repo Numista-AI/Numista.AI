@@ -39,6 +39,7 @@ from services.mint_helpers import (
     build_mint_write_fields,
     query_docs_by_mint_mark,
     read_mint_mark,
+    resolve_two_field_mint,
 )
 from services.document_classifier_service import classify_document_bytes
 from services.us_mint_catalog_service import enrich_us_mint_item, expand_us_mint_truncation
@@ -2601,15 +2602,21 @@ def execute_add_coin(
         is_foreign = cat_meta["is_foreign"]
         val_source = cat_meta["valuation_source"]
 
-        if clean_mint in ["NONE", "PLAIN", "NO MARK", "PHILADELPHIA (NO MARK)", "PHILADELPHIA"]:
-            try:
-                yr_int = int(re.sub(r'\D', '', str(year)))
-            except Exception:
-                yr_int = 2026
-            if norm_denom in ["Cent", "Dime", "Quarter Dollar", "Five Cents"] and yr_int < 1980:
-                clean_mint = ""
-            elif clean_mint in ["NONE", "PLAIN", "NO MARK"]:
-                clean_mint = ""
+        if clean_mint in [
+            "NONE", "PLAIN", "NO MARK", "PHILADELPHIA (NO MARK)", "PHILADELPHIA",
+            "NMM", "NO MINT MARK", "NMM (P)", "NONE (P)", "NMM (W)", "NMM (S)",
+            "NMM (D)", "NMM (O)", "NMM (CC)", "NMM (C)", "NMM (M)",
+            "NMM (D - DAHLONEGA)", "NMM (M - MANILA)",
+        ]:
+            _san_facility, clean_mint, _ = resolve_two_field_mint(
+                raw_mint_mark=clean_mint,
+                raw_mint="",
+                year=str(year),
+                series=series_name,
+                denomination=norm_denom,
+                country=country_str or "United States",
+                variety=variety_str,
+            )
 
         # Silver / metal check
         metal_content = "Cupronickel"
@@ -3425,6 +3432,7 @@ CRITICAL INSTRUCTIONS FOR ADDING & MANAGING COINS:
 - If coin_id is omitted when calling `update_coin_in_collection`, specify the target coin or ask the user to clarify which coin to update.
 - NEVER tell the user to "simply search for the coin in Numista" or send them to the "Add New Coins" page to add it.
 - Only Year and Denomination (or coin name) are hard-required. If Year & Denomination are present, invoke `add_coin_to_collection`. Return a structured proposal object with action='add_coin' and the coin data. Do not execute until the user confirms.
+- MINT MARK DISPLAY: When referring to a coin struck without a physical mint mark, format it as "NMM (<Code>)" ONLY when the striking facility is confirmed by trusted source data (e.g., "NMM (P)" for Philadelphia, "NMM (W)" for West Point, "NMM (S)" for San Francisco), or "NMM" alone if the facility is unknown — never guess Philadelphia. When calling add/update coin tools, keep `mint_mark` as "" (empty) and put the facility in `mint`.
 - Keep responses warm, concise, and helpful (under 30 seconds of spoken length).
 """
 
@@ -5952,7 +5960,7 @@ YOUR TASKS:
 3. MINT MARK (critical): Examine the obverse extremely carefully for a mint mark letter.
    Common locations: below the date, near the portrait neck, near "IN GOD WE TRUST", along the lower rim.
    US Mint codes: P=Philadelphia, D=Denver, S=San Francisco, W=West Point, CC=Carson City, O=New Orleans.
-   Report any visible letter, even faint. If genuinely absent, return "None (P)".
+   Report any visible letter, even faint. If genuinely absent, return "" (empty string) for mint_mark (never invent "P" or "None (P)"); confirmed Philadelphia no-mint-mark coins display as "NMM (P)".
 4. GRADE & SERVICE: If a slab is present, use the exact grade from the slab (e.g. "PF 67", "MS 65"). Otherwise estimate the Sheldon scale grade (e.g. "G-4", "VF-30", "XF-45", "AU-55", "MS-63", "PR-65").
 5. METAL COMPOSITION (apply these rules exactly):
    - Pre-1965 US dimes, quarters, halves = 90% Silver, 10% Copper

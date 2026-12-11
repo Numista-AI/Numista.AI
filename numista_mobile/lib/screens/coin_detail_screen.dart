@@ -942,9 +942,14 @@ Write in an engaging, authoritative style like a respected numismatic reference.
           onAiChat: () {
             Navigator.of(context).pop();
             final denom = _fmtDenomination(_coin.denomination);
+            final displayMint = MintHelpers.formatMintMarkForDisplay(
+              _coin.mint,
+              _coin.mintMark,
+              compact: true,
+            );
             final coinId = [
               if (_coin.year.isNotEmpty) _coin.year.replaceAll(RegExp(r'\.0$'), ''),
-              if (_coin.mintMark.isNotEmpty) '(${_coin.mintMark})',
+              if (displayMint.isNotEmpty) '($displayMint)',
               if (denom.isNotEmpty) denom,
               if (_coin.programSeries.isNotEmpty) _coin.programSeries,
               if (_coin.condition.isNotEmpty) _coin.condition,
@@ -1240,9 +1245,15 @@ class _HeroHeader extends StatelessWidget {
 
   String _buildTitle() {
     final denom = _fmtDenomination(coin.denomination);
+    final displayMint = MintHelpers.formatMintMarkForDisplay(
+      coin.mint,
+      coin.mintMark,
+      compact: true,
+    );
     final parts = <String>[
       if (coin.year.isNotEmpty) coin.year.replaceAll(RegExp(r'\.0$'), ''),
-      if (coin.mintMark.isNotEmpty) '(${coin.mintMark})',
+      if (displayMint.isNotEmpty)
+        (displayMint.startsWith('NMM') ? displayMint : '($displayMint)'),
       if (denom.isNotEmpty) denom,
     ];
     final base = parts.join(' ');

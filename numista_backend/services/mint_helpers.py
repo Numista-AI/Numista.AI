@@ -11,7 +11,50 @@ import re
 from typing import Any, Optional
 
 _DIRTY_PLACEHOLDERS = frozenset({"none", "(none)", "null", "n/a", "nan"})
-_PHILLY_TEXT_ALIASES = frozenset({"nmm", "no mint mark", "philadelphia"})
+_PHILLY_TEXT_ALIASES = frozenset({"philadelphia"})
+_BARE_NMM_TOKENS = frozenset({
+    "nmm",
+    "no mint mark",
+    "no mint mark on coin",
+    "no mint mark on specimen",
+})
+_SYNTHETIC_NMM_TO_FACILITY = {
+    "nmm (p)": "Philadelphia",
+    "none (p)": "Philadelphia",
+    "philadelphia (nmm)": "Philadelphia",
+    "philadelphia — nmm (p)": "Philadelphia",
+    "philadelphia - nmm (p)": "Philadelphia",
+    "nmm (w)": "West Point",
+    "west point (nmm)": "West Point",
+    "west point — nmm (w)": "West Point",
+    "nmm (s)": "San Francisco",
+    "san francisco (nmm)": "San Francisco",
+    "san francisco — nmm (s)": "San Francisco",
+    "nmm (d)": "Denver",
+    "denver (nmm)": "Denver",
+    "denver — nmm (d)": "Denver",
+    "nmm (o)": "New Orleans",
+    "new orleans (nmm)": "New Orleans",
+    "nmm (cc)": "Carson City",
+    "carson city (nmm)": "Carson City",
+    "nmm (c)": "Charlotte",
+    "charlotte (nmm)": "Charlotte",
+    "nmm (d - dahlonega)": "Dahlonega",
+    "nmm (m)": "Manila",
+    "nmm (m - manila)": "Manila",
+}
+_TRUSTED_FACILITY_PREFIXES = {
+    "philadelphia": ("Philadelphia", "P", "NMM (P)", "NMM (P)"),
+    "west point": ("West Point", "W", "NMM (W)", "NMM (W)"),
+    "san francisco": ("San Francisco", "S", "NMM (S)", "NMM (S)"),
+    "denver": ("Denver", "D", "NMM (D)", "NMM (D)"),
+    "new orleans": ("New Orleans", "O", "NMM (O)", "NMM (O)"),
+    "carson city": ("Carson City", "CC", "NMM (CC)", "NMM (CC)"),
+    "charlotte": ("Charlotte", "C", "NMM (C)", "NMM (C)"),
+    "dahlonega": ("Dahlonega", "D", "NMM (D - Dahlonega)", "NMM (D)"),
+    "manila": ("Manila", "M", "NMM (M - Manila)", "NMM (M)"),
+}
+_SINGLE_CHAR_MINT_CODES = frozenset({"p", "d", "s", "o", "w", "c", "m"})
 _FACILITY_NAMES = {
     "denver": "Denver",
     "san francisco": "San Francisco",
@@ -20,9 +63,42 @@ _FACILITY_NAMES = {
     "carson city": "Carson City",
     "charlotte": "Charlotte",
     "dahlonega": "Dahlonega",
+    "manila": "Manila",
 }
 _US_COUNTRIES = frozenset({"usa", "us", "united states", ""})
 _YEAR_RE = re.compile(r"^(\d{4})")
+
+
+def _is_synthetic_nmm_token(raw: str) -> bool:
+    lower = raw.strip().lower()
+    return lower in _BARE_NMM_TOKENS or lower in _SYNTHETIC_NMM_TO_FACILITY
+
+
+def _parse_synthetic_nmm_facility(raw: str) -> str | None:
+    return _SYNTHETIC_NMM_TO_FACILITY.get(raw.strip().lower())
+
+
+def _match_trusted_facility(mint_facility: str) -> tuple[str, str, str, str] | None:
+    s = _clean_str(mint_facility).lower()
+    if not s:
+        return None
+    if any(
+        bad in s
+        for bad in (" and ", " & ", "/", "multiple", "private", "contractor", "confederacy", "assay office")
+    ):
+        return None
+    for k, vals in _TRUSTED_FACILITY_PREFIXES.items():
+        if s == k or s == f"{k} mint" or s.startswith(f"{k} (") or s.startswith(f"{k} mint ("):
+            return vals
+    return None
+
+
+def trusted_nmm_label_for_facility(mint_facility: str, compact: bool = False) -> str | None:
+    """Return 'NMM (<fac>)' if mint_facility is an unambiguous single U.S. Mint, else None."""
+    match = _match_trusted_facility(mint_facility)
+    if match is None:
+        return None
+    return match[3] if compact else match[2]
 
 
 def _clean_str(val: Any) -> str:
@@ -65,7 +141,11 @@ def read_mint_mark(doc: dict[str, Any] | None) -> str:
     if not raw:
         return ""
     lower = raw.lower()
-    if lower in _DIRTY_PLACEHOLDERS or lower in _PHILLY_TEXT_ALIASES:
+    if (
+        lower in _DIRTY_PLACEHOLDERS
+        or lower in _PHILLY_TEXT_ALIASES
+        or _is_synthetic_nmm_token(lower)
+    ):
         return ""
     return raw.upper()
 
@@ -149,6 +229,7 @@ def resolve_two_field_mint(
     if raw_mint_clean.lower() in _DIRTY_PLACEHOLDERS:
         raw_mint_clean = ""
 
+    synthetic_facility = _parse_synthetic_nmm_facility(raw_mm_lower)
     if raw_mm_lower in _DIRTY_PLACEHOLDERS:
         mm = ""
     elif raw_mm_lower in _FACILITY_NAMES:
@@ -157,6 +238,13 @@ def resolve_two_field_mint(
         mm = ""
         if not raw_mint_clean:
             raw_mint_clean = _FACILITY_NAMES[raw_mm_lower]
+    elif synthetic_facility is not None:
+        mm = ""
+        if is_us and not raw_mint_clean:
+            raw_mint_clean = synthetic_facility
+    elif raw_mm_lower in _BARE_NMM_TOKENS:
+        # Bare NMM never guesses Philadelphia on its own; Rules 9-10 inspect metadata.
+        mm = ""
     elif raw_mm_lower in _PHILLY_TEXT_ALIASES:
         mm = ""
         if is_us and not raw_mint_clean:
@@ -283,34 +371,97 @@ def apply_imported_mint_fields(doc: dict[str, Any]) -> dict[str, Any]:
     doc["Mint Mark"] = new_mark
     return doc
 
-def format_mint_mark_for_display(mint: str, mint_mark: str, compact: bool = False) -> str:
+def format_mint_mark_for_display(
+    mint: str,
+    mint_mark: str,
+    compact: bool = False,
+    known_no_mint_mark: bool = False,
+) -> str:
     """
-    Display formatter:
-    - If mint_mark is non-empty, return mint_mark.
-    - If mint_mark is empty and mint == 'Philadelphia':
-      - compact=True -> 'NMM'
-      - compact=False -> 'No Mint Mark'
-    - Otherwise return ''.
+    Display formatter (1:1 parity with Dart MintHelpers.formatMintMarkForDisplay):
+    - Physical mint_mark -> uppercase mark (e.g. 'S', 'D', 'CC', 'P')
+    - Empty mint_mark + unambiguous US Mint facility -> 'NMM (<fac>)' (e.g. 'NMM (P)', 'NMM (W)')
+    - Empty mint_mark + verified no-mint-mark + unknown/private/multi-mint facility -> 'NMM'
+    - Otherwise -> ''
     """
-    mm = _clean_str(mint_mark).upper()
-    if mm:
-        return mm
-    if _clean_str(mint).lower() == "philadelphia":
-        return "NMM" if compact else "No Mint Mark"
+    raw_mm = _clean_str(mint_mark)
+    if raw_mm and not _is_synthetic_nmm_token(raw_mm) and raw_mm.lower() not in _DIRTY_PLACEHOLDERS:
+        return raw_mm.upper()
+    effective_facility = _clean_str(mint) or (_parse_synthetic_nmm_facility(raw_mm) or "")
+    facility_nmm = trusted_nmm_label_for_facility(effective_facility, compact=compact)
+    if facility_nmm is not None:
+        return facility_nmm
+    if known_no_mint_mark or _is_synthetic_nmm_token(raw_mm):
+        return "NMM"
     return ""
 
 
-def format_mint_facility_and_mark(mint: str, mint_mark: str) -> str:
-    """Human-readable combined display, e.g. 'Philadelphia (NMM)' or 'Denver (D)'."""
+def format_mint_facility_and_mark(
+    mint: str,
+    mint_mark: str,
+    known_no_mint_mark: bool = False,
+) -> str:
+    """Human-readable combined display, e.g. 'Philadelphia — NMM (P)' or 'Denver (D)'."""
     facility = _clean_str(mint)
-    mm = _clean_str(mint_mark).upper()
+    raw_mm = _clean_str(mint_mark)
+    is_synth = _is_synthetic_nmm_token(raw_mm)
+    mm = "" if (not raw_mm or is_synth or raw_mm.lower() in _DIRTY_PLACEHOLDERS) else raw_mm.upper()
     if facility and mm:
         return f"{facility} ({mm})"
-    if facility.lower() == "philadelphia" and not mm:
-        return "Philadelphia (NMM)"
+    facility_nmm = trusted_nmm_label_for_facility(facility)
+    if facility_nmm is not None:
+        return f"{facility} — {facility_nmm}"
+    if known_no_mint_mark or is_synth:
+        return f"{facility} — NMM" if facility else "NMM"
     if facility:
         return facility
     return mm
+
+
+def mint_search_tokens(
+    mint: str,
+    mint_mark: str,
+    known_no_mint_mark: bool = False,
+) -> set[str]:
+    """Normalized lowercase search tokens matching Dart MintHelpers.mintSearchTokens."""
+    tokens: set[str] = set()
+    raw_mm = _clean_str(mint_mark)
+    mm_clean = (
+        ""
+        if (not raw_mm or _is_synthetic_nmm_token(raw_mm) or raw_mm.lower() in _DIRTY_PLACEHOLDERS)
+        else raw_mm.upper()
+    )
+    fac_match = _match_trusted_facility(mint)
+
+    if mm_clean:
+        low = mm_clean.lower()
+        tokens.add(low)
+        tokens.add(f"({low})")
+        if fac_match is not None:
+            canon = fac_match[0].lower()
+            tokens.add(canon)
+            tokens.update(w for w in canon.split(" ") if w)
+        return tokens
+
+    if fac_match is not None:
+        canon, code, full_disp, compact_disp = fac_match
+        code_low = code.lower()
+        canon_low = canon.lower()
+        tokens.update({
+            "nmm",
+            "no mint mark",
+            full_disp.lower(),
+            compact_disp.lower(),
+            code_low,
+            f"({code_low})",
+            canon_low,
+            *(w for w in canon_low.split(" ") if w),
+        })
+        return tokens
+
+    if known_no_mint_mark or _is_synthetic_nmm_token(raw_mm):
+        tokens.update({"nmm", "no mint mark"})
+    return tokens
 
 
 def query_docs_by_mint_mark(

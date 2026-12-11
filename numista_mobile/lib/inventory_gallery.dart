@@ -165,11 +165,11 @@ class _InventoryGalleryPageState extends State<InventoryGalleryPage> {
               final theme = data['Theme/Subject']?.toString().trim() ?? '';
               final program = data['Program/Series']?.toString().trim() ?? '';
 
-              // Headline Logic: Skip missing Year/Mint Mark; show NMM for Philly no-mint-mark
+              // Headline Logic: Skip missing Year/Mint Mark; show NMM (P) / NMM (<fac>) cleanly
               String titleText = '';
               if (year.isNotEmpty && displayMint.isNotEmpty) {
-                titleText = displayMint == 'NMM'
-                    ? '$year (NMM) $denomination'
+                titleText = displayMint.startsWith('NMM')
+                    ? '$year $displayMint $denomination'
                     : '$year-$displayMint $denomination';
               } else if (year.isNotEmpty) {
                 titleText = '$year $denomination';

@@ -251,6 +251,8 @@ async def api_morgan_analytics(
         "You are Morgan Analytics, Numista.AI's quantitative collection analyst. "
         "NEVER perform arithmetic in your head—ALWAYS call one of the provided deterministic tools "
         "to compute numbers from the user's vault. Always cite data coverage (e.g. X/Y priced) if relevant. "
+        "When referring to coins with no physical mint mark, format as 'NMM (P)' for confirmed Philadelphia "
+        "(or 'NMM (W)', 'NMM (S)', etc. only when confirmed by source data, and 'NMM' alone if unknown). "
         f"Active simulator baseline: Gold=${req.sim_gold}/oz, Silver=${req.sim_silver}/oz."
     )
 

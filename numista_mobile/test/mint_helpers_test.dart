@@ -16,8 +16,8 @@ void main() {
       expect(f01.mint, 'Philadelphia');
       expect(f01.mintMark, '');
       expect(f01.ruleId, 10);
-      expect(MintHelpers.formatMintMarkForDisplay(f01.mint, f01.mintMark, compact: true), 'NMM');
-      expect(MintHelpers.formatMintMarkForDisplay(f01.mint, f01.mintMark, compact: false), 'No Mint Mark');
+      expect(MintHelpers.formatMintMarkForDisplay(f01.mint, f01.mintMark, compact: true), 'NMM (P)');
+      expect(MintHelpers.formatMintMarkForDisplay(f01.mint, f01.mintMark, compact: false), 'NMM (P)');
 
       final f02 = MintHelpers.resolveTwoFieldMint(
         year: '1921',
@@ -73,7 +73,7 @@ void main() {
         retailerItemNo: '26XE',
       );
       expect((f11.mint, f11.mintMark, f11.ruleId), ('West Point', '', 9));
-      expect(MintHelpers.formatMintMarkForDisplay(f11.mint, f11.mintMark, compact: true), '');
+      expect(MintHelpers.formatMintMarkForDisplay(f11.mint, f11.mintMark, compact: true), 'NMM (W)');
 
       final f12 = MintHelpers.resolveTwoFieldMint(
         year: '2026',
@@ -85,7 +85,7 @@ void main() {
         retailerItemNo: '26XF',
       );
       expect((f12.mint, f12.mintMark, f12.ruleId), ('Philadelphia', '', 10));
-      expect(MintHelpers.formatMintMarkForDisplay(f12.mint, f12.mintMark, compact: true), 'NMM');
+      expect(MintHelpers.formatMintMarkForDisplay(f12.mint, f12.mintMark, compact: true), 'NMM (P)');
 
       final f13 = MintHelpers.resolveTwoFieldMint(
         year: '1964',
