@@ -259,7 +259,7 @@ class BackupExportService {
     final List coins = payload['coins'] as List? ?? (payload['collections'] as Map?)?['coins'] as List? ?? [];
 
     final StringBuffer csv = StringBuffer();
-    csv.writeln('Year,Mint,Mint Mark,Denomination,Program/Series,Theme/Subject,Condition,Qty,Cost,AI Estimated Value,Certification Number,Retailer,Invoice,Storage Location,Notes,Owner Photo URLs,Added,Lot Number,Lot Item ID,Source Filenames');
+    csv.writeln('Year,Mint,Mint Mark,Denomination,Program/Series,Theme/Subject,Condition,Qty,Cost,AI Estimated Value,Certification Number,Retailer,Invoice,Storage Location,Notes,Owner Photo URLs,Added,Lot Number,Lot Item ID,Source Filenames,Mint Mark Display');
 
     for (final c in coins) {
       final map = c as Map<String, dynamic>;
@@ -294,6 +294,11 @@ class BackupExportService {
         _cleanCsvCell(map['lot_number'] ?? ''),
         _cleanCsvCell(map['lot_item_id'] ?? map['lot_number'] ?? ''),
         _cleanCsvCell(_extractSourceFilenames(map)),
+        _cleanCsvCell(MintHelpers.formatMintMarkForDisplay(
+          MintHelpers.readMintFacility(map),
+          MintHelpers.readMintMark(map),
+          knownNoMintMark: map['mint_mark_verified_none'] == true,
+        )),
       ].join(','));
     }
     return csv.toString();

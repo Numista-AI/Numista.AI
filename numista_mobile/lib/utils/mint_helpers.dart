@@ -12,10 +12,160 @@ class MintHelpers {
   };
 
   static const Set<String> _phillyTextAliases = {
-    'nmm',
-    'no mint mark',
     'philadelphia',
   };
+
+  static const Set<String> _bareNmmTokens = {
+    'nmm',
+    'no mint mark',
+    'no mint mark on coin',
+    'no mint mark on specimen',
+  };
+
+  static const Map<String, String> _syntheticNmmToFacility = {
+    'nmm (p)': 'Philadelphia',
+    'none (p)': 'Philadelphia',
+    'philadelphia (nmm)': 'Philadelphia',
+    'philadelphia — nmm (p)': 'Philadelphia',
+    'philadelphia - nmm (p)': 'Philadelphia',
+    'nmm (w)': 'West Point',
+    'west point (nmm)': 'West Point',
+    'west point — nmm (w)': 'West Point',
+    'nmm (s)': 'San Francisco',
+    'san francisco (nmm)': 'San Francisco',
+    'san francisco — nmm (s)': 'San Francisco',
+    'nmm (d)': 'Denver',
+    'denver (nmm)': 'Denver',
+    'denver — nmm (d)': 'Denver',
+    'nmm (o)': 'New Orleans',
+    'new orleans (nmm)': 'New Orleans',
+    'nmm (cc)': 'Carson City',
+    'carson city (nmm)': 'Carson City',
+    'nmm (c)': 'Charlotte',
+    'charlotte (nmm)': 'Charlotte',
+    'nmm (d - dahlonega)': 'Dahlonega',
+    'nmm (m)': 'Manila',
+    'nmm (m - manila)': 'Manila',
+  };
+
+  static const Map<String, ({String canonical, String code, String fullDisplay, String compactDisplay})>
+      _trustedFacilityPrefixes = {
+    'philadelphia': (
+      canonical: 'Philadelphia',
+      code: 'P',
+      fullDisplay: 'NMM (P)',
+      compactDisplay: 'NMM (P)',
+    ),
+    'west point': (
+      canonical: 'West Point',
+      code: 'W',
+      fullDisplay: 'NMM (W)',
+      compactDisplay: 'NMM (W)',
+    ),
+    'san francisco': (
+      canonical: 'San Francisco',
+      code: 'S',
+      fullDisplay: 'NMM (S)',
+      compactDisplay: 'NMM (S)',
+    ),
+    'denver': (
+      canonical: 'Denver',
+      code: 'D',
+      fullDisplay: 'NMM (D)',
+      compactDisplay: 'NMM (D)',
+    ),
+    'new orleans': (
+      canonical: 'New Orleans',
+      code: 'O',
+      fullDisplay: 'NMM (O)',
+      compactDisplay: 'NMM (O)',
+    ),
+    'carson city': (
+      canonical: 'Carson City',
+      code: 'CC',
+      fullDisplay: 'NMM (CC)',
+      compactDisplay: 'NMM (CC)',
+    ),
+    'charlotte': (
+      canonical: 'Charlotte',
+      code: 'C',
+      fullDisplay: 'NMM (C)',
+      compactDisplay: 'NMM (C)',
+    ),
+    'dahlonega': (
+      canonical: 'Dahlonega',
+      code: 'D',
+      fullDisplay: 'NMM (D - Dahlonega)',
+      compactDisplay: 'NMM (D)',
+    ),
+    'manila': (
+      canonical: 'Manila',
+      code: 'M',
+      fullDisplay: 'NMM (M - Manila)',
+      compactDisplay: 'NMM (M)',
+    ),
+  };
+
+  static const Set<String> _singleCharMintCodes = {
+    'p',
+    'd',
+    's',
+    'o',
+    'w',
+    'c',
+    'm',
+  };
+
+  static final RegExp _yearHyphenMintTokenRe =
+      RegExp(r'^(\d{4})-(p|d|s|o|cc|w|c|m)$');
+
+  static bool _isSyntheticNmmToken(String raw) {
+    final lower = raw.trim().toLowerCase();
+    return _bareNmmTokens.contains(lower) ||
+        _syntheticNmmToFacility.containsKey(lower);
+  }
+
+  static String? _parseSyntheticNmmFacility(String raw) {
+    return _syntheticNmmToFacility[raw.trim().toLowerCase()];
+  }
+
+  static ({String canonical, String code, String fullDisplay, String compactDisplay})?
+      _matchTrustedFacility(String mintFacility) {
+    final s = mintFacility.trim().toLowerCase();
+    if (s.isEmpty) return null;
+    // Fail closed on multi-mint sets, private contractors, confederacy issues, or assay offices.
+    if (s.contains(' and ') ||
+        s.contains(' & ') ||
+        s.contains('/') ||
+        s.contains('multiple') ||
+        s.contains('private') ||
+        s.contains('contractor') ||
+        s.contains('confederacy') ||
+        s.contains('assay office')) {
+      return null;
+    }
+    for (final entry in _trustedFacilityPrefixes.entries) {
+      final k = entry.key;
+      if (s == k ||
+          s == '$k mint' ||
+          s.startsWith('$k (') ||
+          s.startsWith('$k mint (')) {
+        return entry.value;
+      }
+    }
+    return null;
+  }
+
+  /// Returns `"NMM (<fac>)"` when [mintFacility] unambiguously identifies a
+  /// single U.S. Mint facility, or `null` otherwise (fail-closed accuracy guard).
+  static String? trustedNmmLabelForFacility(
+    String mintFacility, {
+    bool compact = false,
+  }) {
+    final match = _matchTrustedFacility(mintFacility);
+    if (match == null) return null;
+    return compact ? match.compactDisplay : match.fullDisplay;
+  }
 
   static const Map<String, String> _facilityNames = {
     'denver': 'Denver',
@@ -54,7 +204,9 @@ class MintHelpers {
     }
     if (raw.isEmpty) return '';
     final lower = raw.toLowerCase();
-    if (_dirtyPlaceholders.contains(lower) || _phillyTextAliases.contains(lower)) {
+    if (_dirtyPlaceholders.contains(lower) ||
+        _phillyTextAliases.contains(lower) ||
+        _isSyntheticNmmToken(lower)) {
       return '';
     }
     return raw.toUpperCase();
@@ -136,12 +288,21 @@ class MintHelpers {
     }
 
     String mm;
+    final syntheticFacility = _parseSyntheticNmmFacility(rawMmLower);
     if (_dirtyPlaceholders.contains(rawMmLower)) {
       mm = '';
     } else if (_facilityNames.containsKey(rawMmLower)) {
       // Facility name typed into the mark field (e.g. 'Denver'): facility, not a mark.
       mm = '';
       if (rawMintClean.isEmpty) rawMintClean = _facilityNames[rawMmLower]!;
+    } else if (syntheticFacility != null) {
+      mm = '';
+      if (isUs && rawMintClean.isEmpty) {
+        rawMintClean = syntheticFacility;
+      }
+    } else if (_bareNmmTokens.contains(rawMmLower)) {
+      // Bare NMM never guesses Philadelphia on its own; Rules 9-10 inspect metadata.
+      mm = '';
     } else if (_phillyTextAliases.contains(rawMmLower)) {
       mm = '';
       if (isUs && rawMintClean.isEmpty) {
@@ -234,32 +395,193 @@ class MintHelpers {
   }
 
   /// Display formatter:
-  /// - compact=true (badges/chips/table): "NMM" when mint=="Philadelphia" && mint_mark=="", else mint_mark
-  /// - compact=false (detail view): "No Mint Mark" when mint=="Philadelphia" && mint_mark==""
+  /// - Explicit physical mint_mark -> uppercase mark (e.g. "S", "D", "CC", "P")
+  /// - No physical mint_mark + unambiguous US Mint facility -> `"NMM (<fac>)"`,
+  ///   e.g. "NMM (P)" for Philadelphia, "NMM (W)" for West Point, "NMM (S)" for San Francisco.
+  /// - No physical mint_mark + verified no-mint-mark + unknown/private/multi-mint facility -> "NMM".
+  /// - Otherwise -> "".
   static String formatMintMarkForDisplay(
     String mint,
     String mintMark, {
     bool compact = false,
+    bool knownNoMintMark = false,
   }) {
-    final mm = mintMark.trim().toUpperCase();
-    if (mm.isNotEmpty) return mm;
-    if (mint.trim().toLowerCase() == 'philadelphia') {
-      return compact ? 'NMM' : 'No Mint Mark';
+    final rawMm = mintMark.trim();
+    if (rawMm.isNotEmpty &&
+        !_isSyntheticNmmToken(rawMm) &&
+        !_dirtyPlaceholders.contains(rawMm.toLowerCase())) {
+      return rawMm.toUpperCase();
+    }
+    final effectiveFacility = mint.trim().isNotEmpty
+        ? mint.trim()
+        : (_parseSyntheticNmmFacility(rawMm) ?? '');
+    final facilityNmm = trustedNmmLabelForFacility(
+      effectiveFacility,
+      compact: compact,
+    );
+    if (facilityNmm != null) return facilityNmm;
+    if (knownNoMintMark || _isSyntheticNmmToken(rawMm)) {
+      return 'NMM';
     }
     return '';
   }
 
-  /// Combined facility + mark display, e.g. "Philadelphia (NMM)" or "Denver (D)".
-  static String formatMintFacilityAndMark(String mint, String mintMark) {
+  /// Combined facility + mark display, e.g. "Philadelphia — NMM (P)" or "Denver (D)".
+  static String formatMintFacilityAndMark(
+    String mint,
+    String mintMark, {
+    bool knownNoMintMark = false,
+  }) {
     final facility = mint.trim();
-    final mm = mintMark.trim().toUpperCase();
+    final rawMm = mintMark.trim();
+    final isSynthetic = _isSyntheticNmmToken(rawMm);
+    final mm = (rawMm.isEmpty ||
+            isSynthetic ||
+            _dirtyPlaceholders.contains(rawMm.toLowerCase()))
+        ? ''
+        : rawMm.toUpperCase();
     if (facility.isNotEmpty && mm.isNotEmpty) {
       return '$facility ($mm)';
     }
-    if (facility.toLowerCase() == 'philadelphia' && mm.isEmpty) {
-      return 'Philadelphia (NMM)';
+    final facilityNmm = trustedNmmLabelForFacility(facility);
+    if (facilityNmm != null) {
+      return '$facility — $facilityNmm';
+    }
+    if (knownNoMintMark || isSynthetic) {
+      return facility.isNotEmpty ? '$facility — NMM' : 'NMM';
     }
     if (facility.isNotEmpty) return facility;
     return mm;
+  }
+
+  /// Normalized lowercase search tokens for a record's mint facility + mark.
+  /// Lets search match "P", "NMM", "NMM (P)", "Philadelphia" (and "W"/"West Point", etc.).
+  static Set<String> mintSearchTokens(
+    String mint,
+    String mintMark, {
+    bool knownNoMintMark = false,
+  }) {
+    final tokens = <String>{};
+    final rawMm = mintMark.trim();
+    final mmClean = (rawMm.isEmpty ||
+            _isSyntheticNmmToken(rawMm) ||
+            _dirtyPlaceholders.contains(rawMm.toLowerCase()))
+        ? ''
+        : rawMm.toUpperCase();
+    final facMatch = _matchTrustedFacility(mint);
+
+    if (mmClean.isNotEmpty) {
+      final low = mmClean.toLowerCase();
+      tokens.add(low);
+      tokens.add('($low)');
+      if (facMatch != null) {
+        final canon = facMatch.canonical.toLowerCase();
+        tokens.add(canon);
+        tokens.addAll(canon.split(' ').where((w) => w.isNotEmpty));
+      }
+      return tokens;
+    }
+
+    if (facMatch != null) {
+      final codeLow = facMatch.code.toLowerCase();
+      final canon = facMatch.canonical.toLowerCase();
+      tokens.addAll({
+        'nmm',
+        'no mint mark',
+        facMatch.fullDisplay.toLowerCase(),
+        facMatch.compactDisplay.toLowerCase(),
+        codeLow,
+        '($codeLow)',
+        canon,
+        ...canon.split(' ').where((w) => w.isNotEmpty),
+      });
+      return tokens;
+    }
+
+    if (knownNoMintMark || _isSyntheticNmmToken(rawMm)) {
+      tokens.addAll({'nmm', 'no mint mark'});
+    }
+    return tokens;
+  }
+
+  static String _stripOuterParens(String token) =>
+      token.replaceAll(RegExp(r'^[()]+|[()]+$'), '');
+
+  /// Word-boundary-safe mint + metadata search matcher (handles parenthesized "(p)"
+  /// in queries like "1885 nmm (p)" while preventing single-letter "p" from matching
+  /// unrelated substrings like "Copper" or "Proof").
+  static bool matchesMintAwareSearch(
+    String query,
+    List<String> metadataFields, {
+    required String mint,
+    required String mintMark,
+    bool knownNoMintMark = false,
+    Set<String>? extraMintTokens,
+    String? denomCanonical,
+  }) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return true;
+
+    final tokens = mintSearchTokens(
+      mint,
+      mintMark,
+      knownNoMintMark: knownNoMintMark,
+    );
+    if (extraMintTokens != null) {
+      tokens.addAll(extraMintTokens);
+    }
+
+    final cleanFields = metadataFields
+        .map((f) => f.trim().toLowerCase())
+        .where((f) => f.isNotEmpty)
+        .toList();
+    final haystack = cleanFields.join(' ');
+    final canon = denomCanonical?.trim().toLowerCase();
+
+    if (tokens.contains(q)) return true;
+
+    // Split whitespace tokens and strip surrounding parens so "(p)" -> "p".
+    final rawParts = q.split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
+    if (rawParts.length == 1) {
+      final singleRaw = rawParts.first;
+      final ymMatch = _yearHyphenMintTokenRe.firstMatch(singleRaw);
+      if (ymMatch == null) {
+        final single = _stripOuterParens(singleRaw);
+        if (_singleCharMintCodes.contains(single)) {
+          return tokens.contains(single);
+        }
+        if (tokens.contains(singleRaw) || tokens.contains(single)) return true;
+        if (cleanFields.any((f) => f.contains(q) || (single.isNotEmpty && f.contains(single)))) {
+          return true;
+        }
+        if (canon != null && canon.isNotEmpty && haystack.contains(canon)) {
+          return true;
+        }
+        return false;
+      }
+    }
+
+    final parts = <String>[];
+    for (final rp in rawParts) {
+      final ymMatch = _yearHyphenMintTokenRe.firstMatch(rp);
+      if (ymMatch != null) {
+        parts.add(ymMatch.group(1)!);
+        parts.add(ymMatch.group(2)!);
+      } else {
+        final cleaned = _stripOuterParens(rp);
+        if (cleaned.isNotEmpty) parts.add(cleaned);
+      }
+    }
+    if (parts.isEmpty) return false;
+
+    return parts.every((tok) {
+      if (_singleCharMintCodes.contains(tok)) {
+        return tokens.contains(tok);
+      }
+      if (tokens.contains(tok) || tokens.contains('($tok)')) return true;
+      if (haystack.contains(tok)) return true;
+      if (canon != null && canon.isNotEmpty && haystack.contains(canon)) return true;
+      return false;
+    });
   }
 }

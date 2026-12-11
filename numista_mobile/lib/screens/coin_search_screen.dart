@@ -6,7 +6,22 @@ import '../services/coin_search_service.dart';
 import '../services/wishlist_service.dart';
 import '../services/epn_service.dart';
 import '../models/coin_model.dart';
+import '../utils/mint_helpers.dart';
 import 'package:url_launcher/url_launcher.dart';
+
+String _formatSearchMintChipLabel(String rawChip) {
+  final trimmed = rawChip.trim();
+  if (trimmed.isEmpty) return '';
+  final lower = trimmed.toLowerCase();
+  if (lower == 'none (p)' || lower == 'philadelphia (no mint mark)') {
+    return 'NMM (P)';
+  }
+  if (lower == 'no mint mark' || lower == 'none' || lower == 'nmm') {
+    return 'NMM';
+  }
+  final parsed = MintHelpers.formatMintMarkForDisplay('', trimmed);
+  return parsed.isNotEmpty ? parsed : trimmed;
+}
 
 
 /// Full-screen Vertex AI-powered coin reference library search.
@@ -734,7 +749,7 @@ class _CoinResultCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final mints = result.mintMarks
         .split(',')
-        .map((s) => s.trim())
+        .map(_formatSearchMintChipLabel)
         .where((s) => s.isNotEmpty)
         .toList();
 
@@ -1527,7 +1542,14 @@ class _DetailGrid extends StatelessWidget {
       if (result.designer.isNotEmpty)
         MapEntry('Designer', result.designer),
       if (result.mintMarks.isNotEmpty)
-        MapEntry('Mint Marks', result.mintMarks),
+        MapEntry(
+          'Mint Marks',
+          result.mintMarks
+              .split(',')
+              .map(_formatSearchMintChipLabel)
+              .where((s) => s.isNotEmpty)
+              .join(', '),
+        ),
       if (result.populationTotal > 0)
         MapEntry('Population', '${result.populationTotal} graded'),
     ];

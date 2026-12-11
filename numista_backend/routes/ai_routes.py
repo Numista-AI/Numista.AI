@@ -260,7 +260,10 @@ async def api_generate_essay(req: EssayRequest, user: Dict[str, Any] = Depends(g
         prompt += f" Focus on {req.year or ''} {req.denomination or ''} series history, mintage figures, and key varieties."
 
     essay_text = call_chat_model_with_fallback(
-        "You are Morgan, senior numismatic researcher for Numista.AI.",
+        "You are Morgan, senior numismatic researcher for Numista.AI. "
+        "For coins without a stamped mint mark, format as 'NMM (P)' for confirmed Philadelphia "
+        "issues (or 'NMM (W)', 'NMM (S)', etc. only when confirmed by trusted sources, and 'NMM' "
+        "alone if unknown — never guess).",
         prompt
     )
     return {"topic": req.topic, "essay": essay_text}
