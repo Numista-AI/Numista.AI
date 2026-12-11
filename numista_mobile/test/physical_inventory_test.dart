@@ -1652,7 +1652,12 @@ void main() {
       "'self' blob: https://apis.google.com https://accounts.google.com "
       'https://*.google.com https://*.firebaseapp.com https://*.run.app',
     );
-    expect(directives['frame-src'], isNot(contains(' *')));
+    final frameTokens = directives['frame-src']!
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList();
+    expect(frameTokens, isNot(contains('*')));
+    expect(frameTokens, containsAll(["'self'", 'blob:']));
     expect(directives.keys, [
       'default-src',
       'script-src',
