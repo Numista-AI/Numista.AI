@@ -833,6 +833,11 @@ class CollectionSearchFilter {
         tokens.add(_makeStandardToken('cent'));
         continue;
       }
+      final parenMint = RegExp(r'^\((p|d|s|o|w|c|cc|m)\)$').firstMatch(raw);
+      if (parenMint != null) {
+        tokens.add(_makeStandardToken(parenMint.group(1)!, forceStrictMint: true));
+        continue;
+      }
       final ym = _queryYearMintExpandRe.firstMatch(raw);
       if (ym != null) {
         tokens.add(_makeStandardToken(ym.group(1)!));
@@ -860,11 +865,20 @@ class CollectionSearchFilter {
     if (target == 'nmm') return resolvedMark.isEmpty;
     if (resolvedMark == target) return true;
 
-    // Pre-1980 / explicit Philadelphia NMM coins also match "P" queries.
-    if (target == 'p' &&
-        resolvedMark.isEmpty &&
-        entry.resolvedMintFacilityLower == 'philadelphia') {
-      return true;
+    // Trusted US Mint facility NMM coins (e.g. Philadelphia -> "NMM (P)",
+    // West Point -> "NMM (W)") also match their facility mint code.
+    if (resolvedMark.isEmpty && entry.resolvedMintFacilityLower.isNotEmpty) {
+      final trustedCompact = MintHelpers.trustedNmmLabelForFacility(
+        entry.resolvedMintFacilityLower,
+        compact: true,
+      );
+      if (trustedCompact != null &&
+          trustedCompact.startsWith('NMM (') &&
+          trustedCompact.endsWith(')')) {
+        final facCode =
+            trustedCompact.substring(5, trustedCompact.length - 1).toLowerCase();
+        if (facCode == target) return true;
+      }
     }
 
     if (entry.rawMintMarkLower == target) return true;
@@ -930,8 +944,11 @@ class CollectionSearchFilter {
       return entry.mintMarkKey == kNoMintMarkKey ? SearchMatchTier.general : null;
     }
 
-    if (strictMintMode && _usMintCodes.contains(t)) {
-      return _matchesStrictMintEntry(entry, t) ? SearchMatchTier.general : null;
+    if (_usMintCodes.contains(t) || (parsedToken.forceStrictMint && t == 'm')) {
+      if (_matchesStrictMintEntry(entry, t)) {
+        return SearchMatchTier.general;
+      }
+      if (strictMintMode) return null;
     }
 
     // 2. Slab cert match (exact -> Tier 0, anchored 5+ prefix -> Tier 1).
@@ -1016,6 +1033,12 @@ class CollectionSearchFilter {
       if (entry.denominationKeyLower == parsed.purePhraseDenomLower ||
           entry.rawDenominationLower == parsed.purePhraseDenomLower) {
         return SearchMatchTier.general;
+      }
+      // Multi-word pure denomination phrases must not fall through to loose
+      // substring matching (e.g. "silver dollar" matching "Quarter Dollar" or
+      // "Half Dollar" via isSilver + "dollar" substring).
+      if (parsed.isMultiToken) {
+        return null;
       }
     }
 

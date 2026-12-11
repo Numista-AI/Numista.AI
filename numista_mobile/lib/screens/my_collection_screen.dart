@@ -181,79 +181,14 @@ class MyCollectionScreen extends StatefulWidget {
   });
 
   /// Matches both PascalCase/snake_case coin fields (with mint-aware
-  /// word-boundary-safe NMM/(P) matching) and normalized Retailer Item No. /
-  /// SKU / Invoice tokens (e.g. "ST78", "#ST-78", "st646a").
+  /// word-boundary-safe NMM/(P) matching), slab certs, varieties, and
+  /// normalized Retailer Item No. / SKU / Invoice tokens (e.g. "ST78",
+  /// "#ST-78", "st646a") via [CollectionSearchFilter.matchesSearchQuery].
   static bool matchesCollectionSearchQuery(
     Map<String, dynamic> m,
     String rawQuery,
-  ) {
-    final trimmedQuery = rawQuery.trim().toLowerCase();
-    if (trimmedQuery.isEmpty) return true;
-
-    final denomCanonical = DenominationCanon.colloquialMap[trimmedQuery];
-    const searchFields = [
-      _F.year, 'year',
-      _F.denomination, 'denomination',
-      'Mint', 'mint', 'mint_facility',
-      _F.country, 'country',
-      _F.programSeries, 'program_series',
-      _F.themeSubject, 'theme_subject',
-      _F.variety, 'variety',
-      _F.condition, 'condition',
-      _F.gradingCert,
-      _F.pcgsNumber,
-      _F.meltValue,
-      _F.aiValue, 'ai_estimated_value',
-      _F.storageLocation, 'storage_location',
-      _F.retailerItemNo, 'retailer_item_num', 'item_number', 'retailerItemNo',
-      'retailer_item_no', 'sku',
-      _F.retailerInvoice, 'retailer_invoice_num',
-      'Retailer/Website', 'retailer_website', 'retailer',
-    ];
-    final metadataValues = <String>[
-      for (final k in searchFields)
-        if (m[k] != null && m[k].toString().trim().isNotEmpty) m[k].toString(),
-    ];
-
-    if (MintHelpers.matchesMintAwareSearch(
-      trimmedQuery,
-      metadataValues,
-      mint: MintHelpers.readMintFacility(m),
-      mintMark: MintHelpers.readMintMark(m),
-      knownNoMintMark: m['mint_mark_verified_none'] == true,
-      denomCanonical: denomCanonical,
-    )) {
-      return true;
-    }
-
-    // Normalized alphanumeric token matching (e.g. "#ST-78" <-> "ST78").
-    // Skip when any query token is a mint code or "nmm" so single-letter "p"
-    // or "(p)" cannot substring-match words like "Copper" or "Proof".
-    const mintGuardTokens = {'p', 'd', 's', 'o', 'w', 'c', 'm', 'nmm'};
-    final rawWhitespaceTokens = trimmedQuery.split(RegExp(r'\s+'));
-    final hasMintToken = rawWhitespaceTokens.any((tok) {
-      final stripped = tok.replaceAll(RegExp(r'^[()]+|[()]+$'), '');
-      return mintGuardTokens.contains(stripped);
-    });
-    if (!hasMintToken) {
-      final queryTokens = rawWhitespaceTokens
-          .map(InventoryItemRecord.normalizeSearchToken)
-          .where((t) => t.isNotEmpty)
-          .toList();
-      if (queryTokens.isNotEmpty) {
-        final combinedNorm = InventoryItemRecord.normalizeSearchToken(
-          [
-            ...metadataValues,
-            MintHelpers.readMintMark(m),
-          ].where((s) => s.trim().isNotEmpty).join(' '),
-        );
-        if (queryTokens.every(combinedNorm.contains)) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
+  ) =>
+      CollectionSearchFilter.matchesSearchQuery(m, rawQuery);
 
   @override
   State<MyCollectionScreen> createState() => _MyCollectionScreenState();

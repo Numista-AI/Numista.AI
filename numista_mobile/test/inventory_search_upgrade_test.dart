@@ -501,6 +501,52 @@ void main() {
       expect(CollectionSearchFilter.matchesSearchQuery(peace, 'morgan dollar'), isFalse);
     });
 
+    test('N8b: "silver dollar" matches Dollar coins ONLY and excludes Quarter Dollar & Half Dollar', () {
+      final silverQuarter = {
+        'Year': '2026',
+        'Denomination': 'Quarter Dollar',
+        'Program/Series': 'Semiquincentennial Quarter Dollar',
+        'Metal Content': '99.9% Silver',
+        'Is Silver': true,
+        'Description': '2026 Silver Proof Semiquincentennial Quarter Dollar',
+        'item_type': 'coin',
+      };
+      final silverHalf = {
+        'Year': '1943',
+        'Denomination': 'Half Dollar',
+        'Program/Series': 'Walking Liberty Half Dollar',
+        'Metal Content': '90% Silver',
+        'Is Silver': true,
+        'Description': '1943 Walking Liberty Silver Half Dollar',
+        'item_type': 'coin',
+      };
+      final morganDollar = {
+        'Year': '1883',
+        'Mint Mark': 'O',
+        'Denomination': 'Dollar',
+        'Program/Series': 'Morgan Dollar',
+        'Is Silver': true,
+        'item_type': 'coin',
+      };
+      final silverEagle = {
+        'Year': '2025',
+        'Mint Mark': 'W',
+        'Denomination': r'$1',
+        'Program/Series': 'American Silver Eagle',
+        'Is Silver': true,
+        'item_type': 'coin',
+      };
+      expect(CollectionSearchFilter.matchesSearchQuery(silverQuarter, 'silver dollar'), isFalse);
+      expect(CollectionSearchFilter.matchesSearchQuery(silverHalf, 'silver dollar'), isFalse);
+      expect(CollectionSearchFilter.matchesSearchQuery(morganDollar, 'silver dollar'), isTrue);
+      expect(CollectionSearchFilter.matchesSearchQuery(silverEagle, 'silver dollar'), isTrue);
+      // Verify "half dollar" and "quarter dollar" also stay strict to their denomination
+      expect(CollectionSearchFilter.matchesSearchQuery(silverQuarter, 'half dollar'), isFalse);
+      expect(CollectionSearchFilter.matchesSearchQuery(silverHalf, 'half dollar'), isTrue);
+      expect(CollectionSearchFilter.matchesSearchQuery(silverHalf, 'quarter dollar'), isFalse);
+      expect(CollectionSearchFilter.matchesSearchQuery(silverQuarter, 'quarter dollar'), isTrue);
+    });
+
     test('N9: missing, null, or malformed fields never throw', () {
       final malformed = <String, dynamic>{
         'Year': null,
@@ -704,6 +750,8 @@ void main() {
       // 2. Tap card "Related (1)" pill on coin_078 -> opens FindRelatedCoinsSheet
       final cardRelatedBtn = find.byKey(const Key('coin_card_find_related_coin_078'));
       expect(cardRelatedBtn, findsOneWidget);
+      await tester.ensureVisible(cardRelatedBtn);
+      await pumpFrames(tester);
       await tester.tap(cardRelatedBtn);
       await pumpFrames(tester);
 
@@ -758,6 +806,8 @@ void main() {
 
       final cardRelatedBtn = find.byKey(const Key('coin_card_find_related_coin_078'));
       expect(cardRelatedBtn, findsOneWidget);
+      await tester.ensureVisible(cardRelatedBtn);
+      await pumpFrames(tester);
       await tester.tap(cardRelatedBtn);
       await pumpFrames(tester);
       expect(tester.takeException(), isNull);
@@ -816,6 +866,74 @@ void main() {
       await pumpFrames(tester);
       expect(find.byKey(const Key('find_related_coins_sheet')), findsOneWidget);
       expect(find.text('Same NGC Submission #2115555'), findsOneWidget);
+    });
+  });
+
+  group('Post-737fb4a3 Rebase Integration — NMM (P) + SD Lot SKU + NGC Cert & VAM', () {
+    test('CollectionSearchIndex and matchesCollectionSearchQuery preserve NMM (P), NMM (W), Copper guard, SD SKU, NGC cert ranking, VAM, and GOUGE IN M simultaneously', () {
+      final phillyVam148 = <String, dynamic>{
+        'Year': '1886',
+        'mint': 'Philadelphia',
+        'Mint Mark': '',
+        'Denomination': 'Dollar',
+        'Program/Series': 'Morgan Dollar',
+        'Grading Service': 'NGC',
+        'Certification Number': '2115555-148',
+        'Description': 'NGC MS63 1886 \$1 VAM-21 MPD GOUGE IN M Top-100',
+        'Retailer Item No.': '#ST-78',
+      };
+      final westPointNmm = <String, dynamic>{
+        'Year': '2026',
+        'mint': 'West Point Mint',
+        'mint_mark': '',
+        'Denomination': 'Morgan Silver Dollar',
+        'Theme/Subject': 'Enhanced Uncirculated',
+      };
+      final copper1921D = <String, dynamic>{
+        'Year': '1921',
+        'mint': 'Denver',
+        'mint_mark': 'D',
+        'Denomination': 'Peace Silver Dollar',
+        'Variety': 'High Relief Copper Trial Proof',
+      };
+
+      expect(collectionCardDisplayTitle(phillyVam148), '1886 NMM (P) Morgan Dollar');
+      for (final q in const [
+        '2115555-148',
+        '2115555148',
+        'vam21',
+        'VAM-21',
+        'GOUGE IN M',
+        'Top 100',
+        'ST78',
+        '#ST-78',
+        'NMM (P)',
+        '1886 nmm (p)',
+        '(p)',
+        'P',
+      ]) {
+        expect(
+          MyCollectionScreen.matchesCollectionSearchQuery(phillyVam148, q),
+          isTrue,
+          reason: 'Expected phillyVam148 to match "$q"',
+        );
+      }
+      expect(MyCollectionScreen.matchesCollectionSearchQuery(westPointNmm, 'NMM (W)'), isTrue);
+      expect(MyCollectionScreen.matchesCollectionSearchQuery(westPointNmm, '2026 nmm (w)'), isTrue);
+      expect(MyCollectionScreen.matchesCollectionSearchQuery(copper1921D, 'p'), isFalse);
+      expect(MyCollectionScreen.matchesCollectionSearchQuery(copper1921D, '(p)'), isFalse);
+      expect(MyCollectionScreen.matchesCollectionSearchQuery(copper1921D, '1921 nmm (p)'), isFalse);
+
+      final index = CollectionSearchIndex.build([
+        CollectionRow(id: 'wp', data: westPointNmm),
+        CollectionRow(id: 'c21d', data: copper1921D),
+        CollectionRow(id: 'p148', data: phillyVam148),
+      ]);
+      final nmmPRanked = index.filterAndRank(query: '1886 nmm (p)');
+      expect(nmmPRanked.map((r) => r.row.id).toList(), ['p148']);
+      final exactCertRanked = index.filterAndRank(query: '2115555-148');
+      expect(exactCertRanked.first.row.id, 'p148');
+      expect(exactCertRanked.first.tier, SearchMatchTier.exactCert);
     });
   });
 }
