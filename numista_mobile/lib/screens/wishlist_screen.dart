@@ -111,7 +111,7 @@ class _WishlistScreenState extends State<WishlistScreen> {
       final Map<String, Map<String, dynamic>> mergedDocs = {};
       for (final d in primarySnap.docs) {
         final data = d.data();
-        if (!isSoldItem(data)) mergedDocs[d.id] = data;
+        if (!isInactiveCollectionItem(data)) mergedDocs[d.id] = data;
       }
 
       // Cross-path merge if primary email path is empty and user has a UID path.
@@ -126,7 +126,7 @@ class _WishlistScreenState extends State<WishlistScreen> {
             .get();
         for (final d in uidSnap.docs) {
           final data = d.data();
-          if (!isSoldItem(data)) mergedDocs[d.id] = data;
+          if (!isInactiveCollectionItem(data)) mergedDocs[d.id] = data;
         }
       }
 

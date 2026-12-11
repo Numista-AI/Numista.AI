@@ -75,9 +75,10 @@ async def generate_attorney_link(req: GenerateAttorneyLinkRequest, _user: dict =
         expires_dt = now_dt + datetime.timedelta(days=min(max(req.valid_days if req.valid_days is not None else 7, 1), 30))
 
         # 1. Fetch collector's current coins and currency for frozen snapshot
+        from services.item_state import is_inactive_item
         user_ref = db.collection("users").document(req.owner_uid)
-        coins_snap = [d for d in user_ref.collection("coins").get() if (d.to_dict() or {}).get("status") != "sold"]  # R3
-        currency_snap = user_ref.collection("currency").get()
+        coins_snap = [d for d in user_ref.collection("coins").get() if not is_inactive_item(d.to_dict() or {})]  # R3 / Fix 3b
+        currency_snap = [d for d in user_ref.collection("currency").get() if not is_inactive_item(d.to_dict() or {})]
 
         total_coins = len(coins_snap)
         total_currency = len(currency_snap)

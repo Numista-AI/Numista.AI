@@ -127,11 +127,12 @@ async def import_spreadsheet(
     existing_certs = set()
     existing_combos = set()
     try:
+        from services.item_state import is_inactive_item
         existing_docs = db.collection("users").document(user_id).collection("coins").get()
         for d in existing_docs:
             data = d.to_dict() or {}
-            if data.get("status") == "sold":
-                continue  # R3: a Sold item does not make an imported row a duplicate
+            if is_inactive_item(data):
+                continue  # R3 / Fix 3b: a Sold or voided item does not make an imported row a duplicate
             cert = data.get("cert_number") or data.get("Cert Number")
             if cert:
                 existing_certs.add(str(cert).strip().lower())

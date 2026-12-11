@@ -149,6 +149,7 @@ class _CurrencyCollectionScreenState extends State<CurrencyCollectionScreen> {
         _currencyNotes = snap.docs
             .where((d) => !isVoidedItem(d.data()))
             .map((d) => {'id': d.id, '_storage': 'currency', ...d.data()})
+            .where((m) => !isVoidedItem(m))
             .toList();
         _currencySeen = true;
         _publishNotes();

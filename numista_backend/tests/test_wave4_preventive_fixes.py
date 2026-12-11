@@ -289,3 +289,38 @@ def test_d12_estate_test_guard_live_vs_allowlisted_test_account():
         assert r4.status_code == 200
         assert r4.headers.get("X-Estate-Test-Mode") == "true"
         mock_db.collection.return_value.document.return_value.collection.return_value.document.return_value.set.assert_not_called()
+
+
+def test_fix3b_item_state_excludes_voided_and_undone():
+    from services.item_state import is_sold_item, is_voided_item, is_inactive_item, unsold_docs
+    from services.allowance_service import is_eligible_item
+
+    class _FakeDoc:
+        def __init__(self, doc_id, data):
+            self.id = doc_id
+            self._data = data
+
+        def to_dict(self):
+            return dict(self._data)
+
+    docs = [
+        _FakeDoc("c1", {"Year": "1921", "status": "staged"}),
+        _FakeDoc("c2", {"Year": "1922", "status": "sold"}),
+        _FakeDoc("c3", {"Program/Series": "FT-TEST 1899 Morgan Dollar CC", "status": "voided"}),
+        _FakeDoc("c4", {"Program/Series": "Undone Coin", "status": "undone"}),
+        _FakeDoc("c5", {"Program/Series": "Flag Voided", "voided": True}),
+        _FakeDoc("c6", {"Program/Series": "Active Coin"}),
+    ]
+
+    assert is_sold_item({"status": "voided"}) is False
+    assert is_voided_item({"status": "voided"}) is True
+    assert is_voided_item({"status": "undone"}) is True
+    assert is_voided_item({"is_voided": True}) is True
+    assert is_inactive_item({"status": "voided"}) is True
+    assert is_eligible_item({"status": "voided"}) is False
+    assert is_eligible_item({"status": "undone"}) is False
+    assert is_eligible_item({"status": "staged"}) is True
+
+    kept = [d.id for d in unsold_docs(docs)]
+    assert kept == ["c1", "c6"]
+

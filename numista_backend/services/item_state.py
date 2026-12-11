@@ -14,8 +14,26 @@ def is_sold_item(data: Dict[str, Any]) -> bool:
     return (data or {}).get("status") == "sold"
 
 
+def is_voided_item(data: Dict[str, Any]) -> bool:
+    """True when a document was voided or undone and must be excluded from active views/counts."""
+    d = data or {}
+    status = str(d.get("status") or "").strip().lower()
+    if status in ("voided", "undone"):
+        return True
+    return bool(
+        d.get("voided") is True
+        or d.get("is_voided") is True
+        or d.get("undone") is True
+    )
+
+
+def is_inactive_item(data: Dict[str, Any]) -> bool:
+    """True for Sold, voided, or undone items that are not active owned inventory."""
+    return is_sold_item(data) or is_voided_item(data)
+
+
 def unsold_docs(docs: Iterable[Any]) -> Iterator[Any]:
-    """Filter Firestore snapshots, dropping Sold items."""
+    """Filter Firestore snapshots, dropping Sold and voided/undone items."""
     for doc in docs:
-        if not is_sold_item(doc.to_dict() or {}):
+        if not is_inactive_item(doc.to_dict() or {}):
             yield doc

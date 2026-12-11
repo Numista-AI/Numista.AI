@@ -357,9 +357,11 @@ def get_coin_count(user_identifier: str) -> int:
     try:
         coins_ref = db.collection("users").document(user_identifier).collection("coins")
         total = coins_ref.count().get()[0][0].value
-        # R3 (Mark Sold, never delete): Sold items keep their doc but are not part of the owned count.
+        # R3 / Fix 3b: Sold and voided/undone items keep their doc but are not part of the owned count.
         sold = coins_ref.where("status", "==", "sold").count().get()[0][0].value
-        return max(0, total - sold)
+        voided = coins_ref.where("status", "==", "voided").count().get()[0][0].value
+        undone = coins_ref.where("status", "==", "undone").count().get()[0][0].value
+        return max(0, total - sold - voided - undone)
     except Exception as e:
         print(f"[Tier Gatekeeper] Error counting coins for {user_identifier}: {e}")
         return 0

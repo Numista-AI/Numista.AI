@@ -287,9 +287,9 @@ class MorganChatContextService {
           safeValStateFetch(),
         ).wait;
         valuationStateData = valStateRes;
-        final liveDocs = coinsRes.where((d) => !isSoldItem(d)).toList();
-        currencyDataList = curRes.where((d) => !isSoldItem(d)).toList();
-        worldDataList = worldRes.where((d) => !isSoldItem(d)).toList();
+        final liveDocs = coinsRes.where((d) => !isInactiveCollectionItem(d)).toList();
+        currencyDataList = curRes.where((d) => !isInactiveCollectionItem(d)).toList();
+        worldDataList = worldRes.where((d) => !isInactiveCollectionItem(d)).toList();
         worldDocsCount = worldDataList.length;
         if (liveDocs.isEmpty && currencyDataList.isEmpty && worldDocsCount == 0) {
           final parsed = parseValuationState(valuationStateData);
@@ -343,13 +343,13 @@ class MorganChatContextService {
 
         valuationStateData = valStateSnap?.exists == true ? valStateSnap?.data() : null;
 
-        final liveDocs = coinsSnap.docs.where((d) => !isSoldItem(d.data())).toList();
+        final liveDocs = coinsSnap.docs.where((d) => !isInactiveCollectionItem(d.data())).toList();
         currencyDataList = (currencySnap?.docs ?? [])
             .map((d) => d.data())
-            .where((d) => !isSoldItem(d))
+            .where((d) => !isInactiveCollectionItem(d))
             .toList();
         final worldDocs = (worldSnap?.docs ?? [])
-            .where((d) => !isSoldItem(d.data()))
+            .where((d) => !isInactiveCollectionItem(d.data()))
             .toList();
         worldDataList = worldDocs.map((d) => d.data()).toList();
         worldDocsCount = worldDataList.length;

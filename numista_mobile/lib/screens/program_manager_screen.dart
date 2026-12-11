@@ -121,8 +121,8 @@ class _ProgramManagerScreenState extends State<ProgramManagerScreen> {
         .limit(2000)
         .get()
         .then((snap) {
-          // R3: Sold items keep their doc as a record and do not count toward program progress.
-          final liveDocs = snap.docs.where((d) => !isSoldItem(d.data())).toList();
+          // R3 / Fix 3b: Sold & voided items keep their doc as a record and do not count toward program progress.
+          final liveDocs = snap.docs.where((d) => !isInactiveCollectionItem(d.data())).toList();
           // Populate the state-local cache on a live fetch.
           _cachedCoinDocs = liveDocs;
           _cacheTimestamp = DateTime.now();
@@ -143,7 +143,7 @@ class _ProgramManagerScreenState extends State<ProgramManagerScreen> {
         .limit(2000)
         .get(const GetOptions(source: Source.server))
         .then((snap) {
-          final liveDocs = snap.docs.where((d) => !isSoldItem(d.data())).toList();
+          final liveDocs = snap.docs.where((d) => !isInactiveCollectionItem(d.data())).toList();
           _cachedCoinDocs = liveDocs;
           _cacheTimestamp = DateTime.now();
           return liveDocs;
