@@ -49,9 +49,11 @@ import '../services/set_grouping_service.dart';
 import '../models/collection_row.dart';
 import '../constants.dart';
 import '../utils/collection_search_filter.dart';
+import '../utils/collection_search_index.dart';
 import '../widgets/collection_card_valuation_row.dart';
 import '../widgets/collection_card_image.dart';
 import '../widgets/batch_valuation_confirm_dialog.dart';
+import '../widgets/find_related_coins_sheet.dart';
 
 /// Same title the coin cards use: year, mint, and the design name.
 String collectionCardDisplayTitle(Map<String, dynamic> m, {bool virtualChild = false}) {
@@ -160,13 +162,24 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
   String? _selectedMintMark;
   String? _selectedDenomination;
   Set<String>? _morganCoinIdsFilter;
+  Set<String>? _relatedFilterIds;
+  String? _relatedFilterLabel;
+
+  // Snapshot-scoped search index & dropdown option cache (built once per snapshot)
+  CollectionSearchIndex? _searchIndex;
+  List<QueryDocumentSnapshot<Map<String, dynamic>>>? _indexedDocsRef;
+  int _indexedDocsLen = -1;
+  bool _indexedShowSold = false;
+  String _indexedTab = '';
+  List<CollectionRow>? _cachedVisibleRows;
 
   bool get _hasActiveFilters =>
       _searchQuery.trim().isNotEmpty ||
       _coinOriginFilter != 'All' ||
       _selectedMintMark != null ||
       _selectedDenomination != null ||
-      (_morganCoinIdsFilter != null && _morganCoinIdsFilter!.isNotEmpty);
+      (_morganCoinIdsFilter != null && _morganCoinIdsFilter!.isNotEmpty) ||
+      (_relatedFilterIds != null && _relatedFilterIds!.isNotEmpty);
 
   void _clearAllFilters() {
     _searchDebounce?.cancel();
@@ -177,10 +190,33 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
       _selectedMintMark = null;
       _selectedDenomination = null;
       _morganCoinIdsFilter = null;
+      _relatedFilterIds = null;
+      _relatedFilterLabel = null;
     });
     MorganScreenStateRegistry.instance.updateContextData({
       'activeSearchQuery': '',
     });
+  }
+
+  /// Builds the precomputed CollectionSearchIndex once per Firestore snapshot /
+  /// visibility toggle rather than re-scanning every row on each keystroke.
+  void _ensureSnapshotCache() {
+    final docs = _cachedCoinsDocs;
+    if (_searchIndex != null &&
+        identical(_indexedDocsRef, docs) &&
+        _indexedDocsLen == docs.length &&
+        _indexedShowSold == _showSold &&
+        _indexedTab == _currentTab) {
+      return;
+    }
+    final expanded = _expandedRows();
+    final visible = _visibleCoinRows(expanded);
+    _cachedVisibleRows = visible;
+    _searchIndex = CollectionSearchIndex.build(visible);
+    _indexedDocsRef = docs;
+    _indexedDocsLen = docs.length;
+    _indexedShowSold = _showSold;
+    _indexedTab = _currentTab;
   }
   // _showInspector removed — inspector is now always expanded in the dialog
   // Default: sort by date added, newest first (column index -1 = special Added sort)
@@ -1130,109 +1166,126 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
     }).toList();
   }
 
-  /// Filter CollectionRows — adapted from _filtered() for the CollectionRow pipeline.
-  /// - Transferred items: hidden
-  /// - Supplies: hidden
-  /// - Virtual non-coin children on Coins tab: hidden
-  /// - Real parent_set_id children: always shown (exclusive rule prevents virtual dupes)
-  /// - Origin filter: U.S. / World via _rowField
-  /// - Mint Mark + Denomination dropdowns + multi-word AND search via CollectionSearchFilter
-  List<CollectionRow> _filteredRows(List<CollectionRow> rows) {
-    // Phase 1: Visibility gate
-    final List<CollectionRow> visible = _visibleCoinRows(rows);
+  /// Filter & rank CollectionRows using the snapshot-cached CollectionSearchIndex.
+  /// - Transferred items / supplies / sold (unless shown): excluded in _visibleCoinRows
+  /// - Origin filter (U.S. / World), Morgan coinIds, Related group IDs
+  /// - Mint Mark + Denomination dropdowns + multi-word AND search + cert match tiering
+  List<RankedRowResult> _filteredAndRankedRows() {
+    _ensureSnapshotCache();
+    final visible = _cachedVisibleRows!;
+    final index = _searchIndex!;
 
-    // Phase 2: Origin filter (U.S. / World)
-    const usAllowList = {
-      'united states', 'usa', 'us', 'united states of america', 'u.s.', 'u.s.a.',
-      'united states mint', 'puerto rico', 'guam', 'u.s. virgin islands', 'usvi',
-      'american samoa', 'northern mariana islands', 'confederate states', 'csa', 'us philippines'
-    };
-    const usDenoms = {
-      'quarter dollar', 'quarter', 'dime', 'one cent', 'cent', 'penny',
-      'lincoln cent', 'jefferson nickel', 'half dollar', 'dollar',
-      'five dollars (half eagle)', 'half eagle', 'eagle', 'double eagle',
-      'silver eagle', 'gold eagle', 'sacagawea', 'susan b. anthony'
-    };
+    Set<String>? allowedIds;
+    final hasOrigin = _coinOriginFilter != 'All';
+    final hasMorgan = _morganCoinIdsFilter != null && _morganCoinIdsFilter!.isNotEmpty;
+    final hasRelated = _relatedFilterIds != null && _relatedFilterIds!.isNotEmpty;
 
-    final originFiltered = visible.where((row) {
-      if (_coinOriginFilter == 'All') return true;
-      final m = row.data;
-      final countryClean = _rowField(m, 'country', 'Country').toLowerCase().trim();
-      final denomClean = _rowField(m, 'denomination', 'Denomination').toLowerCase().trim();
-      final isUSCountry = usAllowList.contains(countryClean);
-      final isUSDenom = usDenoms.contains(denomClean)
-          || denomClean.contains('quarter')
-          || denomClean.contains('dime')
-          || denomClean.contains('cent');
+    if (hasOrigin || hasMorgan || hasRelated) {
+      const usAllowList = {
+        'united states', 'usa', 'us', 'united states of america', 'u.s.', 'u.s.a.',
+        'united states mint', 'puerto rico', 'guam', 'u.s. virgin islands', 'usvi',
+        'american samoa', 'northern mariana islands', 'confederate states', 'csa', 'us philippines'
+      };
+      const usDenoms = {
+        'quarter dollar', 'quarter', 'dime', 'one cent', 'cent', 'penny',
+        'lincoln cent', 'jefferson nickel', 'half dollar', 'dollar',
+        'five dollars (half eagle)', 'half eagle', 'eagle', 'double eagle',
+        'silver eagle', 'gold eagle', 'sacagawea', 'susan b. anthony'
+      };
 
-      bool isForeign;
-      if (m['is_foreign'] == false) {
-        isForeign = false;
-      } else if (isUSCountry) {
-        isForeign = false;
-      } else if ((countryClean.isEmpty || countryClean == 'none') && isUSDenom) {
-        isForeign = false;
-      } else {
-        isForeign = (m['is_foreign'] as bool?) ?? false;
+      allowedIds = <String>{};
+      for (final row in visible) {
+        if (hasMorgan && !_morganCoinIdsFilter!.contains(row.id)) continue;
+        if (hasRelated && !_relatedFilterIds!.contains(row.id)) continue;
+        if (hasOrigin) {
+          final m = row.data;
+          final countryClean = _rowField(m, 'country', 'Country').toLowerCase().trim();
+          final denomClean = _rowField(m, 'denomination', 'Denomination').toLowerCase().trim();
+          final isUSCountry = usAllowList.contains(countryClean);
+          final isUSDenom = usDenoms.contains(denomClean) ||
+              denomClean.contains('quarter') ||
+              denomClean.contains('dime') ||
+              denomClean.contains('cent');
+
+          bool isForeign;
+          if (m['is_foreign'] == false) {
+            isForeign = false;
+          } else if (isUSCountry) {
+            isForeign = false;
+          } else if ((countryClean.isEmpty || countryClean == 'none') && isUSDenom) {
+            isForeign = false;
+          } else {
+            isForeign = (m['is_foreign'] as bool?) ?? false;
+          }
+
+          if (_coinOriginFilter == 'World' && !isForeign) continue;
+          if (_coinOriginFilter == 'U.S.' && isForeign) continue;
+        }
+        allowedIds.add(row.id);
       }
+      if (allowedIds.isEmpty) return const <RankedRowResult>[];
+    }
 
-      if (_coinOriginFilter == 'World') return isForeign;
-      if (_coinOriginFilter == 'U.S.') return !isForeign;
-      return true;
-    }).toList();
-
-    // Phase 2.5: Analytics / Morgan coinIds filter
-    final idFiltered = (_morganCoinIdsFilter == null || _morganCoinIdsFilter!.isEmpty)
-        ? originFiltered
-        : originFiltered.where((row) => _morganCoinIdsFilter!.contains(row.id)).toList();
-
-    // Phase 3: Mint Mark, Denomination & multi-word AND search
-    return idFiltered.where((row) {
-      final m = row.data;
-      if (!CollectionSearchFilter.matchesMintMark(m, _selectedMintMark)) {
-        return false;
-      }
-      if (!CollectionSearchFilter.matchesDenomination(m, _selectedDenomination)) {
-        return false;
-      }
-      return CollectionSearchFilter.matchesSearchQuery(m, _searchQuery);
-    }).toList();
+    return index.filterAndRank(
+      query: _searchQuery,
+      selectedMintMark: _selectedMintMark,
+      selectedDenomination: _selectedDenomination,
+      allowedIds: allowedIds,
+    );
   }
 
-  /// Sort CollectionRows — adapted from _sorted() for the CollectionRow pipeline.
-  List<CollectionRow> _sortedRows(List<CollectionRow> raw) {
-    final copy = List<CollectionRow>.from(raw);
-
-    // Special case: index -1 = sort by Added/timestamp
+  int _compareRowsByUserSort(CollectionRow a, CollectionRow b) {
     if (_sortColumnIndex < 0) {
-      copy.sort((a, b) {
-        final aTs = a.data['Added'] ?? a.data['timestamp'] ?? a.data['created_at'];
-        final bTs = b.data['Added'] ?? b.data['timestamp'] ?? b.data['created_at'];
+      final aTs = a.data['Added'] ?? a.data['timestamp'] ?? a.data['created_at'];
+      final bTs = b.data['Added'] ?? b.data['timestamp'] ?? b.data['created_at'];
 
-        final aHas = aTs is Timestamp;
-        final bHas = bTs is Timestamp;
+      final aHas = aTs is Timestamp;
+      final bHas = bTs is Timestamp;
 
-        if (aHas && bHas) {
-          return _sortAscending ? aTs.compareTo(bTs) : bTs.compareTo(aTs);
-        }
-        if (aHas && !bHas) return _sortAscending ? 1 : -1;
-        if (!aHas && bHas) return _sortAscending ? -1 : 1;
-        return _sortAscending ? a.id.compareTo(b.id) : b.id.compareTo(a.id);
-      });
-      return copy;
+      if (aHas && bHas) {
+        return _sortAscending ? aTs.compareTo(bTs) : bTs.compareTo(aTs);
+      }
+      if (aHas && !bHas) return _sortAscending ? 1 : -1;
+      if (!aHas && bHas) return _sortAscending ? -1 : 1;
+      return _sortAscending ? a.id.compareTo(b.id) : b.id.compareTo(a.id);
     }
 
     final field = _columns[_sortColumnIndex].field;
+    final ak = _sortKey(field, a.data);
+    final bk = _sortKey(field, b.data);
+    final int cmp;
+    if (ak is double && bk is double) {
+      cmp = ak.compareTo(bk);
+    } else {
+      cmp = ak.toString().compareTo(bk.toString());
+    }
+    return _sortAscending ? cmp : -cmp;
+  }
+
+  /// Sort RankedRowResults:
+  /// - Empty search: pure user column sort.
+  /// - Active search: match tier ASC (exact cert first -> cert prefix/item ->
+  ///   general match), with same-NGC-submission line order on default sort
+  ///   and user column sort as tie-breaker inside each tier.
+  List<RankedRowResult> _sortedRankedRows(List<RankedRowResult> raw) {
+    final copy = List<RankedRowResult>.from(raw);
+    final hasSearch = _searchQuery.trim().isNotEmpty;
+
     copy.sort((a, b) {
-      final ak = _sortKey(field, a.data);
-      final bk = _sortKey(field, b.data);
-      int cmp;
-      if (ak is double && bk is double) {
-        cmp = ak.compareTo(bk);
-      } else {
-        cmp = ak.toString().compareTo(bk.toString());
+      if (hasSearch) {
+        final tierCmp = a.tier.index.compareTo(b.tier.index);
+        if (tierCmp != 0) return tierCmp;
+        if (_sortColumnIndex < 0 &&
+            a.tier == SearchMatchTier.certPrefixOrExactItem &&
+            a.ngcSubmissionPrefix != null &&
+            a.ngcSubmissionPrefix == b.ngcSubmissionPrefix &&
+            a.ngcSubmissionLine != null &&
+            b.ngcSubmissionLine != null) {
+          final lineCmp = a.ngcSubmissionLine!.compareTo(b.ngcSubmissionLine!);
+          if (lineCmp != 0) return lineCmp;
+        }
       }
-      return _sortAscending ? cmp : -cmp;
+      return _compareRowsByUserSort(a.row, b.row);
     });
     return copy;
   }
@@ -1296,12 +1349,24 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
       return true;
     }).toList();
 
-    if (_selectedMintMark == null &&
+    final hasMorganFilter =
+        _morganCoinIdsFilter != null && _morganCoinIdsFilter!.isNotEmpty;
+    final hasRelatedFilter =
+        _relatedFilterIds != null && _relatedFilterIds!.isNotEmpty;
+    if (!hasMorganFilter &&
+        !hasRelatedFilter &&
+        _selectedMintMark == null &&
         _selectedDenomination == null &&
         _searchQuery.trim().isEmpty) {
       return originFiltered;
     }
     return originFiltered.where((doc) {
+      if (hasMorganFilter && !_morganCoinIdsFilter!.contains(doc.id)) {
+        return false;
+      }
+      if (hasRelatedFilter && !_relatedFilterIds!.contains(doc.id)) {
+        return false;
+      }
       final m = (doc.data() as Map<String, dynamic>?) ?? {};
       if (!CollectionSearchFilter.matchesMintMark(m, _selectedMintMark)) {
         return false;
@@ -1528,8 +1593,11 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
         if (_coinsError != null && _cachedCoinsDocs.isEmpty) {
           return _buildErrorState(onRetry: _subscribeCoinsStream);
         }
-        final allRows = _expandedRows();
-        final rows    = _sortedRows(_filteredRows(allRows));
+        _ensureSnapshotCache();
+        final sortedRanked = _sortedRankedRows(_filteredAndRankedRows());
+        final rows = sortedRanked.map((r) => r.row).toList();
+        final hasExactCertMatch = _searchQuery.trim().isNotEmpty &&
+            sortedRanked.any((r) => r.tier == SearchMatchTier.exactCert);
 
         if (_selectedCoinId == null && rows.isNotEmpty) {
           // For initial selection, pick the first real doc
@@ -1550,7 +1618,12 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
           builder: (context, modeSnap) {
             final advanced = modeSnap.data ?? false;
             return SingleChildScrollView(
-              child: _buildCoinsTab(rows, allRows, advanced: advanced),
+              child: _buildCoinsTab(
+                rows,
+                _cachedVisibleRows ?? const [],
+                advanced: advanced,
+                hasExactCertMatch: hasExactCertMatch,
+              ),
             );
           },
         );
@@ -1619,7 +1692,12 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
     );
   }
 
-  Widget _buildCoinsTab(List<CollectionRow> rows, List<CollectionRow> allRows, {bool advanced = false}) {
+  Widget _buildCoinsTab(
+    List<CollectionRow> rows,
+    List<CollectionRow> visibleCoinsRows, {
+    bool advanced = false,
+    bool hasExactCertMatch = false,
+  }) {
     final mediaSize = MediaQuery.sizeOf(context);
     final isWideViewport = mediaSize.width >= 900;
     final chromeReserve = isWideViewport ? 248.0 : 372.0;
@@ -1628,14 +1706,11 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
       mediaSize.height - chromeReserve,
     );
 
-    final visibleCoinsRows = _visibleCoinRows(allRows);
-    final visibleMaps = visibleCoinsRows.map((r) => r.data);
-    final mintOptions = CollectionSearchFilter.availableMintMarks(
-      visibleMaps,
+    final index = _searchIndex!;
+    final mintOptions = index.availableMintMarks(
       activeSelection: _selectedMintMark,
     );
-    final denomOptions = CollectionSearchFilter.availableDenominations(
-      visibleMaps,
+    final denomOptions = index.availableDenominations(
       activeSelection: _selectedDenomination,
     );
     final effectiveMint =
@@ -1704,6 +1779,54 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                   ),
                 ),
               ),
+              if (hasExactCertMatch)
+                Container(
+                  key: const Key('collection_exact_cert_rank_chip'),
+                  height: 44,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEFF6FF),
+                    border: Border.all(color: const Color(0xFF1D4F91)),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.verified_outlined,
+                          size: 16, color: Color(0xFF1D4F91)),
+                      SizedBox(width: 6),
+                      Text(
+                        'Exact cert match first',
+                        style: TextStyle(
+                          color: Color(0xFF1D4F91),
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (_relatedFilterIds != null && _relatedFilterIds!.isNotEmpty)
+                InputChip(
+                  key: const Key('collection_related_filter_chip'),
+                  avatar: const Icon(Icons.hub_outlined,
+                      size: 16, color: Color(0xFF1D4F91)),
+                  label: Text(
+                    'Related: ${_relatedFilterLabel ?? 'Group'}',
+                    style: const TextStyle(
+                      color: Color(0xFF1D4F91),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  backgroundColor: const Color(0xFFEFF6FF),
+                  side: const BorderSide(color: Color(0xFF1D4F91)),
+                  deleteIconColor: const Color(0xFF1D4F91),
+                  onDeleted: () => setState(() {
+                    _relatedFilterIds = null;
+                    _relatedFilterLabel = null;
+                  }),
+                ),
               if (_hasActiveFilters)
                 SizedBox(
                   height: 44,
@@ -3379,27 +3502,41 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                   hoverColor: _accent.withAlpha(20),
                   child: Padding(
                     padding: EdgeInsets.symmetric(horizontal: 2),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _iconBtn(
-                          Icons.info_outline,
-                          crw.isVirtualChild ? 'View Parent Set' : 'View Details',
-                          () => _openCoinDetailsForRow(crw, docs),
-                        ),
-                        if (canMutate) _iconBtn(Icons.edit_outlined, 'Edit',
-                            () => _onEdit(crw.id, m)),
-                        if (canMutate) _iconBtn(Icons.auto_stories, 'AI Deep Dive',
-                            () => _onDeepDive(crw.id, m)),
-                        if (canMutate) _iconBtn(Icons.delete_outline, 'Delete',
-                            () => _onDelete(crw.id, m)),
-                        // "Group as set" for loose coins not already in a set
-                        if (canMutate
-                            && m['is_set'] != true && m['isSet'] != true
-                            && (m['parent_set_id'] == null || m['parent_set_id'].toString().isEmpty))
-                          _iconBtn(Icons.create_new_folder_outlined, 'Group as Set', () => _showGroupAsSetDialog(crw.id, m)),
-                        if (canMutate && (m['is_set'] == true || m['isSet'] == true))
-                          _iconBtn(Icons.link_off, 'Ungroup', () async {
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _iconBtn(
+                            Icons.info_outline,
+                            crw.isVirtualChild ? 'View Parent Set' : 'View Details',
+                            () => _openCoinDetailsForRow(crw, docs),
+                          ),
+                          _iconBtn(
+                            Icons.hub_outlined,
+                            'Find related coins',
+                            () => _openFindRelated(
+                              crw.isVirtualChild
+                                  ? (crw.parentDocId ?? crw.id)
+                                  : crw.id,
+                              m,
+                              docs,
+                            ),
+                            key: Key('coin_row_find_related_${crw.id}'),
+                          ),
+                          if (canMutate) _iconBtn(Icons.edit_outlined, 'Edit',
+                              () => _onEdit(crw.id, m)),
+                          if (canMutate) _iconBtn(Icons.auto_stories, 'AI Deep Dive',
+                              () => _onDeepDive(crw.id, m)),
+                          if (canMutate) _iconBtn(Icons.delete_outline, 'Delete',
+                              () => _onDelete(crw.id, m)),
+                          // "Group as set" for loose coins not already in a set
+                          if (canMutate
+                              && m['is_set'] != true && m['isSet'] != true
+                              && (m['parent_set_id'] == null || m['parent_set_id'].toString().isEmpty))
+                            _iconBtn(Icons.create_new_folder_outlined, 'Group as Set', () => _showGroupAsSetDialog(crw.id, m)),
+                          if (canMutate && (m['is_set'] == true || m['isSet'] == true))
+                            _iconBtn(Icons.link_off, 'Ungroup', () async {
                             final messenger = ScaffoldMessenger.of(context);
                             final confirm = await showDialog<bool>(
                               context: context,
@@ -3456,7 +3593,8 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                               }
                             }
                           }),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -3604,8 +3742,10 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
         final condition = _rowField(m, 'condition', _F.condition);
         // Valuation precedence and pending chip encapsulated in CollectionCardValuationRow (NET-780b v2.3)
 
-        // For virtual children, selection targets parent doc
+                        // For virtual children, selection targets parent doc
         final effectiveId = crw.isVirtualChild ? (crw.parentDocId ?? crw.id) : crw.id;
+        final relatedCount =
+            _searchIndex?.relatedCountFor(effectiveId, m) ?? 0;
 
         return Card(
           color: crw.isVirtualChild
@@ -3685,6 +3825,52 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                                   fontWeight: FontWeight.w800,
                                   color: Colors.black,
                                   letterSpacing: 0.5,
+                                ),
+                              ),
+                            ),
+                          ),
+                        if (!crw.isVirtualChild && relatedCount > 0)
+                          Positioned(
+                            bottom: 4,
+                            right: 4,
+                            child: Material(
+                              color: const Color(0xFF1D4F91),
+                              borderRadius: BorderRadius.circular(6),
+                              child: InkWell(
+                                key: Key('coin_card_find_related_${crw.id}'),
+                                borderRadius: BorderRadius.circular(6),
+                                onTap: () => _openFindRelated(
+                                  effectiveId,
+                                  m,
+                                  docs,
+                                ),
+                                child: Tooltip(
+                                  message: 'Find related coins ($relatedCount)',
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 4,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(
+                                          Icons.hub_outlined,
+                                          size: 13,
+                                          color: Colors.white,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          'Related ($relatedCount)',
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
@@ -3918,7 +4104,8 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
   }
 
 
-  Widget _iconBtn(IconData icon, String tip, VoidCallback onTap) => IconButton(
+  Widget _iconBtn(IconData icon, String tip, VoidCallback onTap, {Key? key}) => IconButton(
+    key: key,
     icon: Icon(icon, size: 16),
     tooltip: tip,
     color: _subtext,
@@ -4365,12 +4552,46 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
       ),
     );
   }
+  void _openFindRelated(
+    String coinId,
+    Map<String, dynamic> data,
+    List<CollectionRow> docs,
+  ) {
+    _ensureSnapshotCache();
+    final matches = _searchIndex!.findRelatedFor(coinId, data);
+    FindRelatedCoinsSheet.show(
+      context,
+      sourceId: coinId,
+      sourceTitle: collectionCardDisplayTitle(data),
+      sourceSubtitle: FindRelatedCoinsSheet.buildCoinSubtitle(data),
+      matches: matches,
+      onOpenCoin: (match) {
+        final targetDoc =
+            _cachedCoinsDocs.where((d) => d.id == match.id).firstOrNull;
+        _openCoinDetails(
+          coinId: match.id,
+          data: match.data,
+          snapshot: targetDoc ?? match.row?.snapshot,
+          docs: docs,
+        );
+      },
+      onFilterToGroup: (ids, label) {
+        setState(() {
+          _relatedFilterIds = ids;
+          _relatedFilterLabel = label;
+        });
+      },
+    );
+  }
+
   void _openCoinDetails({
     required String coinId,
     required Map<String, dynamic> data,
     required DocumentSnapshot? snapshot,
     required List<CollectionRow> docs,
   }) {
+    _ensureSnapshotCache();
+    final relatedCount = _searchIndex?.relatedCountFor(coinId, data) ?? 0;
     final coin = CoinModel.fromMap(data, coinId);
     UnifiedCoinDetailScreen.show(
       context,
@@ -4379,6 +4600,14 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
       initialParentIndex: resolveParentIndex(docs, coinId),
       collectionRows: docs,
       cachedCoinsDocs: _cachedCoinsDocs,
+      relatedCount: relatedCount,
+      onFindRelated: () => _openFindRelated(coinId, data, docs),
+      onFilterToRelatedGroup: (ids, label) {
+        setState(() {
+          _relatedFilterIds = ids;
+          _relatedFilterLabel = label;
+        });
+      },
       legacyOpen: () => CoinDetailScreen.show(
         context,
         coin: coin,
@@ -4388,6 +4617,8 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
             : null,
         onDeleted: () => setState(() {}),
         onEdited: () => setState(() {}),
+        relatedCount: relatedCount,
+        onFindRelated: () => _openFindRelated(coinId, data, docs),
       ),
     );
   }

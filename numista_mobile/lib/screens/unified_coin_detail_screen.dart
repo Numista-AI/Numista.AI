@@ -9,11 +9,14 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/coin_model.dart';
+import '../models/collection_row.dart';
 import '../services/mint_product_lookup_service.dart';
 import '../services/signed_photo_url_service.dart';
 import '../services/wishlist_service.dart';
 import '../utils/mint_helpers.dart';
 import '../utils/owned_storage_url.dart';
+import '../utils/related_coins_finder.dart';
+import '../widgets/find_related_coins_sheet.dart';
 import '../widgets/signed_storage_image.dart';
 import 'unified_coin_detail_deps.dart';
 
@@ -252,6 +255,9 @@ class UnifiedCoinDetailScreen extends StatefulWidget {
   final List<QueryDocumentSnapshot<Map<String, dynamic>>> cachedCoinsDocs;
   final PublicCoinProjection? publicProjection;
   final UnifiedCoinDetailDeps? deps;
+  final int? relatedCount;
+  final VoidCallback? onFindRelated;
+  final void Function(Set<String> ids, String label)? onFilterToRelatedGroup;
 
   const UnifiedCoinDetailScreen({
     super.key,
@@ -262,6 +268,9 @@ class UnifiedCoinDetailScreen extends StatefulWidget {
     this.collectionRows = const [],
     this.cachedCoinsDocs = const [],
     this.deps,
+    this.relatedCount,
+    this.onFindRelated,
+    this.onFilterToRelatedGroup,
   })  : initialCoin = initialCoin ?? coin,
         publicProjection = null;
 
@@ -274,7 +283,10 @@ class UnifiedCoinDetailScreen extends StatefulWidget {
         initialSnapshot = null,
         initialParentIndex = null,
         collectionRows = const [],
-        cachedCoinsDocs = const [];
+        cachedCoinsDocs = const [],
+        relatedCount = null,
+        onFindRelated = null,
+        onFilterToRelatedGroup = null;
 
   static Future<void> show(
     BuildContext context, {
@@ -284,6 +296,9 @@ class UnifiedCoinDetailScreen extends StatefulWidget {
     List<dynamic> collectionRows = const [],
     List<QueryDocumentSnapshot<Map<String, dynamic>>> cachedCoinsDocs = const [],
     required VoidCallback legacyOpen,
+    int? relatedCount,
+    VoidCallback? onFindRelated,
+    void Function(Set<String> ids, String label)? onFilterToRelatedGroup,
   }) async {
     if (!await UnifiedDetailsGate.isEnabled()) {
       legacyOpen();
@@ -299,6 +314,9 @@ class UnifiedCoinDetailScreen extends StatefulWidget {
           initialParentIndex: initialParentIndex,
           collectionRows: collectionRows,
           cachedCoinsDocs: cachedCoinsDocs,
+          relatedCount: relatedCount,
+          onFindRelated: onFindRelated,
+          onFilterToRelatedGroup: onFilterToRelatedGroup,
         ),
       ),
     );
@@ -607,6 +625,86 @@ class _UnifiedCoinDetailScreenState extends State<UnifiedCoinDetailScreen>
     _fetchLawsOnline(key ?? 'unlisted');
   }
 
+  List<CollectionRow> _candidateCollectionRows() {
+    final rows = <CollectionRow>[];
+    final seen = <String>{};
+    for (final raw in widget.collectionRows) {
+      if (raw is CollectionRow && seen.add(raw.id)) {
+        rows.add(raw);
+      }
+    }
+    for (final doc in widget.cachedCoinsDocs) {
+      if (seen.add(doc.id)) {
+        rows.add(CollectionRow(id: doc.id, data: doc.data(), snapshot: doc));
+      }
+    }
+    return rows;
+  }
+
+  Map<String, dynamic> _currentCoinMap(CoinModel coin) {
+    final snapData = _currentSnapshot?.data();
+    if (snapData is Map<String, dynamic>) {
+      return snapData;
+    }
+    for (final raw in widget.collectionRows) {
+      if (raw is CollectionRow && raw.id == coin.id) {
+        return raw.data;
+      }
+    }
+    return coin.toFirestore();
+  }
+
+  List<RelatedCoinMatch> _computeRelatedMatches(CoinModel coin) {
+    final candidates = _candidateCollectionRows();
+    if (candidates.isEmpty) return const [];
+    return RelatedCoinsFinder.findRelated(
+      targetId: coin.id,
+      targetData: _currentCoinMap(coin),
+      candidates: candidates
+          .map((r) => RelatedCoinCandidate(id: r.id, data: r.data, row: r))
+          .toList(),
+    );
+  }
+
+  void _handleFindRelated(BuildContext context, CoinModel coin) {
+    if (widget.onFindRelated != null &&
+        _currentCoin?.id == widget.initialCoin?.id) {
+      widget.onFindRelated!();
+      return;
+    }
+    final data = _currentCoinMap(coin);
+    final matches = _computeRelatedMatches(coin);
+    FindRelatedCoinsSheet.show(
+      context,
+      sourceId: coin.id,
+      sourceTitle: FindRelatedCoinsSheet.buildCoinTitle(data),
+      sourceSubtitle: FindRelatedCoinsSheet.buildCoinSubtitle(data),
+      matches: matches,
+      onOpenCoin: (match) {
+        final nextCoin = CoinModel.fromMap(match.data, match.id);
+        final nextSnap = widget.cachedCoinsDocs
+            .where((d) => d.id == match.id)
+            .firstOrNull;
+        setState(() {
+          _currentCoin = nextCoin;
+          _currentSnapshot = nextSnap ?? match.row?.snapshot;
+          _currentParentIndex =
+              resolveParentIndex(widget.collectionRows, match.id);
+          _showLegislation = false;
+          _showReverse = false;
+          _laws = null;
+          _lawsTimedOut = false;
+        });
+      },
+      onFilterToGroup: widget.onFilterToRelatedGroup == null
+          ? null
+          : (ids, label) {
+              Navigator.of(context).maybePop();
+              widget.onFilterToRelatedGroup!(ids, label);
+            },
+    );
+  }
+
   void _launchEbaySearch(CoinModel coin) {
     final mintMarkCompact = MintHelpers.formatMintMarkForDisplay(
       coin.mint,
@@ -817,6 +915,50 @@ class _UnifiedCoinDetailScreenState extends State<UnifiedCoinDetailScreen>
           ),
         ],
         if (!isPublic) ...[
+          if (coin != null &&
+              (widget.onFindRelated != null ||
+                  widget.collectionRows.isNotEmpty ||
+                  widget.cachedCoinsDocs.isNotEmpty)) ...[
+            const SizedBox(height: 8),
+            Builder(
+              builder: (ctx) {
+                final count = (widget.relatedCount != null &&
+                        _currentCoin?.id == widget.initialCoin?.id)
+                    ? widget.relatedCount!
+                    : _computeRelatedMatches(coin).length;
+                return SizedBox(
+                  width: double.infinity,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 48),
+                    child: OutlinedButton.icon(
+                      key: const Key('udv_find_related_btn'),
+                      onPressed: () => _handleFindRelated(ctx, coin),
+                      icon: const Icon(Icons.hub_outlined, size: 20),
+                      label: Text(
+                        count > 0 ? 'Find Related ($count)' : 'Find Related',
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: isDark
+                            ? const Color(0xFF93C5FD)
+                            : const Color(0xFF1D4F91),
+                        side: BorderSide(
+                          color: isDark
+                              ? const Color(0xFF60A5FA)
+                              : const Color(0xFF1D4F91),
+                          width: 1.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
           if (coin?.storageLocation.isNotEmpty ?? false)
             Text(coin!.storageLocation),
           if (coin?.personalNotes.isNotEmpty ?? false)
