@@ -2023,6 +2023,162 @@
     ]
   },
   {
+    "path": "/api/v1/sd_batches",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_sd_batches",
+    "tags": [
+      "SD Card Lot Batch"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
+    "path": "/api/v1/sd_batches",
+    "methods": [
+      "POST"
+    ],
+    "name": "create_sd_batch",
+    "tags": [
+      "SD Card Lot Batch"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
+    "path": "/api/v1/sd_batches/{batch_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "delete_sd_batch",
+    "tags": [
+      "SD Card Lot Batch"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
+    "path": "/api/v1/sd_batches/{batch_id}",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_sd_batch",
+    "tags": [
+      "SD Card Lot Batch"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
+    "path": "/api/v1/sd_batches/{batch_id}/commit",
+    "methods": [
+      "POST"
+    ],
+    "name": "commit_sd_batch",
+    "tags": [
+      "SD Card Lot Batch"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
+    "path": "/api/v1/sd_batches/{batch_id}/detect_lots",
+    "methods": [
+      "POST"
+    ],
+    "name": "detect_sd_batch_lots",
+    "tags": [
+      "SD Card Lot Batch"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
+    "path": "/api/v1/sd_batches/{batch_id}/export",
+    "methods": [
+      "GET"
+    ],
+    "name": "export_sd_batch",
+    "tags": [
+      "SD Card Lot Batch"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
+    "path": "/api/v1/sd_batches/{batch_id}/extract_lots",
+    "methods": [
+      "POST"
+    ],
+    "name": "extract_sd_batch_lots",
+    "tags": [
+      "SD Card Lot Batch"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
+    "path": "/api/v1/sd_batches/{batch_id}/items/{item_id}",
+    "methods": [
+      "PATCH"
+    ],
+    "name": "patch_sd_batch_item",
+    "tags": [
+      "SD Card Lot Batch"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
+    "path": "/api/v1/sd_batches/{batch_id}/lots",
+    "methods": [
+      "PATCH"
+    ],
+    "name": "patch_sd_batch_lots",
+    "tags": [
+      "SD Card Lot Batch"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
+    "path": "/api/v1/sd_batches/{batch_id}/photos",
+    "methods": [
+      "POST"
+    ],
+    "name": "upload_sd_batch_photo",
+    "tags": [
+      "SD Card Lot Batch"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
+    "path": "/api/v1/sd_batches/{batch_id}/sign_thumbs",
+    "methods": [
+      "POST"
+    ],
+    "name": "sign_sd_batch_thumbs",
+    "tags": [
+      "SD Card Lot Batch"
+    ],
+    "dependencies": [
+      "require_registered_user"
+    ]
+  },
+  {
     "path": "/api/v1/wishlist/reserve",
     "methods": [
       "DELETE"

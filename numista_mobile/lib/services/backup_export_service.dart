@@ -259,7 +259,7 @@ class BackupExportService {
     final List coins = payload['coins'] as List? ?? (payload['collections'] as Map?)?['coins'] as List? ?? [];
 
     final StringBuffer csv = StringBuffer();
-    csv.writeln('Year,Mint,Mint Mark,Denomination,Program/Series,Theme/Subject,Condition,Qty,Cost,AI Estimated Value,Certification Number,Retailer,Invoice,Storage Location,Notes,Owner Photo URLs,Added');
+    csv.writeln('Year,Mint,Mint Mark,Denomination,Program/Series,Theme/Subject,Condition,Qty,Cost,AI Estimated Value,Certification Number,Retailer,Invoice,Storage Location,Notes,Owner Photo URLs,Added,Lot Number,Lot Item ID,Source Filenames');
 
     for (final c in coins) {
       final map = c as Map<String, dynamic>;
@@ -291,6 +291,9 @@ class BackupExportService {
         _cleanCsvCell(map['Notes'] ?? map['notes'] ?? map['Personal Notes']),
         _cleanCsvCell(_extractOwnerPhotoUrls(map)),
         _cleanCsvCell(_formatDate(map['Added'] ?? map['timestamp'] ?? map['created_at'])),
+        _cleanCsvCell(map['lot_number'] ?? ''),
+        _cleanCsvCell(map['lot_item_id'] ?? map['lot_number'] ?? ''),
+        _cleanCsvCell(_extractSourceFilenames(map)),
       ].join(','));
     }
     return csv.toString();
@@ -343,6 +346,15 @@ class BackupExportService {
         .map((p) => (p is Map ? p['url'] ?? '' : '').toString())
         .where((url) => url.isNotEmpty)
         .join('; ');
+  }
+
+  static String _extractSourceFilenames(Map<String, dynamic> map) {
+    final names = map['source_filenames'];
+    if (names == null || names is! List || names.isEmpty) return '';
+    return names
+        .map((n) => n.toString().trim())
+        .where((n) => n.isNotEmpty)
+        .join(' | ');
   }
 
   static String cleanCsvCell(dynamic val) {

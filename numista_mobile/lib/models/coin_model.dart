@@ -99,6 +99,15 @@ class CoinModel {
   final bool isLocked;
   final String transferId;
 
+  // SD Card + Physical Numbered Lot Card linkage (additive, empty by default)
+  final String lotNumber;
+  final String lotSubItem;
+  final String lotItemId;
+  final String sdBatchId;
+  final String lotStorageTag;
+  final List<String> sourceFilenames;
+  final List<String> needsPhysicalVerification;
+
   CoinModel({
     required this.id,
     this.year = '',
@@ -166,6 +175,13 @@ class CoinModel {
     this.isSold = false,
     this.isLocked = false,
     this.transferId = '',
+    this.lotNumber = '',
+    this.lotSubItem = '',
+    this.lotItemId = '',
+    this.sdBatchId = '',
+    this.lotStorageTag = '',
+    this.sourceFilenames = const [],
+    this.needsPhysicalVerification = const [],
   });
 
   factory CoinModel.fromFirestore(DocumentSnapshot doc) {
@@ -367,6 +383,22 @@ class CoinModel {
       isSold: data['status']?.toString() == 'sold',
       isLocked: data['locked_pending_upgrade'] == true,
       transferId: data['transferId']?.toString() ?? data['transfer_id']?.toString() ?? '',
+      lotNumber: data['lot_number']?.toString() ?? '',
+      lotSubItem: data['lot_sub_item']?.toString() ?? '',
+      lotItemId: data['lot_item_id']?.toString() ?? '',
+      sdBatchId: data['sd_batch_id']?.toString() ?? '',
+      lotStorageTag: data['lot_storage_tag']?.toString() ?? '',
+      sourceFilenames: (data['source_filenames'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .where((s) => s.isNotEmpty)
+              .toList() ??
+          const [],
+      needsPhysicalVerification:
+          (data['needs_physical_verification'] as List<dynamic>?)
+                  ?.map((e) => e.toString())
+                  .where((s) => s.isNotEmpty)
+                  .toList() ??
+              const [],
     );
   }
 
@@ -424,6 +456,14 @@ class CoinModel {
       'transferId': transferId,
       'Country': country,
       'timestamp': timestamp ?? FieldValue.serverTimestamp(),
+      if (lotNumber.isNotEmpty) 'lot_number': lotNumber,
+      if (lotSubItem.isNotEmpty) 'lot_sub_item': lotSubItem,
+      if (lotItemId.isNotEmpty) 'lot_item_id': lotItemId,
+      if (sdBatchId.isNotEmpty) 'sd_batch_id': sdBatchId,
+      if (lotStorageTag.isNotEmpty) 'lot_storage_tag': lotStorageTag,
+      if (sourceFilenames.isNotEmpty) 'source_filenames': sourceFilenames,
+      if (needsPhysicalVerification.isNotEmpty)
+        'needs_physical_verification': needsPhysicalVerification,
     };
   }
 

@@ -1161,6 +1161,86 @@ class _HeroHeader extends StatelessWidget {
             ),
           ]),
 
+          if (!isSetItem && coin.ownerPhotos.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(
+              'Your Photos (${coin.ownerPhotos.length})',
+              style: TextStyle(
+                color: _kSubtext(context),
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 6),
+            SizedBox(
+              height: 68,
+              child: ListView.separated(
+                key: const Key('coin_detail_owner_photos_strip'),
+                scrollDirection: Axis.horizontal,
+                itemCount: coin.ownerPhotos.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (ctx, i) {
+                  final p = coin.ownerPhotos[i];
+                  final url = (p['url'] ?? '').toString();
+                  final fname = (p['source_filename'] ?? p['caption'] ?? 'Photo ${i + 1}').toString();
+                  return GestureDetector(
+                    onTap: () {
+                      showDialog<void>(
+                        context: ctx,
+                        builder: (dCtx) => Dialog(
+                          insetPadding: const EdgeInsets.all(16),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(16, 10, 8, 6),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        fname,
+                                        style: const TextStyle(fontWeight: FontWeight.w700),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(Icons.close),
+                                      onPressed: () => Navigator.of(dCtx).pop(),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              SizedBox(
+                                height: 380,
+                                width: double.infinity,
+                                child: InteractiveViewer(
+                                  minScale: 0.8,
+                                  maxScale: 5.0,
+                                  child: SignedStorageImage(
+                                    url: url,
+                                    fit: BoxFit.contain,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: SignedStorageImage(
+                        url: url,
+                        width: 68,
+                        height: 68,
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+
           const SizedBox(height: 14),
 
           // Quick-action buttons
@@ -2616,6 +2696,7 @@ class _ProvenanceTabState extends State<ProvenanceTab> {
     final hasImportSource = !hasScanOrigin &&
         (coin.sourceFile.isNotEmpty || batchLabel.isNotEmpty);
     final hasPaperTrail  = coin.receiptId.isNotEmpty;
+    final hasLotCard     = coin.lotNumber.isNotEmpty || coin.sourceFilenames.isNotEmpty;
     final addedSentence = provenanceAddedSentence(
       added: coin.timestamp,
       purchaseDate: coin.purchaseDate,
@@ -2624,7 +2705,7 @@ class _ProvenanceTabState extends State<ProvenanceTab> {
       importBatch: coin.importBatch,
     );
     final hasAny = addedSentence != null || hasAcquisition || hasCert || hasStorage || hasNotes ||
-        hasRef || hasDesc || hasScanOrigin || hasImportSource || hasPaperTrail;
+        hasRef || hasDesc || hasScanOrigin || hasImportSource || hasPaperTrail || hasLotCard;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(20),
@@ -2637,6 +2718,32 @@ class _ProvenanceTabState extends State<ProvenanceTab> {
               label: 'Added',
               value: addedSentence,
             ),
+
+          if (hasLotCard) ...[
+            const SizedBox(height: 8),
+            _ProvenanceRow(
+              icon: Icons.style_outlined,
+              label: 'Physical Lot Card',
+              value: coin.lotItemId.isNotEmpty && coin.lotItemId != coin.lotNumber
+                  ? 'Lot #${coin.lotNumber} (${coin.lotItemId})'
+                  : (coin.lotNumber.isNotEmpty ? 'Lot #${coin.lotNumber}' : 'Linked SD Photos'),
+            ),
+            if (coin.sourceFilenames.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final fn in coin.sourceFilenames)
+                    Chip(
+                      label: Text(fn, style: const TextStyle(fontSize: 12)),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 8),
+          ],
 
           // ── Acquisition / Purchase Record ───────────────────────────────
           if (hasAcquisition) ...[

@@ -134,6 +134,7 @@ from routes.sandbox_routes import router as sandbox_router         # ITEM 8: dem
 from routes.attorney_routes import router as attorney_router        # ITEM B: attorney token issuance + snapshot
 from routes.cert_routes import router as cert_router, extract_cert_from_image   # P7: unified cert lookup
 from routes.hardware_routes import router as hardware_router
+from routes.sd_lot_batch_routes import router as sd_lot_batch_router
 from routes.photo_routes import router as photo_router
 from routes.morgan_routes import (
     morgan_router,
@@ -183,6 +184,7 @@ app.include_router(sandbox_router)               # ITEM 8: demo coin clear
 app.include_router(attorney_router)              # ITEM B: attorney portal token issuance + snapshot
 app.include_router(cert_router)                        # P7: unified cert lookup
 app.include_router(hardware_router)
+app.include_router(sd_lot_batch_router)
 
 
 # COA parsing endpoint extracted to routes/scan_routes.py

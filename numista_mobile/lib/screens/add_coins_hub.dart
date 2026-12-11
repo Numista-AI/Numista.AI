@@ -35,6 +35,9 @@ import '../services/camera_recovery_service.dart';
 import '../services/guest_seed_service.dart';
 import '../utils/numista_error_helper.dart';
 import '../utils/collection_item_labels.dart';
+import '../config/ai_config.dart';
+import '../services/lot_card_pdf_generator.dart';
+import 'sd_card_lot_batch_screen.dart';
 
 /// Camera failures should tell the user they can upload a photo instead.
 String cameraErrorWithUploadHint(String message) {
@@ -1070,6 +1073,19 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
             },
           ),
         ),
+      if (AiConfig.sdLotBatchEnabled)
+        _QuickAddCard(
+          key: const Key('add_coins_sd_lot_quick_card'),
+          icon: Icons.sd_card_outlined,
+          label: 'Upload SD Card Photos (Lot Cards)',
+          onTap: () {
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const SdCardLotBatchScreen(),
+              ),
+            );
+          },
+        ),
       Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: Center(
@@ -1375,6 +1391,86 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
                 child: Text(
                   'Opens in a dedicated full-screen import page',
                   style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                ),
+              ),
+              const SizedBox(height: 24),
+
+              // ── SD Card + Numbered Lot Cards Workflow ────────────────
+              Container(
+                key: const Key('sd_card_lot_workflow_section'),
+                width: double.infinity,
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFCBD5E1)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(Icons.sd_card_outlined, size: 24, color: Color(0xFF1D4ED8)),
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'SD Card Photos (Numbered Lot Cards)',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF0F172A),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Photograph items offline with a digital camera and numbered LOT 1, LOT 2 cards, '
+                      'then upload your SD card folder in exact camera order.',
+                      style: TextStyle(fontSize: 13.5, color: Color(0xFF475569)),
+                    ),
+                    const SizedBox(height: 12),
+                    if (AiConfig.sdLotBatchEnabled) ...[
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          key: const Key('add_coins_open_sd_lot_btn'),
+                          onPressed: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => const SdCardLotBatchScreen(),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.folder_copy_outlined, size: 18),
+                          label: const Text(
+                            'Open SD Card Lot Batch Upload →',
+                            style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                          ),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF1D4ED8),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            elevation: 0,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        key: const Key('add_coins_print_lot_cards_btn'),
+                        onPressed: () => LotCardPdfGenerator.printOrSaveLotCards(),
+                        icon: const Icon(Icons.print_outlined, size: 18),
+                        label: const Text('Print Numbered Lot Cards (1–50)'),
+                      ),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(height: 24),

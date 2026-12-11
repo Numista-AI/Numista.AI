@@ -7,8 +7,10 @@ import '../services/auth_service.dart';
 import '../services/guest_seed_service.dart';
 import '../services/currency_image_service.dart';
 import '../services/collection_stats_service.dart';
+import '../services/signed_photo_url_service.dart';
 import '../utils/collection_item_labels.dart';
 import '../utils/sold_item.dart';
+import '../widgets/signed_storage_image.dart';
 
 /// ─────────────────────────────────────────────────────────────────────────────
 ///  CurrencyCollectionScreen
@@ -531,12 +533,21 @@ class _NoteCard extends StatelessWidget {
                         topLeft: Radius.circular(10),
                         bottomLeft: Radius.circular(10),
                       ),
-                      child: Image.network(
-                        imgObv,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) =>
-                            _notePlaceholder(denomination, typeColor),
-                      ),
+                      child: SignedPhotoUrlService.needsSigning(imgObv)
+                          ? SignedStorageImage(
+                              url: imgObv,
+                              fit: BoxFit.cover,
+                              width: 80,
+                              height: 72,
+                              errorBuilder: (_) =>
+                                  _notePlaceholder(denomination, typeColor),
+                            )
+                          : Image.network(
+                              imgObv,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) =>
+                                  _notePlaceholder(denomination, typeColor),
+                            ),
                     )
                   : _notePlaceholder(denomination, typeColor),
             ),
@@ -1049,12 +1060,20 @@ class NoteDetailDialog extends StatelessWidget {
             child: displayUrl.isNotEmpty
                 ? ClipRRect(
                     borderRadius: BorderRadius.circular(8),
-                    child: Image.network(
-                      displayUrl,
-                      fit: BoxFit.cover,
-                      width: double.infinity,
-                      errorBuilder: (_, _, _) => _placeholder(color, denom),
-                    ),
+                    child: SignedPhotoUrlService.needsSigning(displayUrl)
+                        ? SignedStorageImage(
+                            url: displayUrl,
+                            fit: BoxFit.cover,
+                            width: double.infinity,
+                            height: 90,
+                            errorBuilder: (_) => _placeholder(color, denom),
+                          )
+                        : Image.network(
+                            displayUrl,
+                            fit: BoxFit.cover,
+                            width: double.infinity,
+                            errorBuilder: (_, _, _) => _placeholder(color, denom),
+                          ),
                   )
                 : _placeholder(color, denom),
           ),
@@ -1103,7 +1122,9 @@ class NoteDetailDialog extends StatelessWidget {
               panEnabled: true,
               minScale: 0.5,
               maxScale: 5.0,
-              child: Image.network(url, fit: BoxFit.contain),
+              child: SignedPhotoUrlService.needsSigning(url)
+                  ? SignedStorageImage(url: url, fit: BoxFit.contain)
+                  : Image.network(url, fit: BoxFit.contain),
             ),
           ),
         ),

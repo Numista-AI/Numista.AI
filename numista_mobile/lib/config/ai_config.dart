@@ -24,7 +24,11 @@ class AiConfig {
     'gemini_image_model': defaultImageModel,
     'gemini_image_pro_model': defaultImageProModel,
     'gemini_embedding_model': defaultEmbeddingModel,
+    'sd_lot_batch_enabled': false,
   };
+
+  @visibleForTesting
+  static bool? sdLotBatchEnabledOverride;
 
   static bool _initialized = false;
 
@@ -64,6 +68,18 @@ class AiConfig {
       _get('gemini_image_pro_model', defaultImageProModel);
   static String get embeddingModel =>
       _get('gemini_embedding_model', defaultEmbeddingModel);
+
+  /// Feature kill-switch for the SD Card + Numbered Lot Card workflow.
+  /// Defaults false until backend Cloud Run is live and Remote Config is flipped.
+  /// Safe to call in widget tests when Firebase is uninitialized (returns false).
+  static bool get sdLotBatchEnabled {
+    if (sdLotBatchEnabledOverride != null) return sdLotBatchEnabledOverride!;
+    try {
+      return FirebaseRemoteConfig.instance.getBool('sd_lot_batch_enabled');
+    } catch (_) {
+      return false;
+    }
+  }
 
   static bool isGemini4Model(String modelId) =>
       modelId.trim().toLowerCase().startsWith('gemini-4-');
