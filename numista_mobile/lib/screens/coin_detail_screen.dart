@@ -114,6 +114,8 @@ class CoinDetailScreen extends StatefulWidget {
   final void Function(String query)? onNavigateToAiChat;
   final VoidCallback? onDeleted;
   final VoidCallback? onEdited;
+  final int relatedCount;
+  final VoidCallback? onFindRelated;
 
   const CoinDetailScreen({
     super.key,
@@ -122,6 +124,8 @@ class CoinDetailScreen extends StatefulWidget {
     this.onNavigateToAiChat,
     this.onDeleted,
     this.onEdited,
+    this.relatedCount = 0,
+    this.onFindRelated,
   });
 
   static final RegExp _uuidOpaqueRegex = RegExp(
@@ -207,6 +211,8 @@ class CoinDetailScreen extends StatefulWidget {
     void Function(String query)? onNavigateToAiChat,
     VoidCallback? onDeleted,
     VoidCallback? onEdited,
+    int relatedCount = 0,
+    VoidCallback? onFindRelated,
   }) {
     final width = MediaQuery.of(context).size.width;
     final widget = CoinDetailScreen(
@@ -215,6 +221,8 @@ class CoinDetailScreen extends StatefulWidget {
       onNavigateToAiChat: onNavigateToAiChat,
       onDeleted: onDeleted,
       onEdited: onEdited,
+      relatedCount: relatedCount,
+      onFindRelated: onFindRelated,
     );
 
     if (width >= 800) {
@@ -964,6 +972,8 @@ Write in an engaging, authoritative style like a respected numismatic reference.
               : null,
           onDelete: isReadOnlyRecord ? null : _confirmDelete,
           onRefresh: widget.onEdited,
+          relatedCount: widget.relatedCount,
+          onFindRelated: widget.onFindRelated,
         ),
         // Tab bar
         Container(
@@ -1091,6 +1101,8 @@ class _HeroHeader extends StatelessWidget {
   final VoidCallback? onDelete;
   final VoidCallback? onVerifyManually;
   final VoidCallback? onRefresh;
+  final int relatedCount;
+  final VoidCallback? onFindRelated;
 
   const _HeroHeader({
     required this.coin,
@@ -1107,6 +1119,8 @@ class _HeroHeader extends StatelessWidget {
     required this.onDelete,
     this.onVerifyManually,
     this.onRefresh,
+    this.relatedCount = 0,
+    this.onFindRelated,
   });
 
   @override
@@ -1167,6 +1181,44 @@ class _HeroHeader extends StatelessWidget {
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(children: [
+              if (onFindRelated != null) ...[
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  child: OutlinedButton.icon(
+                    key: const Key('coin_detail_find_related_btn'),
+                    onPressed: onFindRelated,
+                    icon: const Icon(Icons.hub_outlined, size: 18),
+                    label: Text(
+                      relatedCount > 0
+                          ? 'Find Related ($relatedCount)'
+                          : 'Find Related',
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: _isDarkCtx(context)
+                          ? const Color(0xFF93C5FD)
+                          : const Color(0xFF1D4F91),
+                      side: BorderSide(
+                        color: _isDarkCtx(context)
+                            ? const Color(0xFF60A5FA)
+                            : const Color(0xFF1D4F91),
+                        width: 1.5,
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
               _ActionBtn(
                 icon: isOnWishlist ? Icons.favorite : Icons.favorite_outline,
                 label: isOnWishlist ? 'Wishlisted' : 'Wishlist',
