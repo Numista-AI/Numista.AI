@@ -54,6 +54,7 @@ class HttpAuthClient {
   static bool _canMakeRequest(Uri url) {
     if (tokenProviderOverride != null || httpClientOverride != null) return true;
     if (url.path.contains('spot_prices')) return true;
+    if (url.path.startsWith('/api/public/morgan/')) return true;
     try {
       final user = FirebaseAuth.instance.currentUser;
       return user != null;
