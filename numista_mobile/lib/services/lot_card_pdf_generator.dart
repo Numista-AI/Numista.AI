@@ -453,6 +453,14 @@ class LotCardPdfGenerator {
     return base - 10;
   }
 
+  static double _fontSizeForSheet4x6Hero(String heroText) {
+    if (heroText.length <= 6) return 28.0; // e.g. LOT 1, LOT AJ1
+    if (heroText.length <= 8) return 24.0; // e.g. LOT AJ99, LOT 1000
+    if (heroText.length <= 9) return 21.0; // e.g. LOT AJ999
+    if (heroText.length <= 10) return 18.5; // e.g. LOT AJ1000
+    return 15.5; // e.g. LOT EST1000, LOT WWWW9999
+  }
+
   static pw.Widget _buildQrBox({
     required String payload,
     required double qrSizePt,
@@ -517,12 +525,21 @@ class LotCardPdfGenerator {
                   children: [
                     pw.Column(
                       children: [
-                        pw.Text(
-                          code,
-                          style: pw.TextStyle(
-                            fontSize: codeSize,
-                            fontWeight: pw.FontWeight.bold,
-                            color: PdfColors.black,
+                        pw.Container(
+                          width: double.infinity,
+                          alignment: pw.Alignment.center,
+                          child: pw.FittedBox(
+                            fit: pw.BoxFit.scaleDown,
+                            child: pw.Text(
+                              code,
+                              maxLines: 1,
+                              softWrap: false,
+                              style: pw.TextStyle(
+                                fontSize: codeSize,
+                                fontWeight: pw.FontWeight.bold,
+                                color: PdfColors.black,
+                              ),
+                            ),
                           ),
                         ),
                         if (showUnderline)
@@ -585,13 +602,21 @@ class LotCardPdfGenerator {
                           mainAxisAlignment: pw.MainAxisAlignment.center,
                           crossAxisAlignment: pw.CrossAxisAlignment.center,
                           children: [
-                            pw.Text(
-                              code,
-                              maxLines: 1,
-                              style: pw.TextStyle(
-                                fontSize: codeSize,
-                                fontWeight: pw.FontWeight.bold,
-                                color: PdfColors.black,
+                            pw.Container(
+                              width: double.infinity,
+                              alignment: pw.Alignment.center,
+                              child: pw.FittedBox(
+                                fit: pw.BoxFit.scaleDown,
+                                child: pw.Text(
+                                  code,
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  style: pw.TextStyle(
+                                    fontSize: codeSize,
+                                    fontWeight: pw.FontWeight.bold,
+                                    color: PdfColors.black,
+                                  ),
+                                ),
                               ),
                             ),
                             if (showUnderline)
@@ -674,8 +699,7 @@ class LotCardPdfGenerator {
               final showUnderline = options.rotateAmbiguousNumbers &&
                   options.normalizedPrefix.isEmpty &&
                   isRotatableLotNumber(n);
-              final codeSize = _fontSizeForThermalCode(heroText, base: 30)
-                  .clamp(22.0, 30.0);
+              final codeSize = _fontSizeForSheet4x6Hero(heroText);
               return pw.Container(
                 padding: const pw.EdgeInsets.all(6),
                 decoration: pw.BoxDecoration(
@@ -721,13 +745,21 @@ class LotCardPdfGenerator {
                     ),
                     pw.Column(
                       children: [
-                        pw.Text(
-                          heroText,
-                          maxLines: 1,
-                          style: pw.TextStyle(
-                            fontSize: codeSize,
-                            fontWeight: pw.FontWeight.bold,
-                            color: PdfColors.black,
+                        pw.Container(
+                          width: double.infinity,
+                          alignment: pw.Alignment.center,
+                          child: pw.FittedBox(
+                            fit: pw.BoxFit.scaleDown,
+                            child: pw.Text(
+                              heroText,
+                              maxLines: 1,
+                              softWrap: false,
+                              style: pw.TextStyle(
+                                fontSize: codeSize,
+                                fontWeight: pw.FontWeight.bold,
+                                color: PdfColors.black,
+                              ),
+                            ),
                           ),
                         ),
                         if (showUnderline)
