@@ -46,6 +46,7 @@ import '../utils/collection_item_labels.dart';
 import '../utils/collection_valuation_label.dart';
 import '../services/morgan_chat_context.dart';
 import '../services/set_grouping_service.dart';
+import '../utils/mint_helpers.dart';
 import '../models/collection_row.dart';
 import '../constants.dart';
 import '../constants/denomination_canon.dart';
@@ -66,22 +67,50 @@ String collectionCardDisplayTitle(Map<String, dynamic> m, {bool virtualChild = f
   }
 
   final year = read('year', 'Year').replaceAll(RegExp(r'\.0+$'), '');
-  final mint = read('mint_mark', 'Mint Mark');
+  final mintFacility = MintHelpers.readMintFacility(m);
+  final rawMint = MintHelpers.readMintMark(m);
+  final displayMint = MintHelpers.formatMintMarkForDisplay(
+    mintFacility,
+    rawMint,
+    knownNoMintMark: m['mint_mark_verified_none'] == true,
+  );
   final denom = read('denomination', 'Denomination');
   final theme = read('theme_subject', 'Theme/Subject');
   final series = read('program_series', 'Program/Series');
-  final yearMint = (mint.isNotEmpty && mint != 'None') ? '$year$mint' : year;
+  final yearMint = displayMint.isEmpty
+      ? year
+      : (displayMint.startsWith('NMM')
+          ? (year.isNotEmpty ? '$year $displayMint' : displayMint)
+          : '$year$displayMint');
   var label = theme.isNotEmpty ? theme : (series.isNotEmpty ? series : denom);
   if (year.isNotEmpty) {
     label = label.replaceFirst(RegExp('^(${RegExp.escape(year)})\\s+\\1\\b'), year);
   }
+  final startsWithYearMint = yearMint.isNotEmpty &&
+      label.toLowerCase().startsWith(yearMint.toLowerCase());
   final startsWithYear = year.isNotEmpty &&
-      (label.toLowerCase().startsWith(year.toLowerCase()) ||
-          (yearMint.isNotEmpty && label.toLowerCase().startsWith(yearMint.toLowerCase())));
-  final title = (startsWithYear ? label : '$yearMint $label').trim();
+      label.toLowerCase().startsWith(year.toLowerCase());
+  final String title;
+  if (startsWithYearMint) {
+    title = label.trim();
+  } else if (startsWithYear) {
+    if (displayMint.startsWith('NMM') && !label.toLowerCase().contains('nmm')) {
+      final rest = label.substring(year.length).trim();
+      title = '$yearMint $rest'.trim();
+    } else {
+      title = label.trim();
+    }
+  } else {
+    title = '$yearMint $label'.trim();
+  }
   final shown = title.isEmpty ? 'Coin' : title;
   return virtualChild ? '\u21b3 $shown' : shown;
 }
+
+/// Mint-aware collection row search matcher (supports "P", "NMM", "NMM (P)",
+/// "1885 nmm (p)", "Philadelphia", plus SD Lot SKU / Invoice tokens like "#ST-78").
+bool collectionRowMatchesSearch(Map<String, dynamic> m, String query) =>
+    MyCollectionScreen.matchesCollectionSearchQuery(m, query);
 
 // --- Field name constants -----------------------------------------------------
 class _F {
@@ -149,27 +178,27 @@ class MyCollectionScreen extends StatefulWidget {
     this.initialIsCardViewForTest = true,
   });
 
-  /// Matches both PascalCase/snake_case coin fields and normalized Retailer Item
-  /// No. / SKU / Invoice tokens (e.g. "ST78", "#ST-78", "st646a").
+  /// Matches both PascalCase/snake_case coin fields (with mint-aware
+  /// word-boundary-safe NMM/(P) matching) and normalized Retailer Item No. /
+  /// SKU / Invoice tokens (e.g. "ST78", "#ST-78", "st646a").
   static bool matchesCollectionSearchQuery(
     Map<String, dynamic> m,
     String rawQuery,
   ) {
-    final queryLower = rawQuery.toLowerCase();
-    if (queryLower.isEmpty) return true;
-    final trimmedQuery = queryLower.trim();
+    final trimmedQuery = rawQuery.trim().toLowerCase();
     if (trimmedQuery.isEmpty) return true;
 
     final denomCanonical = DenominationCanon.colloquialMap[trimmedQuery];
     const searchFields = [
       _F.year, 'year',
       _F.denomination, 'denomination',
-      _F.mintMark, 'mint_mark',
+      'Mint', 'mint', 'mint_facility',
       _F.country, 'country',
       _F.programSeries, 'program_series',
       _F.themeSubject, 'theme_subject',
       _F.variety, 'variety',
       _F.condition, 'condition',
+      _F.gradingCert,
       _F.pcgsNumber,
       _F.meltValue,
       _F.aiValue, 'ai_estimated_value',
@@ -179,34 +208,46 @@ class MyCollectionScreen extends StatefulWidget {
       _F.retailerInvoice, 'retailer_invoice_num',
       'Retailer/Website', 'retailer_website', 'retailer',
     ];
+    final metadataValues = <String>[
+      for (final k in searchFields)
+        if (m[k] != null && m[k].toString().trim().isNotEmpty) m[k].toString(),
+    ];
 
-    for (final k in searchFields) {
-      final val = m[k]?.toString().toLowerCase() ?? '';
-      if (val.isEmpty) continue;
-      if (val.contains(queryLower) || val.contains(trimmedQuery)) {
-        return true;
-      }
-      if (denomCanonical != null &&
-          (k == _F.denomination || k == 'denomination')) {
-        if (val.contains(denomCanonical.toLowerCase())) return true;
-      }
+    if (MintHelpers.matchesMintAwareSearch(
+      trimmedQuery,
+      metadataValues,
+      mint: MintHelpers.readMintFacility(m),
+      mintMark: MintHelpers.readMintMark(m),
+      knownNoMintMark: m['mint_mark_verified_none'] == true,
+      denomCanonical: denomCanonical,
+    )) {
+      return true;
     }
 
-    // Normalized alphanumeric token matching (e.g. "#ST-78" <-> "ST78")
-    final queryTokens = trimmedQuery
-        .split(RegExp(r'\s+'))
-        .map(InventoryItemRecord.normalizeSearchToken)
-        .where((t) => t.isNotEmpty)
-        .toList();
-    if (queryTokens.isNotEmpty) {
-      final combinedNorm = InventoryItemRecord.normalizeSearchToken(
-        searchFields
-            .map((k) => m[k]?.toString() ?? '')
-            .where((s) => s.trim().isNotEmpty)
-            .join(' '),
-      );
-      if (queryTokens.every(combinedNorm.contains)) {
-        return true;
+    // Normalized alphanumeric token matching (e.g. "#ST-78" <-> "ST78").
+    // Skip when any query token is a mint code or "nmm" so single-letter "p"
+    // or "(p)" cannot substring-match words like "Copper" or "Proof".
+    const mintGuardTokens = {'p', 'd', 's', 'o', 'w', 'c', 'm', 'nmm'};
+    final rawWhitespaceTokens = trimmedQuery.split(RegExp(r'\s+'));
+    final hasMintToken = rawWhitespaceTokens.any((tok) {
+      final stripped = tok.replaceAll(RegExp(r'^[()]+|[()]+$'), '');
+      return mintGuardTokens.contains(stripped);
+    });
+    if (!hasMintToken) {
+      final queryTokens = rawWhitespaceTokens
+          .map(InventoryItemRecord.normalizeSearchToken)
+          .where((t) => t.isNotEmpty)
+          .toList();
+      if (queryTokens.isNotEmpty) {
+        final combinedNorm = InventoryItemRecord.normalizeSearchToken(
+          [
+            ...metadataValues,
+            MintHelpers.readMintMark(m),
+          ].where((s) => s.trim().isNotEmpty).join(' '),
+        );
+        if (queryTokens.every(combinedNorm.contains)) {
+          return true;
+        }
       }
     }
     return false;
@@ -339,7 +380,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
     // Year and Mint are narrow + adjacent so they read as one unit (e.g. 2025 W)
     // but remain independently sortable columns.
     _ColDef(_F.year,             'Year',           48),
-    _ColDef(_F.mintMark,         'Mint',           28),
+    _ColDef(_F.mintMark,         'Mint',           68),
     _ColDef(_F.denomination,     'Denomination',  110),
     _ColDef(_F.programSeries,    'Program/Series',160),
     _ColDef(_F.themeSubject,     'Theme/Subject', 140),
@@ -1228,7 +1269,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
         ? originFiltered
         : originFiltered.where((row) => _morganCoinIdsFilter!.contains(row.id)).toList();
 
-    // Phase 3: Search filter (both PascalCase _F keys, snake_case & Retailer Item No.)
+    // Phase 3: Search filter (mint-aware + word-boundary safe + Retailer Item No.)
     if (_searchQuery.isEmpty) return idFiltered;
     return idFiltered
         .where((row) =>
@@ -1354,9 +1395,18 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
   }
 
   String _yearMint(Map m) {
-    final y  = m[_F.year]?.toString().replaceAll(RegExp(r'\.0$'), '') ?? '';
-    final mm = m[_F.mintMark]?.toString() ?? '';
-    return mm.isNotEmpty ? '$y-$mm' : y;
+    final map = m is Map<String, dynamic> ? m : Map<String, dynamic>.from(m);
+    final y = (map['year'] ?? map[_F.year] ?? '').toString().replaceAll(RegExp(r'\.0$'), '').trim();
+    final displayMint = MintHelpers.formatMintMarkForDisplay(
+      MintHelpers.readMintFacility(map),
+      MintHelpers.readMintMark(map),
+      knownNoMintMark: map['mint_mark_verified_none'] == true,
+    );
+    if (displayMint.isEmpty) return y;
+    if (displayMint.startsWith('NMM')) {
+      return y.isNotEmpty ? '$y $displayMint' : displayMint;
+    }
+    return y.isNotEmpty ? '$y-$displayMint' : displayMint;
   }
 
   /// Converts a raw Firestore condition value to a display-friendly label.
@@ -3895,8 +3945,12 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
         final v = _rowField(m, 'year', _F.year).replaceAll(RegExp(r'\.0$'), '');
         return v == 'null' ? '' : v;
       case _F.mintMark:
-        final v = _rowField(m, 'mint_mark', _F.mintMark).trim();
-        return (v == 'null' || v == 'nan') ? '' : v;
+        final display = MintHelpers.formatMintMarkForDisplay(
+          MintHelpers.readMintFacility(m),
+          MintHelpers.readMintMark(m),
+          knownNoMintMark: m['mint_mark_verified_none'] == true,
+        );
+        return (display == 'null' || display == 'nan') ? '' : display;
       case _F.denomination:
         final rawD = _rowField(m, 'denomination', _F.denomination).replaceAll('Â£', '£').replaceAll('Â', '').trim();
         if (rawD.isEmpty || rawD == 'null') return '';
@@ -4110,7 +4164,11 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
         f: TextEditingController(text: data[f]?.toString() ?? '')
     };
     final year  = data[_F.year]?.toString().replaceAll(RegExp(r'\.0$'), '') ?? '';
-    final mint  = data[_F.mintMark]?.toString() ?? '';
+    final mint  = MintHelpers.formatMintMarkForDisplay(
+      MintHelpers.readMintFacility(data),
+      MintHelpers.readMintMark(data),
+      knownNoMintMark: data['mint_mark_verified_none'] == true,
+    );
     final denom = data[_F.denomination]?.toString() ?? '';
     final coinLabel = [year, if (mint.isNotEmpty) mint, denom]
         .where((s) => s.isNotEmpty).join(' ');
@@ -4191,7 +4249,11 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
 
   void _onDeepDive(String id, Map<String, dynamic> data) {
     final year   = data[_F.year]?.toString().replaceAll(RegExp(r'\.0$'), '') ?? '';
-    final mint   = data[_F.mintMark]?.toString() ?? '';
+    final mint   = MintHelpers.formatMintMarkForDisplay(
+      MintHelpers.readMintFacility(data),
+      MintHelpers.readMintMark(data),
+      knownNoMintMark: data['mint_mark_verified_none'] == true,
+    );
     final series = data[_F.programSeries]?.toString() ?? '';
     final denom  = data[_F.denomination]?.toString() ?? '';
     final condition = data[_F.condition]?.toString() ?? '';

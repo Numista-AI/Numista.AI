@@ -9,12 +9,30 @@ This module is imported at the bottom of main.py via:
 
 from __future__ import annotations
 import os
+import re
 from fastapi import FastAPI, HTTPException
 
 _SEARCH_PROJECT_NUMBER = "568985927038"
 _SEARCH_LOCATION       = "global"
 _SEARCH_ENGINE_ID      = "numista-coin-search"
 _search_client         = None   # lazy-init
+
+
+def _normalize_coin_search_query(raw_query: str) -> str:
+    """Expand NMM (<fac>) display tokens into Vertex AI Search-friendly terms."""
+    q = raw_query.strip()
+    replacements = [
+        (r"\bnmm\s*\(\s*p\s*\)", "Philadelphia no mint mark"),
+        (r"\bnmm\s*\(\s*w\s*\)", "West Point no mint mark"),
+        (r"\bnmm\s*\(\s*s\s*\)", "San Francisco no mint mark"),
+        (r"\bnmm\s*\(\s*d\s*\)", "Denver no mint mark"),
+        (r"\bnmm\s*\(\s*m(?:\s*-\s*manila)?\s*\)", "Manila no mint mark"),
+        (r"\bnmm\b", "no mint mark"),
+    ]
+    out = q
+    for pat, repl in replacements:
+        out = re.sub(pat, repl, out, flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", out).strip()
 
 
 def _get_search_client():
@@ -70,6 +88,7 @@ def register_coin_search(app: FastAPI) -> None:
             raise HTTPException(status_code=400, detail="Query 'q' is required")
 
         q = q.strip()
+        search_q = _normalize_coin_search_query(q)
         page_size = max(1, min(int(page_size), 25))
 
         try:
@@ -86,7 +105,7 @@ def register_coin_search(app: FastAPI) -> None:
 
             request = de.SearchRequest(
                 serving_config=serving_config,
-                query=q,
+                query=search_q,
                 page_size=page_size,
                 offset=offset,
                 query_expansion_spec=de.SearchRequest.QueryExpansionSpec(

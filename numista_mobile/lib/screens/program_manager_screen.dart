@@ -1452,9 +1452,11 @@ class _ProgramManagerScreenState extends State<ProgramManagerScreen> {
                               children: varieties.map((variety) {
                                 final coinName =
                                     '${coin.year ?? ''}||${variety.id}||${coin.name}';
-                                // Abbreviate long labels for compact display
+                                // Format no-mint-mark chips cleanly ("NMM (P)" for Philly)
                                 final chipLabel = variety.label == 'No Mint Mark'
-                                    ? 'NMM'
+                                    ? (variety.id.startsWith('W')
+                                        ? 'NMM (W)'
+                                        : 'NMM (P)')
                                     : variety.label.isEmpty
                                         ? coin.name
                                         : variety.label;

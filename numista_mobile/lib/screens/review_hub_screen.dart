@@ -2261,10 +2261,17 @@ class _ReviewHubScreenState extends State<ReviewHubScreen> {
                 children: [
                   Row(
                     children: [
-                      Text(
-                        '${data['Year'] ?? 'Unknown'} ${data['Denomination'] ?? 'Item'}${MintHelpers.readMintMark(data).isNotEmpty ? ' (${MintHelpers.readMintMark(data)})' : ''}',
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Color(0xFFC9A227)),
-                      ),
+                      Builder(builder: (_) {
+                        final dispMm = MintHelpers.formatMintMarkForDisplay(
+                          MintHelpers.readMintFacility(data),
+                          MintHelpers.readMintMark(data),
+                          knownNoMintMark: data['mint_mark_verified_none'] == true,
+                        );
+                        return Text(
+                          '${data['Year'] ?? 'Unknown'} ${data['Denomination'] ?? 'Item'}${dispMm.isNotEmpty ? ' ($dispMm)' : ''}',
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Color(0xFFC9A227)),
+                        );
+                      }),
                       const SizedBox(width: 8),
                       if (hasCondition)
                         GradeBadgeWidget(gradeCode: condStr)
