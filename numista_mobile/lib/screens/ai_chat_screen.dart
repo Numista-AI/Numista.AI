@@ -37,28 +37,60 @@ import '../constants.dart';
 //  • Large readable text (≥ 15px) with warm, patient tone
 // ══════════════════════════════════════════════════════════════════════════════
 
-/// Extracts a user-friendly message for HTTP 429 responses instead of generic error text.
+/// Extracts a user-friendly message for HTTP 429/422 responses instead of generic error text.
 /// Handles both plain-string `detail` and structured `detail.message` JSON maps.
-String formatChatErrorResponse(int statusCode, String body) {
+String formatChatErrorResponse(int statusCode, String body, {bool isSignedOut = false}) {
   if (statusCode == 429) {
     try {
       final decoded = jsonDecode(body);
       if (decoded is Map) {
-        final rawDetail = decoded['detail'];
-        if (rawDetail is String && rawDetail.trim().isNotEmpty) {
-          return rawDetail.trim();
+        final detail = decoded['detail'];
+        if (detail is String && detail.trim().isNotEmpty) {
+          return detail.trim();
         }
-        if (rawDetail is Map && rawDetail['message'] is String) {
-          final msg = (rawDetail['message'] as String).trim();
+        if (detail is Map && detail['message'] is String) {
+          final msg = (detail['message'] as String).trim();
           if (msg.isNotEmpty) return msg;
         }
       }
     } catch (_) {
       // Fall through to default 429 message if body is not valid JSON
     }
-    return 'Daily Morgan limit reached. Upgrade your plan for higher daily limits.';
+    return isSignedOut
+        ? 'You\'ve used today\'s free value previews. Free previews reset each day — sign in free to keep checking coins.'
+        : 'Daily Morgan web lookup limit reached. Please try again tomorrow.';
+  }
+  if (statusCode == 422) {
+    return 'I had trouble reading that question — please try typing the coin\'s year and name again (for example: 1949-D Franklin Half Dollar).';
   }
   return 'Error $statusCode: please try again.';
+}
+
+/// Formats a coin display title without leaving a leading "-MINT" when year is unknown.
+String formatCoinDisplayTitle({
+  dynamic year,
+  dynamic mintMark,
+  dynamic denomination,
+  dynamic series,
+}) {
+  String clean(dynamic v) {
+    final s = (v ?? '').toString().trim();
+    final low = s.toLowerCase();
+    if (s.isEmpty || low == 'unknown' || low == 'none' || low == 'n/a' || low == 'null') {
+      return '';
+    }
+    return s;
+  }
+
+  final yr = clean(year);
+  final mm = clean(mintMark);
+  final denom = clean(denomination);
+  final ser = clean(series);
+  final mainNoun = denom.isNotEmpty ? denom : (ser.isNotEmpty ? ser : 'Coin');
+  if (yr.isNotEmpty && mm.isNotEmpty) return '$yr-$mm $mainNoun';
+  if (yr.isNotEmpty) return '$yr $mainNoun';
+  if (mm.isNotEmpty) return '$mainNoun ($mm mint)';
+  return mainNoun;
 }
 
 /// Parses inline **bold** and *italic* markdown into TextSpans so raw asterisks never leak (AI-2).
@@ -118,6 +150,12 @@ class AiChatScreen extends StatefulWidget {
   final bool testSkipFirebase;
   @visibleForTesting
   final Future<void> Function()? testLoadGate;
+  @visibleForTesting
+  final bool testSignedOutPreview;
+  @visibleForTesting
+  final Uint8List? testInitialPhotoBytes;
+  @visibleForTesting
+  final String? testInitialPhotoName;
 
   const AiChatScreen({
     super.key,
@@ -138,6 +176,9 @@ class AiChatScreen extends StatefulWidget {
     this.onOpenCatalogNac,
     this.testSkipFirebase = false,
     this.testLoadGate,
+    this.testSignedOutPreview = false,
+    this.testInitialPhotoBytes,
+    this.testInitialPhotoName,
   });
 
   @override
@@ -195,11 +236,19 @@ class _AiChatScreenState extends State<AiChatScreen> {
   void initState() {
     super.initState();
     _focusNode = FocusNode();
-    final initQ = widget.initialQuery?.trim();
-    if (initQ != null && initQ.isNotEmpty) {
-      _pendingInitialQuery = initQ;
-      _pendingInitialNonce = widget.initialQueryNonce;
-      _lastAcceptedNonce = widget.initialQueryNonce;
+    if (widget.testInitialPhotoBytes != null) {
+      _pendingPhotoBytes = widget.testInitialPhotoBytes;
+      _pendingPhotoName = widget.testInitialPhotoName ?? 'coin.jpg';
+      if (widget.initialQuery != null && widget.initialQuery!.trim().isNotEmpty) {
+        _controller.text = widget.initialQuery!.trim();
+      }
+    } else {
+      final initQ = widget.initialQuery?.trim();
+      if (initQ != null && initQ.isNotEmpty) {
+        _pendingInitialQuery = initQ;
+        _pendingInitialNonce = widget.initialQueryNonce;
+        _lastAcceptedNonce = widget.initialQueryNonce;
+      }
     }
     SttVoiceService.instance.addListener(_onSttServiceChanged);
     MorganActionBus.instance.onProposeConfirmation =
@@ -401,6 +450,13 @@ class _AiChatScreenState extends State<AiChatScreen> {
   void _dispatchPendingInitialQueryIfReady() {
     if (!mounted) return;
     if (_isLoadingHistory || _isLoadingContext) return;
+    if (widget.testInitialPhotoBytes != null && _pendingPhotoBytes != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _pendingPhotoBytes == null) return;
+        _sendGroupPhoto();
+      });
+      return;
+    }
     final q = _pendingInitialQuery;
     if (q == null || q.isEmpty) return;
     final nonce = _pendingInitialNonce;
@@ -455,12 +511,39 @@ class _AiChatScreenState extends State<AiChatScreen> {
     });
   }
 
+  bool get _isSignedOutMode {
+    if (widget.testSignedOutPreview) return true;
+    if (widget.testSkipFirebase) return false;
+    try {
+      return FirebaseAuth.instance.currentUser == null;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /// Sanitizes recent chat messages for backend POSTs: keeps at most [maxEntries] entries
+  /// with ONLY role, content, and optional compact coin_context (NEVER photo_bytes).
+  List<Map<String, dynamic>> _buildSanitizedHistory({int maxEntries = 6}) {
+    final slice = _messages.length > maxEntries
+        ? _messages.sublist(_messages.length - maxEntries)
+        : _messages;
+    return slice
+        .where((m) => m['is_loading'] != true)
+        .map((m) => <String, dynamic>{
+              'role': (m['role'] ?? 'user').toString(),
+              'content': (m['content'] ?? '').toString(),
+              if (m['coin_context'] is Map) 'coin_context': m['coin_context'],
+            })
+        .toList(growable: false);
+  }
+
   Future<void> _sendGroupPhoto() async {
     final bytes = _pendingPhotoBytes!;
     final name = _pendingPhotoName ?? 'photo.jpg';
     final userMessage = _controller.text.trim().isNotEmpty
         ? _controller.text.trim()
-        : 'I\'d like to add these coins to my collection.';
+        : 'What is this coin worth?';
+    final bool isSignedOut = _isSignedOutMode;
 
     setState(() {
       _pendingPhotoBytes = null;
@@ -476,34 +559,62 @@ class _AiChatScreenState extends State<AiChatScreen> {
       // Add Morgan thinking
       _messages.add({
         'role': 'assistant',
-        'content': 'Let me take a look at your coins...',
+        'content': 'Let me take a look at your coin...',
         'is_loading': true,
       });
     });
     _scrollToBottom();
 
     try {
-      final uri = Uri.parse('$kApiBaseUrl/api/identify_group_photo');
+      final uri = Uri.parse(
+        isSignedOut
+            ? '$kApiBaseUrl/api/public/morgan/photo_value_preview'
+            : '$kApiBaseUrl/api/identify_group_photo',
+      );
+      final fields = <String, String>{
+        if (!isSignedOut)
+          'user_email': widget.testSkipFirebase ? 'test@numista.ai' : AuthService.userEmail,
+        'message': userMessage,
+      };
+      final ext = name.contains('.') ? name.split('.').last.toLowerCase() : 'jpeg';
+      final mimeSub = ext == 'jpg' ? 'jpeg' : ext;
       final streamedResponse = await HttpAuthClient.multipartPost(
         uri,
-        fields: {
-          'user_email': AuthService.userEmail,
-          'message': userMessage,
-        },
+        fields: fields,
         files: [
           http.MultipartFile.fromBytes(
             'image',
             bytes,
             filename: name,
-            contentType: MediaType('image', name.split('.').last.toLowerCase()),
+            contentType: MediaType('image', mimeSub),
           ),
         ],
-        timeout: const Duration(seconds: 90),
+        timeout: const Duration(seconds: 50),
       );
-      final responseBody = await streamedResponse.stream.bytesToString();
-      final data = jsonDecode(responseBody) as Map<String, dynamic>;
-
+      final responseBody = await streamedResponse.stream
+          .bytesToString()
+          .timeout(const Duration(seconds: 20));
       if (!mounted) return;
+
+      if (streamedResponse.statusCode != 200) {
+        setState(() {
+          _isIdentifyingPhoto = false;
+          _messages.removeWhere((m) => m['is_loading'] == true);
+          _messages.add({
+            'role': 'assistant',
+            'content': formatChatErrorResponse(
+              streamedResponse.statusCode,
+              responseBody,
+              isSignedOut: isSignedOut,
+            ),
+            if (isSignedOut) 'is_signed_out_preview': true,
+          });
+        });
+        _scrollToBottom();
+        return;
+      }
+
+      final data = jsonDecode(responseBody) as Map<String, dynamic>;
 
       setState(() {
         _isIdentifyingPhoto = false;
@@ -513,32 +624,60 @@ class _AiChatScreenState extends State<AiChatScreen> {
         if (data['error'] != null) {
           _messages.add({
             'role': 'assistant',
-            'content': 'I had trouble reading that photo. Could you try again with better lighting?',
+            'content': (data['morgan_reply']?.toString().trim().isNotEmpty == true)
+                ? data['morgan_reply'].toString()
+                : 'I had trouble reading that photo. Could you try again with better lighting?',
           });
         } else {
           final coinCount = data['coin_count'] ?? 0;
           final grouped = data['appears_grouped'] == true;
           final groupName = data['suggested_group_name'] ?? 'Coin Set';
+          final serverReply = data['morgan_reply']?.toString().trim() ?? '';
 
           String morganText;
-          if (coinCount == 0) {
+          if (serverReply.isNotEmpty) {
+            morganText = serverReply;
+          } else if (coinCount == 0) {
             morganText = 'I couldn\'t make out any coins in that photo. Could you try a clearer image?';
           } else if (coinCount == 1) {
             final coin = data['coins'][0];
-            morganText = 'I found one coin — a ${coin["year"]}${coin["mint_mark"]?.isNotEmpty == true ? "-${coin["mint_mark"]}" : ""} ${coin["denomination"]}. Would you like to add it to your collection?';
+            final coinTitle = formatCoinDisplayTitle(
+              year: coin["year"],
+              mintMark: coin["mint_mark"],
+              denomination: coin["denomination"],
+              series: coin["program_series"],
+            );
+            morganText = 'I found one coin — a $coinTitle. Would you like to add it to your collection?';
           } else if (grouped) {
             morganText = 'I found $coinCount coins in your photo! They look like they\'re together in one holder.\n\nSave as "$groupName"?';
           } else {
             morganText = 'I found $coinCount coins in your photo. Would you like to save them?';
           }
 
+          final valuations = (data['valuations'] is List)
+              ? (data['valuations'] as List)
+                  .whereType<Map>()
+                  .map((v) => Map<String, dynamic>.from(v))
+                  .toList(growable: false)
+              : null;
+
           _messages.add({
             'role': 'assistant',
             'content': morganText,
-            'action_payload': {
-              'action': 'group_photo_proposal',
-              ...data,
-            },
+            if (valuations != null && valuations.isNotEmpty) 'valuations': valuations,
+            if (data['coin_context_summary'] is Map)
+              'coin_context': Map<String, dynamic>.from(data['coin_context_summary'] as Map),
+            if (data['model_fallback_disclosure'] != null)
+              'model_fallback_disclosure': data['model_fallback_disclosure'],
+            if (data['is_signed_out_preview'] == true || isSignedOut)
+              'is_signed_out_preview': true,
+            if (data['remaining_anonymous_previews'] != null)
+              'remaining_anonymous_previews': data['remaining_anonymous_previews'],
+            if (!isSignedOut && data['can_add_to_collection'] != false && (coinCount is int && coinCount > 0))
+              'action_payload': {
+                'action': 'group_photo_proposal',
+                ...data,
+              },
           });
         }
       });
@@ -588,82 +727,135 @@ class _AiChatScreenState extends State<AiChatScreen> {
     _controller.clear();
     _scrollToBottom();
 
-    final recentHistory = _messages.length > 6 ? _messages.sublist(_messages.length - 6) : _messages;
+    final bool isSignedOut = _isSignedOutMode;
+    final sanitizedHistory = _buildSanitizedHistory(maxEntries: isSignedOut ? 4 : 6);
 
-    String? idToken;
-    if (widget.testSkipFirebase) {
-      idToken = await HttpAuthClient.getIdToken();
-    } else {
-      final user = FirebaseAuth.instance.currentUser;
-      if (user == null) {
+    if (!isSignedOut) {
+      String? idToken;
+      if (widget.testSkipFirebase) {
+        idToken = await HttpAuthClient.getIdToken();
+      } else {
+        final user = FirebaseAuth.instance.currentUser;
+        if (user == null) {
+          restoreInputIfRequested();
+          if (!mounted) return;
+          setState(() {
+            _messages.add({
+              'role': 'assistant',
+              'content': 'You need to sign in again to chat with me. Please sign in and try again.',
+            });
+            _isLoading = false;
+          });
+          return;
+        }
+        idToken = await user.getIdToken();
+      }
+
+      if (idToken == null || idToken.isEmpty) {
         restoreInputIfRequested();
         if (!mounted) return;
         setState(() {
           _messages.add({
             'role': 'assistant',
-            'content': 'You need to sign in again to chat with me. Please sign in and try again.',
+            'content': 'Your session has expired. Please sign in again.',
           });
           _isLoading = false;
         });
         return;
       }
-      idToken = await user.getIdToken();
     }
 
-    if (idToken == null || idToken.isEmpty) {
-      restoreInputIfRequested();
-      if (!mounted) return;
-      setState(() {
-        _messages.add({
-          'role': 'assistant',
-          'content': 'Your session has expired. Please sign in again.',
-        });
-        _isLoading = false;
-      });
-      return;
-    }
-
-    final String requestEmail =
-        widget.testSkipFirebase ? 'test@numista.ai' : AuthService.userEmail;
+    final String requestEmail = isSignedOut
+        ? ''
+        : (widget.testSkipFirebase ? 'test@numista.ai' : AuthService.userEmail);
 
     try {
-      http.Response response = await HttpAuthClient.post(
-        Uri.parse('$kApiBaseUrl/api/morgan/copilot'),
-        body: jsonEncode({
-          'user_email':          requestEmail,
-          'query':               effectiveQuery,
-          'chat_history':        recentHistory,
-          'collection_context':  _ctx?.systemPrompt ?? '',
-          'user_name':           _displayName,
-          'screen_state':        MorganScreenStateRegistry.instance.toCompactJson(),
-          if (widget.initialNacCode != null && widget.initialNacCode!.isNotEmpty)
-            'nac_code':          widget.initialNacCode,
-        }),
-      );
-
-      if (response.statusCode == 404 || response.statusCode == 501) {
+      http.Response response;
+      if (isSignedOut) {
         response = await HttpAuthClient.post(
-          Uri.parse('$kApiBaseUrl/api/deep_dive'),
+          Uri.parse('$kApiBaseUrl/api/public/morgan/value_preview'),
+          body: jsonEncode({
+            'query': effectiveQuery,
+            'chat_history': sanitizedHistory,
+          }),
+          timeout: const Duration(seconds: 45),
+        );
+      } else {
+        response = await HttpAuthClient.post(
+          Uri.parse('$kApiBaseUrl/api/morgan/copilot'),
           body: jsonEncode({
             'user_email':          requestEmail,
             'query':               effectiveQuery,
-            'chat_history':        recentHistory,
+            'chat_history':        sanitizedHistory,
             'collection_context':  _ctx?.systemPrompt ?? '',
             'user_name':           _displayName,
+            'screen_state':        MorganScreenStateRegistry.instance.toCompactJson(),
             if (widget.initialNacCode != null && widget.initialNacCode!.isNotEmpty)
               'nac_code':          widget.initialNacCode,
           }),
+          timeout: const Duration(seconds: 45),
         );
+
+        if (response.statusCode == 404 || response.statusCode == 501) {
+          response = await HttpAuthClient.post(
+            Uri.parse('$kApiBaseUrl/api/deep_dive'),
+            body: jsonEncode({
+              'user_email':          requestEmail,
+              'query':               effectiveQuery,
+              'chat_history':        sanitizedHistory,
+              'collection_context':  _ctx?.systemPrompt ?? '',
+              'user_name':           _displayName,
+              if (widget.initialNacCode != null && widget.initialNacCode!.isNotEmpty)
+                'nac_code':          widget.initialNacCode,
+            }),
+          );
+        }
       }
       if (!mounted) return;
 
       String replyText;
       String? actionPayloadJson;
       List<Map<String, dynamic>>? catalogCards;
+      List<Map<String, dynamic>>? valuations;
+      List<String>? conditionOptions;
+      Map<String, dynamic>? coinContext;
+      String? modelFallbackDisclosure;
+      bool isSignedOutPreviewResp = isSignedOut;
+      int? remainingAnonPreviews;
       dynamic missingItemReportPrompt;
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         replyText = data['response'] ?? 'No response.';
+        if (data is Map && data['valuations'] is List) {
+          final parsedVals = (data['valuations'] as List)
+              .whereType<Map>()
+              .map((v) => Map<String, dynamic>.from(v))
+              .toList(growable: false);
+          if (parsedVals.isNotEmpty) {
+            valuations = parsedVals;
+          }
+        }
+        if (data is Map && data['condition_options'] is List) {
+          final parsedOpts = (data['condition_options'] as List)
+              .map((e) => e.toString())
+              .where((s) => s.trim().isNotEmpty)
+              .toList(growable: false);
+          if (parsedOpts.isNotEmpty) {
+            conditionOptions = parsedOpts;
+          }
+        }
+        if (data is Map && data['coin_context'] is Map) {
+          coinContext = Map<String, dynamic>.from(data['coin_context'] as Map);
+        }
+        if (data is Map && data['model_fallback_disclosure'] != null) {
+          modelFallbackDisclosure = data['model_fallback_disclosure'].toString();
+        }
+        if (data is Map && data['is_signed_out_preview'] == true) {
+          isSignedOutPreviewResp = true;
+        }
+        if (data is Map && data['remaining_anonymous_previews'] is num) {
+          remainingAnonPreviews = (data['remaining_anonymous_previews'] as num).toInt();
+        }
         if (data is Map && data['catalog_cards'] is List) {
           final parsed = (data['catalog_cards'] as List)
               .whereType<Map>()
@@ -712,7 +904,11 @@ class _AiChatScreenState extends State<AiChatScreen> {
         }
       } else {
         restoreInputIfRequested();
-        replyText = formatChatErrorResponse(response.statusCode, response.body);
+        replyText = formatChatErrorResponse(
+          response.statusCode,
+          response.body,
+          isSignedOut: isSignedOut,
+        );
       }
 
       final bool wantsPricingCta = RegExp(
@@ -726,6 +922,12 @@ class _AiChatScreenState extends State<AiChatScreen> {
         // ignore: use_null_aware_elements
         if (actionPayloadJson != null) 'action_payload': actionPayloadJson,
         'catalog_cards': ?catalogCards,
+        'valuations': ?valuations,
+        'condition_options': ?conditionOptions,
+        'coin_context': ?coinContext,
+        'model_fallback_disclosure': ?modelFallbackDisclosure,
+        if (isSignedOutPreviewResp) 'is_signed_out_preview': true,
+        'remaining_anonymous_previews': ?remainingAnonPreviews,
         'missing_item_report_prompt': ?missingItemReportPrompt,
         if (wantsPricingCta || hitLimit) 'show_pricing_cta': true,
       };
@@ -733,7 +935,9 @@ class _AiChatScreenState extends State<AiChatScreen> {
         _messages.add(aiMsg);
         _isLoading = false;
       });
-      _persistMessages([userMsg, aiMsg]);
+      if (!isSignedOut) {
+        _persistMessages([userMsg, aiMsg]);
+      }
     } catch (e) {
       if (!mounted) return;
       restoreInputIfRequested();
@@ -1375,8 +1579,8 @@ class _AiChatScreenState extends State<AiChatScreen> {
   }
 
   Widget _buildFormattedMessageText(String content, TextStyle baseStyle) {
-    return RichText(
-      text: TextSpan(children: parseInlineMarkdownSpans(content, baseStyle)),
+    return Text.rich(
+      TextSpan(children: parseInlineMarkdownSpans(content, baseStyle)),
     );
   }
 
@@ -1407,7 +1611,7 @@ class _AiChatScreenState extends State<AiChatScreen> {
               SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Added to Binder: $year${mint.isNotEmpty ? "-$mint" : ""} $denom',
+                  'Added to Binder: ${formatCoinDisplayTitle(year: year, mintMark: mint, denomination: denom)}',
                   style: TextStyle(
                       color: _textPrimary, fontWeight: FontWeight.bold, fontSize: 13),
                 ),
@@ -1599,17 +1803,43 @@ class _AiChatScreenState extends State<AiChatScreen> {
                     width: 200,
                     height: 200,
                     fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
                   ),
                 ),
               ),
             _buildFormattedMessageText(
               content,
               TextStyle(
-                fontSize: 16,
+                fontSize: 18,
                 color: _textPrimary,
                 height: 1.5,
               ),
             ),
+            if (!isUser && msg['valuations'] is List && (msg['valuations'] as List).isNotEmpty)
+              ...((msg['valuations'] as List)
+                  .whereType<Map>()
+                  .map((v) => _buildValueAnswerCard(Map<String, dynamic>.from(v)))),
+            if (!isUser && msg['is_signed_out_preview'] == true && !(msg['valuations'] is List && (msg['valuations'] as List).isNotEmpty)) ...[
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 56),
+                  child: ElevatedButton.icon(
+                    key: const Key('signed_out_sign_in_btn'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: _teal,
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                      textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                    ),
+                    onPressed: () => Navigator.of(context).pushNamed('/login'),
+                    icon: const Icon(Icons.login),
+                    label: const Text('Sign in free'),
+                  ),
+                ),
+              ),
+            ],
             if (payload != null && payload['action'] == 'add_coin')
               _buildConfirmationCard(payload),
             if (payload != null && payload['action'] == 'group_photo_proposal')
@@ -1981,6 +2211,299 @@ class _AiChatScreenState extends State<AiChatScreen> {
     }
   }
 
+  String _formatUsdAmount(num? value) {
+    if (value == null) return '--';
+    return '\$${value.toStringAsFixed(2)}';
+  }
+
+  Widget _buildValueAnswerCard(Map<String, dynamic> val) {
+    final String status = (val['status'] ?? 'valued').toString();
+    final String coinLabel = (val['coin_label'] ?? 'Coin Valuation').toString();
+    final Map<String, dynamic>? slab = val['slab_details'] is Map
+        ? Map<String, dynamic>.from(val['slab_details'] as Map)
+        : null;
+    final Map<String, dynamic>? cv = val['collector_value'] is Map
+        ? Map<String, dynamic>.from(val['collector_value'] as Map)
+        : null;
+    final Map<String, dynamic>? mv = val['melt_value'] is Map
+        ? Map<String, dynamic>.from(val['melt_value'] as Map)
+        : null;
+    final bool isUnconfirmed = val['unconfirmed'] == true;
+    final String? priceNote = val['price_service_note']?.toString();
+    final String? spotNote = val['spot_unavailable_note']?.toString();
+    final String? followUp = val['follow_up_question']?.toString();
+    final String? fallbackNote = val['model_fallback_disclosure']?.toString();
+    final bool isSignedOutPreview = val['is_signed_out_preview'] == true;
+    final int? remPreviews = (val['remaining_anonymous_previews'] as num?)?.toInt();
+    final List<String> condOptions = (val['condition_options'] is List)
+        ? (val['condition_options'] as List).map((e) => e.toString()).toList(growable: false)
+        : const <String>[];
+
+    final String svc = slab?['grading_service']?.toString().trim() ?? '';
+    final String grd = slab?['grade']?.toString().trim() ?? '';
+    final String desig = slab?['designation']?.toString().trim() ?? '';
+    final String slabBadge = [svc, grd].where((s) => s.isNotEmpty).join(' ');
+
+    Widget buildCollectorBlock() {
+      if (status == 'needs_condition') {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'WHAT CONDITION IS THIS COIN IN?',
+              style: TextStyle(
+                color: _teal,
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              followUp?.isNotEmpty == true
+                  ? followUp!
+                  : 'Tell me its condition so I can give you an accurate collector value range.',
+              style: TextStyle(color: _textPrimary, fontSize: 18, height: 1.4),
+            ),
+            if (condOptions.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: condOptions.map((opt) {
+                  return ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 56),
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        side: BorderSide(color: _teal, width: 1.5),
+                        foregroundColor: _textPrimary,
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                        textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+                      ),
+                      onPressed: () => _send(opt),
+                      child: Text(opt),
+                    ),
+                  );
+                }).toList(growable: false),
+              ),
+            ],
+          ],
+        );
+      }
+
+      if (cv != null) {
+        final double low = (cv['low_usd'] as num?)?.toDouble() ?? 0.0;
+        final double high = (cv['high_usd'] as num?)?.toDouble() ?? low;
+        final String rangeText = (high - low).abs() < 0.005
+            ? _formatUsdAmount(low)
+            : '${_formatUsdAmount(low)} – ${_formatUsdAmount(high)}';
+        final String assumedGrade = (cv['assumed_grade'] ?? '').toString();
+        final String sourceLabel = (cv['source_label'] ?? 'Numista Market Price Guide (Retail)').toString();
+        final String asOfRaw = (cv['as_of_utc'] ?? '').toString();
+        final String asOf = asOfRaw.length >= 10 ? asOfRaw.substring(0, 10) : (asOfRaw.isNotEmpty ? asOfRaw : 'today');
+        final String? rangeDisclosure = cv['range_disclosure']?.toString();
+        final String? desigNote = cv['designation_note']?.toString();
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              isSignedOutPreview ? 'ROUGH COLLECTOR VALUE RANGE' : 'ESTIMATED COLLECTOR VALUE',
+              style: TextStyle(color: _sub, fontSize: 16, fontWeight: FontWeight.bold, letterSpacing: 0.4),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              rangeText,
+              style: TextStyle(color: _textPrimary, fontSize: 24, fontWeight: FontWeight.bold),
+            ),
+            if (rangeDisclosure != null && rangeDisclosure.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                rangeDisclosure,
+                style: TextStyle(color: _teal, fontSize: 18, fontWeight: FontWeight.w600),
+              ),
+            ],
+            const SizedBox(height: 6),
+            Text('Grade used: $assumedGrade', style: TextStyle(color: _textPrimary, fontSize: 18)),
+            Text('Source: $sourceLabel', style: TextStyle(color: _sub, fontSize: 18)),
+            Text('As of: $asOf', style: TextStyle(color: _sub, fontSize: 18)),
+            if (desigNote != null && desigNote.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(desigNote, style: TextStyle(color: _sub, fontSize: 18, fontStyle: FontStyle.italic)),
+            ],
+          ],
+        );
+      }
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'COLLECTOR VALUE: UNCONFIRMED',
+            style: TextStyle(color: _gold, fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            priceNote?.isNotEmpty == true
+                ? priceNote!
+                : 'I could not confirm a collector guide price right now.',
+            style: TextStyle(color: _textPrimary, fontSize: 18, height: 1.4),
+          ),
+        ],
+      );
+    }
+
+    Widget? buildMeltBlock() {
+      if (mv == null && (spotNote == null || spotNote.isEmpty)) return null;
+      if (mv == null) {
+        return Text(
+          spotNote!,
+          style: TextStyle(color: _sub, fontSize: 18),
+        );
+      }
+      final String metal = (mv['metal'] ?? 'Silver').toString();
+      final double amt = (mv['amount_usd'] as num?)?.toDouble() ?? 0.0;
+      final double oz = (mv['troy_oz'] as num?)?.toDouble() ?? 0.0;
+      final double spot = (mv['spot_price_usd'] as num?)?.toDouble() ?? 0.0;
+      final String src = (mv['source_label'] ?? 'Live $metal Melt Value').toString();
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '${metal.toUpperCase()} MELT VALUE (${oz.toStringAsFixed(4)} oz)',
+            style: TextStyle(color: _sub, fontSize: 16, fontWeight: FontWeight.bold, letterSpacing: 0.4),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            _formatUsdAmount(amt),
+            style: TextStyle(color: _teal, fontSize: 22, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '$src • Spot ${_formatUsdAmount(spot)}/oz',
+            style: TextStyle(color: _sub, fontSize: 18),
+          ),
+        ],
+      );
+    }
+
+    final meltWidget = buildMeltBlock();
+
+    return Container(
+      key: const Key('morgan_value_answer_card'),
+      margin: const EdgeInsets.only(top: 12, bottom: 6),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF0F172A) : Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: (isUnconfirmed ? _gold : _teal).withAlpha(140), width: 1.5),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final bool useWide = constraints.maxWidth >= 640 && meltWidget != null && status != 'needs_condition';
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                coinLabel,
+                style: TextStyle(color: _textPrimary, fontSize: 22, fontWeight: FontWeight.bold),
+              ),
+              if (slabBadge.isNotEmpty || desig.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (slabBadge.isNotEmpty)
+                      Chip(
+                        backgroundColor: _teal.withAlpha(30),
+                        label: Text(
+                          slabBadge,
+                          style: TextStyle(color: _textPrimary, fontSize: 18, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    if (desig.isNotEmpty)
+                      Chip(
+                        backgroundColor: _gold.withAlpha(30),
+                        label: Text(
+                          desig,
+                          style: TextStyle(color: _textPrimary, fontSize: 18, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                  ],
+                ),
+                Text(
+                  'Read from your slab label',
+                  style: TextStyle(color: _sub, fontSize: 18),
+                ),
+              ],
+              const Divider(height: 24),
+              if (useWide)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 3, child: buildCollectorBlock()),
+                    const SizedBox(width: 20),
+                    Expanded(flex: 2, child: meltWidget),
+                  ],
+                )
+              else ...[
+                buildCollectorBlock(),
+                if (meltWidget != null) ...[
+                  const Divider(height: 24),
+                  meltWidget,
+                ],
+              ],
+              if (status != 'needs_condition' && followUp != null && followUp.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'Next step: $followUp',
+                  style: TextStyle(color: _textPrimary, fontSize: 18, fontWeight: FontWeight.w500),
+                ),
+              ],
+              if (fallbackNote != null && fallbackNote.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  fallbackNote,
+                  style: TextStyle(color: _sub, fontSize: 18, fontStyle: FontStyle.italic),
+                ),
+              ],
+              if (isSignedOutPreview) ...[
+                const Divider(height: 24),
+                if (remPreviews != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Text(
+                      'Free preview ($remPreviews of 3 left today)',
+                      style: TextStyle(color: _sub, fontSize: 18),
+                    ),
+                  ),
+                SizedBox(
+                  width: double.infinity,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 56),
+                    child: ElevatedButton.icon(
+                      key: const Key('value_card_sign_in_free_btn'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: _teal,
+                        foregroundColor: Colors.black,
+                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                        textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                      ),
+                      onPressed: () => Navigator.of(context).pushNamed('/login'),
+                      icon: const Icon(Icons.login),
+                      label: const Text('Sign in free'),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   Widget _buildGroupProposalCard(Map<String, dynamic> payload) {
     final coins = payload['coins'] as List? ?? [];
     if (coins.isEmpty) return const SizedBox.shrink();
@@ -1990,7 +2513,7 @@ class _AiChatScreenState extends State<AiChatScreen> {
 
     return Container(
       margin: const EdgeInsets.only(top: 10, bottom: 4),
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF0F172A) : Colors.white,
         borderRadius: BorderRadius.circular(12),
@@ -2001,18 +2524,18 @@ class _AiChatScreenState extends State<AiChatScreen> {
         children: [
           Row(
             children: [
-              Icon(Icons.collections, color: _teal, size: 20),
-              SizedBox(width: 8),
+              Icon(Icons.collections, color: _teal, size: 22),
+              const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Identified ${coins.length} coins',
+                  coins.length == 1 ? 'Save to your collection' : 'Identified ${coins.length} coins',
                   style: TextStyle(
-                      color: _textPrimary, fontWeight: FontWeight.bold, fontSize: 13),
+                      color: _textPrimary, fontWeight: FontWeight.bold, fontSize: 18),
                 ),
               ),
             ],
           ),
-          SizedBox(height: 10),
+          const SizedBox(height: 10),
           ...coins.map((c) {
             final yr = (c['year'] ?? '').toString().trim();
             final mm = (c['mint_mark'] ?? '').toString().trim();
@@ -2026,38 +2549,53 @@ class _AiChatScreenState extends State<AiChatScreen> {
               if (strike.isNotEmpty && strike.toLowerCase() != 'business strike') strike,
               if (privy.isNotEmpty) 'Privy: $privy',
             ].join(', ');
-            final label = '• $yr${mm.isNotEmpty ? '-$mm' : ''} $denom'
+            final title = formatCoinDisplayTitle(
+              year: yr,
+              mintMark: mm,
+              denomination: denom,
+              series: series,
+            );
+            final label = '• $title'
                 '${design.isNotEmpty ? ' ($design)' : ''}'
                 '${extras.isNotEmpty ? ' [$extras]' : ''}';
             return Padding(
               padding: const EdgeInsets.only(bottom: 4),
-              child: Text(label, style: TextStyle(color: _sub, fontSize: 12)),
+              child: Text(label, style: TextStyle(color: _sub, fontSize: 18)),
             );
           }),
-          SizedBox(height: 10),
+          const SizedBox(height: 12),
           Wrap(
-            spacing: 8,
-            runSpacing: 8,
+            spacing: 10,
+            runSpacing: 10,
             children: [
-              if (grouped)
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: _teal,
-                    foregroundColor: Colors.black,
-                    textStyle: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+              if (grouped && coins.length > 1)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 56),
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: _teal,
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                      textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                    ),
+                    onPressed: () => _showGroupInfoForm(payload, true, groupName),
+                    child: Text('Save as "$groupName"'),
                   ),
-                  onPressed: () => _showGroupInfoForm(payload, true, groupName),
-                  child: Text('Save as "$groupName"'),
                 ),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: grouped ? _surf : _teal,
-                  foregroundColor: grouped ? _teal : Colors.black,
-                  side: grouped ? BorderSide(color: _teal) : null,
-                  textStyle: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+              ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 56),
+                child: ElevatedButton(
+                  key: const Key('group_proposal_save_btn'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: (grouped && coins.length > 1) ? _surf : _teal,
+                    foregroundColor: (grouped && coins.length > 1) ? _teal : Colors.black,
+                    side: (grouped && coins.length > 1) ? BorderSide(color: _teal) : null,
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                    textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                  onPressed: () => _showGroupInfoForm(payload, false, null),
+                  child: Text(coins.length == 1 ? 'Add to My Collection' : 'Save separately'),
                 ),
-                onPressed: () => _showGroupInfoForm(payload, false, null),
-                child: const Text('Save separately'),
               ),
             ],
           ),
@@ -2430,6 +2968,11 @@ class _AiChatScreenState extends State<AiChatScreen> {
           'theme_subject': c['theme_subject']?.toString() ?? '',
           'condition': c['condition']?.toString() ?? '',
           'metal_content': c['metal_content']?.toString() ?? '',
+          if (c['grade'] != null) 'grade': c['grade'].toString(),
+          if (c['grading_service'] != null) 'grading_service': c['grading_service'].toString(),
+          if (c['cert_number'] != null) 'cert_number': c['cert_number'].toString(),
+          if (c['designation'] != null) 'designation': c['designation'].toString(),
+          if (c['has_cac'] != null) 'has_cac': c['has_cac'],
         }).toList(),
         'set_title': setName,
         'cost_total': formDetails['price'] ?? '',
