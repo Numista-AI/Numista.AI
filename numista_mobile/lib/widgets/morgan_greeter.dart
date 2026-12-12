@@ -52,6 +52,12 @@ class MorganGreeter extends StatefulWidget {
     this.testLaunchUrl,
   });
 
+  /// Dynamic display brand name (flips cleanly in Wave 3 via 1 constant/define).
+  static const String brandDisplayName = String.fromEnvironment(
+    'BRAND_DISPLAY_NAME',
+    defaultValue: 'Numista.AI',
+  );
+
   static const String _prefKey = 'morgan_greeter_seen';
 
   /// Show Morgan on the first visit, or when settings explicitly opt back in.
@@ -146,12 +152,12 @@ class _MorganGreeterState extends State<MorganGreeter>
   }
 
   String get _headlineText => widget.isFirstVisit
-      ? '$_greeting, $_firstName! 👋\nWelcome to Numista.AI!'
-      : '$_greeting, $_firstName! 👋\nWhat would you like to do today?';
+      ? '$_greeting, $_firstName — welcome to ${MorganGreeter.brandDisplayName}!'
+      : '$_greeting, $_firstName — glad you stopped by!';
 
   String get _subText => widget.isFirstVisit
-      ? "I'm Morgan, your personal numismatic guide.\nWhat would you like to do first?"
-      : "I'm right here whenever you need me.";
+      ? "I'm Morgan, your concierge owl. Pull up a chair and let's get your American coins, notes, and medals organized the easy way."
+      : "I've got you covered whenever you're ready — what should we look at next?";
 
   // ── Main Menu Tiles ──────────────────────────────────────────────────────────
   List<_ActionTile> get _mainTiles => [
@@ -493,8 +499,8 @@ class _MorganGreeterState extends State<MorganGreeter>
         ),
         const SizedBox(width: 6),
         Text(
-          'Morgan • Your Numista.AI Guide',
-          style: TextStyle(color: _sub, fontSize: 11),
+          'Morgan • Your ${MorganGreeter.brandDisplayName} Concierge',
+          style: TextStyle(color: _sub, fontSize: 12),
         ),
       ],
     );

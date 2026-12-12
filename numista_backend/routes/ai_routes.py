@@ -3,6 +3,7 @@ Numismatic AI RAG, Deep Dive Essays, Morgan Chat Session Persistence,
 Episodic Collector Memory, and Vector Domain Knowledge Routes
 """
 
+import asyncio
 import os
 import json
 import logging
@@ -15,6 +16,7 @@ from config import DEFAULT_CHAT_MODEL, gemini4_thinking_config, generate_with_fa
 from services.gemini_spend_guard import GeminiSpendCapExceeded
 from routes.deps import genai_client, genai_types, db, get_current_user
 from services.collector_profile_service import collector_profile_service
+from services.morgan_persona import build_morgan_system_prompt
 
 logger = logging.getLogger("numista_backend.ai_routes")
 
@@ -61,6 +63,10 @@ def call_chat_model_with_fallback(system_prompt: str, user_query: str) -> str:
                 thinking_config=gemini4_thinking_config(DEFAULT_CHAT_MODEL, "low"),
             ),
             feature="chat",
+            surface="chat",
+            timeout_seconds=20.0,
+            chain_deadline_seconds=35.0,
+            db_client=db,
         )
         return resp.text.strip()
     except GeminiSpendCapExceeded as exc:
@@ -93,8 +99,8 @@ async def api_ai_chat(req: ChatTurnRequest, user: Dict[str, Any] = Depends(get_c
     session_id = req.session_id or f"session_{int(datetime.now(timezone.utc).timestamp())}"
     msg_id = req.message_id or f"msg_{int(datetime.now(timezone.utc).timestamp())}"
 
-    # 1. Base persona
-    system_prompt = f"You are Morgan, an expert AI numismatic assistant for {user_name} on Numista.AI.\n"
+    # 1. Base Smooth-Chill-Owl concierge persona (Plan dffcf19a §3.1 + NMM (P))
+    system_prompt = build_morgan_system_prompt(collector_name=user_name) + "\n"
 
     # 2. Inject Episodic Collector Memory
     try:
@@ -137,8 +143,8 @@ async def api_ai_chat(req: ChatTurnRequest, user: Dict[str, Any] = Depends(get_c
     if req.context_override:
         system_prompt += f"\nAdditional Context: {req.context_override}"
 
-    # 5. Invoke Gemini AI completion with fallback
-    assistant_reply = call_chat_model_with_fallback(system_prompt, req.query)
+    # 5. Invoke Gemini AI completion with fallback off the event loop
+    assistant_reply = await asyncio.to_thread(call_chat_model_with_fallback, system_prompt, req.query)
 
     # 6. Persist messages to Firestore: users/{userId}/ai_chat_sessions/{sessionId}/messages/{messageId}
     try:
@@ -258,11 +264,16 @@ async def api_generate_essay(req: EssayRequest, user: Dict[str, Any] = Depends(g
     if req.denomination or req.year:
         prompt += f" Focus on {req.year or ''} {req.denomination or ''} series history, mintage figures, and key varieties."
 
-    essay_text = call_chat_model_with_fallback(
-        "You are Morgan, senior numismatic researcher for Numista.AI. "
-        "For coins without a stamped mint mark, format as 'NMM (P)' for confirmed Philadelphia "
-        "issues (or 'NMM (W)', 'NMM (S)', etc. only when confirmed by trusted sources, and 'NMM' "
-        "alone if unknown — never guess).",
-        prompt
+    essay_text = await asyncio.to_thread(
+        call_chat_model_with_fallback,
+        build_morgan_system_prompt(
+            extra_instructions=(
+                "Write a thorough, collector-friendly American numismatic research essay. "
+                "For coins without a stamped mint mark, format as 'NMM (P)' for confirmed Philadelphia "
+                "issues (or 'NMM (W)', 'NMM (S)', etc. only when confirmed by trusted sources, and 'NMM' "
+                "alone if unknown — never guess)."
+            )
+        ),
+        prompt,
     )
     return {"topic": req.topic, "essay": essay_text}

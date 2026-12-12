@@ -1336,8 +1336,9 @@ def attach_fallback_meta(
 
 def extract_fallback_meta(response: Any) -> Dict[str, Any]:
     """Extract D11 fallback disclosure fields from a generate_with_fallback / run_guarded_chain response."""
-    used = bool(getattr(response, "_numista_fallback_used", False))
-    notice = getattr(response, "_numista_fallback_notice", None)
+    used = getattr(response, "_numista_fallback_used", False) is True
+    raw_notice = getattr(response, "_numista_fallback_notice", None)
+    notice = raw_notice if isinstance(raw_notice, str) and raw_notice else None
     if used and not notice:
         notice = MODEL_FALLBACK_USER_NOTICE
     return {

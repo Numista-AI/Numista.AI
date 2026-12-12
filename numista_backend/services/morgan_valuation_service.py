@@ -410,7 +410,6 @@ def call_neon_with_hydrogen_fallback(
     route: str = "",
     thinking_level: str = "low",
     response_mime_type: Optional[str] = None,
-    temperature: float = 0.1,
     max_output_tokens: int = 4096,
     prefer_fast_model: bool = False,
     timeout_seconds: Optional[float] = None,
@@ -430,7 +429,6 @@ def call_neon_with_hydrogen_fallback(
 
     def _invoke(model_id: str, rung_timeout: Optional[float] = None):
         cfg_kwargs: Dict[str, Any] = {
-            "temperature": temperature,
             "max_output_tokens": max_output_tokens,
         }
         if response_mime_type:
