@@ -176,13 +176,21 @@ void main() {
     test('strict P1 and P5 pass-through rejects boolean/dirty strings and aliases', () {
       // P1: clean explicit mint_mark passes through uppercased
       expect(formatCatalogMintMarkDisplay({'mint_mark': 'cc'}), equals('CC'));
-      // P1 filters philly aliases/placeholders and falls through to mint_mark_on_coin
+      // P1 filters NMM aliases/placeholders and falls through to mint_mark_on_coin
       expect(
         formatCatalogMintMarkDisplay({
           'mint_mark': 'nmm',
           'mint_mark_on_coin': false,
         }),
-        equals('No Mint Mark'),
+        equals('NMM'),
+      );
+      expect(
+        formatCatalogMintMarkDisplay({
+          'mint_mark': 'nmm',
+          'mint_facility': 'Philadelphia Mint',
+          'mint_mark_on_coin': false,
+        }),
+        equals('NMM (P)'),
       );
       expect(
         formatCatalogMintMarkDisplay({
@@ -214,13 +222,38 @@ void main() {
         );
       }
 
-      // P2: null returns null (row hidden, never 'No Mint Mark')
+      // P2: null returns null (row hidden, never NMM)
       expect(formatCatalogMintMarkDisplay({'mint_mark_on_coin': null}), isNull);
 
-      // P3/P4: string 'false' -> 'No Mint Mark'; Muse n3 keeps DD/PH suffixes
+      // P3/P4: string 'false' -> 'NMM' without facility, 'NMM (P)' with Philadelphia;
+      // Muse n3 keeps DD/PH suffixes; plausibility guard returns 'NMM (P)' for implausible P.
       expect(
         formatCatalogMintMarkDisplay({'mint_mark_on_coin': 'FALSE'}),
-        equals('No Mint Mark'),
+        equals('NMM'),
+      );
+      expect(
+        formatCatalogMintMarkDisplay({
+          'nac_code': 'NAC1.CN.US.1D.MORGANDOLL.2026.W.26XE.1',
+          'mint_facility': 'West Point Mint',
+          'mint_mark_on_coin': false,
+        }),
+        equals('NMM (W)'),
+      );
+      expect(
+        formatCatalogMintMarkDisplay({
+          'nac_code': 'NAC1.CN.US.1C.LINCOLNCEN.1990.S.PRFNOS.1',
+          'mint_facility': 'San Francisco',
+          'mint_mark_on_coin': false,
+        }),
+        equals('NMM (S)'),
+      );
+      expect(
+        formatCatalogMintMarkDisplay({
+          'nac_code': 'NAC1.CN.US.1C.CSACENT.1861.XX.BASE.P',
+          'mint_facility': 'Private contractor for the Confederacy (often associated with Robert Lovett, Jr., Philadelphia); later restrikes exist',
+          'mint_mark_on_coin': false,
+        }),
+        equals('NMM'),
       );
       expect(
         formatCatalogMintMarkDisplay({
@@ -238,7 +271,7 @@ void main() {
         }),
         equals('M (Manila)'),
       );
-      // 2017-P cent stays 'P'; 1982-P / 2009-P / 2010-P cents show 'No Mint Mark'
+      // 2017-P cent stays 'P'; 1982-P / 2009-P / 2010-P cents show 'NMM (P)'
       expect(
         formatCatalogMintMarkDisplay({
           'nac_code': 'NAC1.CN.US.1C.LINCOLNHEA.2017.P.BASE.T',
@@ -253,7 +286,7 @@ void main() {
           'year': 1982,
           'mint_mark_on_coin': true,
         }),
-        equals('No Mint Mark'),
+        equals('NMM (P)'),
       );
     });
   });
@@ -374,11 +407,11 @@ void main() {
       CatalogAssetLoader.instance.resetForTesting();
     });
 
-    testWidgets('1804 Draped Bust large cent shows "No Mint Mark" (never "false")', (tester) async {
+    testWidgets('1804 Draped Bust large cent shows "NMM (P)" (never "false")', (tester) async {
       await _pumpCatalogModal(tester, 'NAC1.CN.US.1C.DRAPEDBUST.1804.P.BASE.M');
       expect(find.byKey(mintMarkRowKey), findsOneWidget);
       expect(
-        find.descendant(of: find.byKey(mintMarkRowKey), matching: find.text('No Mint Mark')),
+        find.descendant(of: find.byKey(mintMarkRowKey), matching: find.text('NMM (P)')),
         findsOneWidget,
       );
       expect(find.text('false'), findsNothing);
@@ -412,11 +445,11 @@ void main() {
       );
     });
 
-    testWidgets('1897-P Barber Dime (implausible P) shows "No Mint Mark" (not "P")', (tester) async {
+    testWidgets('1897-P Barber Dime (implausible P) shows "NMM (P)" (not "P")', (tester) async {
       await _pumpCatalogModal(tester, 'NAC1.CN.US.10C.BARBERDIME.1897.P.BASE.K');
       expect(find.byKey(mintMarkRowKey), findsOneWidget);
       expect(
-        find.descendant(of: find.byKey(mintMarkRowKey), matching: find.text('No Mint Mark')),
+        find.descendant(of: find.byKey(mintMarkRowKey), matching: find.text('NMM (P)')),
         findsOneWidget,
       );
       expect(
@@ -443,10 +476,10 @@ void main() {
       );
     });
 
-    testWidgets('1982-P Lincoln Cent shows "No Mint Mark" (m-v11-1 / MUSE-1)', (tester) async {
+    testWidgets('1982-P Lincoln Cent shows "NMM (P)" (m-v11-1 / MUSE-1)', (tester) async {
       await _pumpCatalogModal(tester, 'NAC1.CN.US.1C.LINCOLNCEN.1982.P.BASE.T');
       expect(
-        find.descendant(of: find.byKey(mintMarkRowKey), matching: find.text('No Mint Mark')),
+        find.descendant(of: find.byKey(mintMarkRowKey), matching: find.text('NMM (P)')),
         findsOneWidget,
       );
       expect(
@@ -526,10 +559,14 @@ void main() {
               reason: 'Raw boolean leaked on $nac: $afterDisplay');
           expect(afterDisplay, isNot(equals('Yes (mint mark on coin)')),
               reason: 'Fallback hit on $nac');
+          expect(afterDisplay, isNot(equals('No Mint Mark')),
+              reason: 'Legacy No Mint Mark leaked on $nac');
+          expect(afterDisplay, isNot(equals('None (P)')),
+              reason: 'Legacy None (P) leaked on $nac');
         }
         if (isPlausibleTrue) {
-          expect(afterDisplay, isNot(equals('No Mint Mark')),
-              reason: 'Plausible true row rendered No Mint Mark: $nac');
+          expect(afterDisplay!.startsWith('NMM'), isFalse,
+              reason: 'Plausible true row rendered NMM: $nac -> $afterDisplay');
         }
         final dispKey = afterDisplay ?? '<hidden>';
         displayHist[dispKey] = (displayHist[dispKey] ?? 0) + 1;
@@ -543,7 +580,8 @@ void main() {
         }
         // Display mark letter and wishlist mark code must agree on every row
         final expectedMarkFromDisplay = switch (afterDisplay) {
-          null || 'No Mint Mark' => '',
+          null => '',
+          final s when s.startsWith('NMM') => '',
           'D (Dahlonega)' => 'D',
           'M (Manila)' => 'M',
           final s => s,
@@ -590,21 +628,25 @@ void main() {
       expect(afterMarkViolations, equals(0));
       expect(displayWishlistMismatches, equals(0));
 
-      // Exact re-pinned display histogram (5,339 rows; Muse n3 suffixes kept, MUSE-1 + MUSE-2 active)
+      // Exact re-pinned NMM (<fac>) display histogram across all 5,339 rows (100% conserved)
       expect(
         displayHist,
         equals(<String, int>{
           '<hidden>': 1651,
           'S': 1153,
-          'No Mint Mark': 879,
+          'NMM (P)': 826,
           'D': 685,
           'P': 414,
           'O': 248,
           'CC': 108,
           'D (Dahlonega)': 55,
           'W': 52,
+          'NMM': 47,
           'M (Manila)': 47,
           'C': 47,
+          'NMM (M - Manila)': 4,
+          'NMM (W)': 1,
+          'NMM (S)': 1,
         }),
       );
 

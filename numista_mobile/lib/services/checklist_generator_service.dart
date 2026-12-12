@@ -196,7 +196,10 @@ class ChecklistGeneratorService {
       int idxB = order.indexOf(baseB); if (idxB == -1) idxB = 99;
       return idxA == idxB ? a.compareTo(b) : idxA.compareTo(idxB);
     });
-    final varietyLabels = vList.map((id) => _s(ChecklistVariety.fromId(id).label)).toList();
+    final varietyLabels = vList.map((id) {
+      final lbl = ChecklistVariety.fromId(id).label;
+      return _s(lbl == 'No Mint Mark' ? 'NMM (P)' : lbl);
+    }).toList();
 
     // ── Helper: coin label without duplicate year ────────────────────────────
     String coinLabel(ProgramCoin coin) {
@@ -223,7 +226,8 @@ class ChecklistGeneratorService {
           row.add(_buildVectorCheckbox(isOwned: isOwned));
 
           if (isOwned && match.formattedNotes.isNotEmpty) {
-            final label = coinVarietyMap[vId]!.label;
+            final rawLabel = coinVarietyMap[vId]!.label;
+            final label = rawLabel == 'No Mint Mark' ? 'NMM (P)' : rawLabel;
             ownedNotes.add((label, match.formattedNotes));
           }
         } else {

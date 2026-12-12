@@ -780,7 +780,7 @@ void main() {
   });
 
   testWidgets(
-      'Test 22: two-field Mint rendering shows No Mint Mark for Philadelphia blank mark and W for West Point',
+      'Test 22: two-field Mint rendering shows NMM (P) for Philadelphia blank mark and W for West Point',
       (tester) async {
     final phillyCoin = CoinModel(
       id: 'c_philly',
@@ -801,7 +801,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Mint Facility: Philadelphia'), findsOneWidget);
-    expect(find.text('Mint Mark: No Mint Mark'), findsOneWidget);
+    expect(find.text('Mint Mark: NMM (P)'), findsOneWidget);
 
     final wpCoin = CoinModel(
       id: 'c_wp',

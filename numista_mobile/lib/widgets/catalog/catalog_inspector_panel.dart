@@ -1,7 +1,28 @@
 import 'package:flutter/material.dart';
 import '../../services/catalog/catalog_service.dart';
 import '../../services/catalog/nac_code_parser.dart';
+import '../../utils/mint_helpers.dart';
 import 'dual_sided_catalog_card.dart';
+
+String _formatInspectorNmm(String facilityCode, String? facilityNote) {
+  const facToNmm = <String, String>{
+    'P': 'NMM (P)',
+    'D': 'NMM (D)',
+    'S': 'NMM (S)',
+    'O': 'NMM (O)',
+    'CC': 'NMM (CC)',
+    'W': 'NMM (W)',
+    'C': 'NMM (C)',
+    'DD': 'NMM (D - Dahlonega)',
+    'PH': 'NMM (M - Manila)',
+  };
+  final fromFac = facToNmm[facilityCode.trim().toUpperCase()];
+  final fromNote = facilityNote == null
+      ? null
+      : MintHelpers.trustedNmmLabelForFacility(facilityNote);
+  final label = fromFac ?? fromNote ?? 'NMM';
+  return '$label — No physical mint mark on specimen';
+}
 
 /// Sticky 4-column Right Inspector Panel for the U.S. Numismatics Master Catalog.
 ///
@@ -258,7 +279,7 @@ class CatalogInspectorPanel extends StatelessWidget {
               'Mint Mark on Specimen',
               item.mintMarkOnCoin
                   ? 'Yes ("${item.mintMark}")'
-                  : 'No Mint Mark on Specimen',
+                  : _formatInspectorNmm(item.facilityCode, item.facilityNote),
             ),
             if (item.facilityNote != null)
               _InspectorKeyValue('Facility Note', item.facilityNote!),
