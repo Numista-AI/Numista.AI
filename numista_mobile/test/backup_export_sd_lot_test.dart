@@ -313,4 +313,64 @@ void main() {
     expect(summaryStreams, isNot(contains('owner@example.com')));
     expect(summaryStreams, isNot(contains(r'$')));
   });
+
+  test('Thermal 4x6 sheet and 1.25x2.25 roll keep full 4-digit and max-prefix titles (AJ1000, WWWW9999) without truncation',
+      () async {
+    final aj1000Sheet = await LotCardPdfGenerator.buildThermalSheet4x6Pdf(
+      const LotLabelOptions(
+        format: LotLabelFormat.thermal4x6,
+        prefix: 'AJ',
+        startNumber: 997,
+        endNumber: 1000,
+        mmYy: '12/26',
+      ),
+    );
+    final aj1000Text = extractAllPdfText(aj1000Sheet);
+    expect(aj1000Text, contains('/Count 1'));
+    expect(aj1000Text, contains('/MediaBox[0 0 288 432]'));
+    expect(aj1000Text, contains('LOT AJ997'));
+    expect(aj1000Text, contains('LOT AJ998'));
+    expect(aj1000Text, contains('LOT AJ999'));
+    expect(aj1000Text, contains('LOT AJ1000'));
+    expect(aj1000Text, contains('AJLOT:AJ1000'));
+    expect(aj1000Text.toLowerCase(), isNot(contains('numista')));
+
+    final worstSheet = await LotCardPdfGenerator.buildThermalSheet4x6Pdf(
+      const LotLabelOptions(
+        format: LotLabelFormat.thermal4x6,
+        prefix: 'WWWW',
+        startNumber: 9997,
+        endNumber: 9999,
+        mmYy: '12/26',
+      ),
+    );
+    final worstSheetText = extractAllPdfText(worstSheet);
+    expect(worstSheetText, contains('LOT WWWW9997'));
+    expect(worstSheetText, contains('LOT WWWW9998'));
+    expect(worstSheetText, contains('LOT WWWW9999'));
+
+    final rollLandscape = await LotCardPdfGenerator.buildThermalRoll125x225Pdf(
+      const LotLabelOptions(
+        format: LotLabelFormat.thermal125x225,
+        prefix: 'WWWW',
+        startNumber: 9999,
+        endNumber: 9999,
+        rotate90ForNarrowRoll: false,
+        mmYy: '12/26',
+      ),
+    );
+    expect(extractAllPdfText(rollLandscape), contains('WWWW9999'));
+
+    final rollPortrait = await LotCardPdfGenerator.buildThermalRoll125x225Pdf(
+      const LotLabelOptions(
+        format: LotLabelFormat.thermal125x225,
+        prefix: 'WWWW',
+        startNumber: 9999,
+        endNumber: 9999,
+        rotate90ForNarrowRoll: true,
+        mmYy: '12/26',
+      ),
+    );
+    expect(extractAllPdfText(rollPortrait), contains('WWWW9999'));
+  });
 }
