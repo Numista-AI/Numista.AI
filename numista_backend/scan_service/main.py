@@ -209,9 +209,13 @@ def is_gemini4_model(model_id: str) -> bool:
 
 
 def gemini4_thinking_config(model_id: str, level: str = "low"):
+    _spend.assert_not_max_model(model_id)
+    normalized = str(level or "low").strip().lower().replace("-", "_")
+    if normalized not in {"low", "medium"}:
+        raise ValueError(f"Thinking level '{level}' is forbidden (NO Max mode)")
     if not is_gemini4_model(model_id):
         return None
-    return types.ThinkingConfig(thinking_level=level)
+    return types.ThinkingConfig(thinking_level=normalized)
 db     = firestore.Client(project=PROJECT_ID)
 
 
@@ -473,6 +477,9 @@ def scan_checklist():
         ],
         config_for=_scan_config,
         feature="vision",
+        surface="id",
+        timeout_seconds=40.0,
+        chain_deadline_seconds=55.0,
         db_client=db,
     )
 
@@ -489,14 +496,18 @@ def scan_checklist():
     # ── Write to Firestore ────────────────────────────────────────────────────
     wishlist_added = write_to_firestore(user_id, program_id, coins)
 
-    return jsonify({
+    fb_meta = _spend.extract_fallback_meta(response)
+    payload_out = {
         "program_id":        program_id,
         "user_id":           user_id,
         "coins":             coins,
         "page_confidence":   result.get("page_confidence"),
         "firestore_written": True,
         "wishlist_added":    wishlist_added,
-    })
+    }
+    if fb_meta.get("model_fallback_used"):
+        payload_out.update(fb_meta)
+    return jsonify(payload_out)
 
 
 @app.route("/health", methods=["GET"])
@@ -621,7 +632,10 @@ def generate_estate_report():
     report_id = report_metadata.get('report_id') or \
         f'report_{datetime.utcnow().strftime("%Y%m%d_%H%M%S")}_{str(uuid.uuid4())[:8]}'
     
-    SAFE_METADATA_KEYS = {'report_id', 'total_coins', 'total_fmv', 'pdf_size_bytes', 'mode', 'state'}
+    SAFE_METADATA_KEYS = {
+        'report_id', 'total_coins', 'total_fmv', 'pdf_size_bytes', 'mode', 'state',
+        'model_fallback_used', 'fallback_notice',
+    }
     sanitized_metadata = {k: v for k, v in report_metadata.items() if k in SAFE_METADATA_KEYS}
 
     try:

@@ -18,6 +18,11 @@ class AiConfig {
   static const String defaultImageProModel = 'gemini-3-pro-image';
   static const String defaultEmbeddingModel = 'gemini-embedding-2';
 
+  /// Plain-English 60+-friendly outage fallback notice (D11 — zero model names).
+  static const String modelFallbackUserNotice =
+      'Our primary coin-reading assistant was briefly busy, so I used a backup helper '
+      'for this answer. You can tap Refresh anytime for a second look.';
+
   static const Map<String, Object> _defaults = <String, Object>{
     'gemini_flash_model': defaultFlashModel,
     'gemini_pro_model': defaultProModel,

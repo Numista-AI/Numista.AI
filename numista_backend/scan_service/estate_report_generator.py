@@ -658,7 +658,10 @@ Return ONLY valid JSON. No markdown, no explanation, no preamble."""
             ],
             contents=[types.Part.from_text(text=prompt)],
             config_for=_estate_config,
-            feature="pro",
+            feature="estate_report",
+            surface="estate_report",
+            timeout_seconds=60.0,
+            chain_deadline_seconds=90.0,
             db_client=db_client,
         )
         raw = response.candidates[0].content.parts[0].text.strip()
@@ -666,6 +669,10 @@ Return ONLY valid JSON. No markdown, no explanation, no preamble."""
         raw = re.sub(r'^```(?:json)?\s*', '', raw, flags=re.IGNORECASE)
         raw = re.sub(r'\s*```$', '', raw)
         narrative = json.loads(raw)
+        fb_meta = _spend.extract_fallback_meta(response)
+        if fb_meta.get('model_fallback_used'):
+            narrative['model_fallback_used'] = True
+            narrative['fallback_notice'] = fb_meta.get('fallback_notice')
         log.info('[estate] Gemini narrative generated successfully.')
         return narrative
 
@@ -902,6 +909,8 @@ async def generate_estate_report(
         'high_value_estate_tier': summary['total_fmv'] >= 250000.0 or summary['total_coins'] >= 5000,
         'generated_at': datetime.utcnow().isoformat() + 'Z',
         'report_id': report_id,  # included so main.py can use the same ID as the QR code
+        'model_fallback_used': bool(narrative.get('model_fallback_used', False)),
+        'fallback_notice': narrative.get('fallback_notice'),
     }
 
 

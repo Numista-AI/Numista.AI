@@ -671,6 +671,9 @@ def _executive_summary(ctx: dict, st: dict) -> list:
 
     # ── AI executive summary narrative ─────────────────────────────────────────
     story.append(Paragraph('Collection Overview', st['H2']))
+    if narrative.get('model_fallback_used') and narrative.get('fallback_notice'):
+        story.append(_info_box(narrative['fallback_notice'], st['Body']))
+        story.append(Spacer(1, 8))
     story.append(Paragraph(
         narrative.get('executive_summary', ''), st['Body']
     ))

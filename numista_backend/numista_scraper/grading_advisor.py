@@ -1,11 +1,12 @@
 import os
 import sqlite3
 import json
+from typing import Optional
 from pydantic import BaseModel, Field
 from google import genai
 from google.genai import types as genai_types
 
-from config import GEMINI_PRO_MODEL, generate_with_fallback
+from config import GEMINI_PRO_MODEL, extract_fallback_meta, generate_with_fallback
 from services.gemini_spend_guard import GeminiSpendCapExceeded
 PRIMARY_MODEL = GEMINI_PRO_MODEL
 PROJECT_ID = "studio-9101802118-8c9a8"
@@ -20,7 +21,7 @@ NUMISTA_COINS_DB_PATH = os.path.join(BASE_DIR, "database", "numista_coins.db")
 
 
 
-class CoinGradingResponse(BaseModel):
+class _CoinGradingWireSchema(BaseModel):
     suggested_grade_range: str = Field(
         description="Suggested Sheldon scale grade range (e.g., 'AU-50 to AU-55') to handle raw 2D image limitations."
     )
@@ -39,6 +40,11 @@ class CoinGradingResponse(BaseModel):
     disclaimer: str = Field(
         description="Official disclaimer stating that this automated evaluation is for inventory mapping and property accountability purposes, not an official tier-one certification."
     )
+
+
+class CoinGradingResponse(_CoinGradingWireSchema):
+    model_fallback_used: bool = False
+    fallback_notice: Optional[str] = None
 
 
 def load_grading_scale_context() -> str:
@@ -163,11 +169,14 @@ Return ONLY valid structured JSON conforming to the schema.
                 label_rev, part_rev,
                 genai_types.Part.from_text(text=prompt),
             ],
-            feature="pro",
+            feature="grading",
+            surface="grading",
             thinking_level="medium",
+            timeout_seconds=30.0,
+            chain_deadline_seconds=50.0,
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
-                response_schema=CoinGradingResponse,
+                response_schema=_CoinGradingWireSchema,
                 thinking_config=genai_types.ThinkingConfig(thinking_level="medium"),
             ),
         )
@@ -181,6 +190,10 @@ Return ONLY valid structured JSON conforming to the schema.
             raw_text = response.text.strip()
             # Parse JSON safely with recovery
             data = safe_parse_grading_json(raw_text)
+            fb_meta = extract_fallback_meta(response)
+            if fb_meta.get("model_fallback_used"):
+                data["model_fallback_used"] = True
+                data["fallback_notice"] = fb_meta.get("fallback_notice")
             return CoinGradingResponse(**data)
         except Exception as pe:
             print(f"    ⚠ Response parsing error: {pe}")

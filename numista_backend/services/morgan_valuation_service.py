@@ -32,6 +32,7 @@ from routes.valuation_routes import (
 from services.gemini_spend_guard import (
     AISpendStopError,
     check_ai_spend_allowed,
+    is_retryable_model_error,
     record_ai_spend,
 )
 from services.greysheet_service import GreysheetService, parse_sheldon_grade
@@ -381,9 +382,7 @@ def compute_melt_amount_usd(
 
 
 def _is_transient_model_outage(exc: Exception) -> bool:
-    msg = str(exc).lower()
-    markers = ("503", "502", "504", "500", "429", "unavailable", "resource_exhausted", "timeout", "deadline", "rate limit")
-    return any(m in msg for m in markers)
+    return is_retryable_model_error(exc)
 
 
 def _invoke_with_timeout(fn: Any, timeout_seconds: Optional[float]) -> Any:
@@ -429,7 +428,7 @@ def call_neon_with_hydrogen_fallback(
     if genai_client is None:
         raise RuntimeError("Vertex AI Gemini client is unavailable.")
 
-    def _invoke(model_id: str):
+    def _invoke(model_id: str, rung_timeout: Optional[float] = None):
         cfg_kwargs: Dict[str, Any] = {
             "temperature": temperature,
             "max_output_tokens": max_output_tokens,
@@ -439,23 +438,29 @@ def call_neon_with_hydrogen_fallback(
         tcfg = gemini4_thinking_config(model_id, thinking_level)
         if tcfg is not None:
             cfg_kwargs["thinking_config"] = tcfg
+        if rung_timeout is not None and rung_timeout > 0:
+            cfg_kwargs["http_options"] = genai_types.HttpOptions(
+                timeout=max(1000, int(round(float(rung_timeout) * 1000)))
+            )
         return genai_client.models.generate_content(
             model=model_id,
             contents=contents,
             config=genai_types.GenerateContentConfig(**cfg_kwargs),
         )
 
+    import time as _time
     used_model = GEMINI_HYDROGEN_MODEL if prefer_fast_model else GEMINI_NEON_MODEL
     fallback_disclosure: Optional[str] = None
     if prefer_fast_model:
         resp = _invoke_with_timeout(
-            lambda: _invoke(GEMINI_HYDROGEN_MODEL),
+            lambda: _invoke(GEMINI_HYDROGEN_MODEL, timeout_seconds),
             timeout_seconds,
         )
     else:
+        _t0 = _time.monotonic()
         try:
             resp = _invoke_with_timeout(
-                lambda: _invoke(GEMINI_NEON_MODEL),
+                lambda: _invoke(GEMINI_NEON_MODEL, timeout_seconds),
                 timeout_seconds,
             )
         except AISpendStopError:
@@ -463,6 +468,15 @@ def call_neon_with_hydrogen_fallback(
         except Exception as neon_err:
             if not (isinstance(neon_err, TimeoutError) or _is_transient_model_outage(neon_err)):
                 raise
+            _lat_ms = int((_time.monotonic() - _t0) * 1000)
+            logger.warning(
+                "event=GEMINI_MODEL_FALLBACK surface=valuation primary_model=%s fallback_model=%s "
+                "error_code=%s latency_ms=%d request_id=-",
+                GEMINI_NEON_MODEL,
+                GEMINI_HYDROGEN_MODEL,
+                type(neon_err).__name__,
+                _lat_ms,
+            )
             logger.warning(
                 "event=neon_to_hydrogen_fallback route=%s primary=%s fallback=%s reason=%s",
                 route,
@@ -474,7 +488,7 @@ def call_neon_with_hydrogen_fallback(
             fallback_disclosure = NEON_HYDROGEN_FALLBACK_DISCLOSURE
             fb_timeout = fallback_timeout_seconds if fallback_timeout_seconds is not None else timeout_seconds
             resp = _invoke_with_timeout(
-                lambda: _invoke(GEMINI_HYDROGEN_MODEL),
+                lambda: _invoke(GEMINI_HYDROGEN_MODEL, fb_timeout),
                 fb_timeout,
             )
 
