@@ -4,7 +4,7 @@ from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request, Bac
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, model_validator
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 import asyncio
 import os
 import io
@@ -42,6 +42,7 @@ from config import (
     DEFAULT_CHAT_MODEL,
     DEFAULT_VISION_MODEL,
     VALUATION_MODEL,
+    extract_fallback_meta,
     gemini4_thinking_config,
     generate_with_fallback,
 )
@@ -83,7 +84,7 @@ app = FastAPI(title="Numista.AI Backend API")
 @app.exception_handler(GeminiSpendCapExceeded)
 async def _gemini_spend_cap_handler(_request: Request, exc: GeminiSpendCapExceeded):
     from fastapi.responses import JSONResponse
-    return JSONResponse(status_code=429, content={"detail": exc.detail})
+    return JSONResponse(status_code=429, content={"detail": exc.detail}, headers=_cors_headers(_request))
 
 ALLOWED_ORIGINS = [
     "https://numista.ai",
@@ -506,7 +507,7 @@ async def get_ui_variant(
 #   gemini-4-neon          GA November 18, 2026. No shutdown announced. -> PRO and accuracy primary
 #   gemini-4-hydrogen      Released November 12, 2026. No shutdown announced. -> MID FALLBACK
 #   Retired Pro id         Earliest shutdown December 15, 2026. Removed from bindings.
-#                          On or after that date, Pro rollback is gemini-4-carbon.
+#                          Do NOT roll back to gemini-4-carbon ($4/$20); Neon is Pro/accuracy primary and Hydrogen is the authorized outage fallback (t4030s15734).
 #   gemini-3.5-flash-lite  Released July 21, 2026. No shutdown announced. -> LAST-RESORT FALLBACK
 #   gemini-3.1-flash-image Released May 28, 2026. No shutdown announced. -> IMAGE EDITING (unchanged)
 #   gemini-3-pro-image     Nano Banana Pro (first 100/mo via image_model_router) -> IMAGE GEN (unchanged)
@@ -526,15 +527,45 @@ if str(GEMINI_LOCATION).strip().lower() == "us-central1":
 genai_client = genai.Client(vertexai=True, project=PROJECT_ID, location=GEMINI_LOCATION)
 
 
-def _gen(model, contents, config=None, feature="other", thinking_level="low"):
-    """Production generateContent: Neon/Hydrogen/Lite chain plus the daily USD meter."""
+_DEFAULT_FEATURE_TIMEOUTS: Dict[str, Tuple[float, float]] = {
+    "vision": (40.0, 55.0),
+    "valuation": (20.0, 35.0),
+    "chat": (25.0, 45.0),
+    "catalog": (25.0, 45.0),
+    "pro": (60.0, 90.0),
+    "other": (25.0, 45.0),
+}
+
+
+def _gen(
+    model,
+    contents,
+    config=None,
+    feature="other",
+    thinking_level="low",
+    *,
+    surface: Optional[str] = None,
+    timeout_seconds: Optional[float] = None,
+    chain_deadline_seconds: Optional[float] = None,
+):
+    """Production generateContent: Neon/Hydrogen/Lite chain plus Spend Stop v4 & hard timeouts."""
+    default_t, default_d = _DEFAULT_FEATURE_TIMEOUTS.get(feature, (25.0, 45.0))
+    req_id = None
+    try:
+        req_id = request_id_var.get()
+    except Exception:
+        req_id = None
     return generate_with_fallback(
         genai_client,
         [model],
         contents=contents,
         config=config,
         feature=feature,
+        surface=surface or feature,
         thinking_level=thinking_level,
+        timeout_seconds=timeout_seconds if timeout_seconds is not None else default_t,
+        chain_deadline_seconds=chain_deadline_seconds if chain_deadline_seconds is not None else default_d,
+        request_id=req_id,
         db_client=db,
     )
 
@@ -905,7 +936,7 @@ Output ONLY raw JSON object: {{"user_header": "schema_key"}}"""
             contents=[genai_types.Part.from_text(text=mapping_prompt)],
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
-                thinking_config=gemini4_thinking_config(PRIMARY_MODEL, "low"),
+                thinking_config=gemini4_thinking_config(ACCURACY_MODEL, "low"),
             ),
         )
         ai_mapping = json.loads(resp.text)
@@ -1575,13 +1606,14 @@ async def identify_world_item(
             response = _gen(
                 model=DEFAULT_VISION_MODEL,
                 feature="vision",
+                surface="id",
                 contents=[
                     genai_types.Part.from_bytes(data=img_bytes, mime_type=mime),
                     genai_types.Part.from_text(_WORLD_ITEM_PROMPT),
                 ],
                 config=genai_types.GenerateContentConfig(
                     max_output_tokens=800,
-                    thinking_config=gemini4_thinking_config(PRIMARY_MODEL, "low"),
+                    thinking_config=gemini4_thinking_config(DEFAULT_VISION_MODEL, "low"),
                 ),
             )
         else:
@@ -1595,10 +1627,11 @@ async def identify_world_item(
             response = _gen(
                 model=DEFAULT_VISION_MODEL,
                 feature="vision",
+                surface="id",
                 contents=[genai_types.Part.from_text(filled_prompt)],
                 config=genai_types.GenerateContentConfig(
                     max_output_tokens=600,
-                    thinking_config=gemini4_thinking_config(PRIMARY_MODEL, "low"),
+                    thinking_config=gemini4_thinking_config(DEFAULT_VISION_MODEL, "low"),
                 ),
             )
 
@@ -1648,12 +1681,16 @@ async def identify_world_item(
     show_disclaimer   = gemini_result.get("confidence", 0) < _WORLD_CONFIDENCE_THRESHOLD
     disclaimer_reason = gemini_result.get("confidence_notes") if show_disclaimer else None
 
-    return {
+    fb_meta = extract_fallback_meta(response) if 'response' in locals() else {}
+    out_world = {
         "gemini":          gemini_result,
         "numista_matches": numista_matches,
         "show_disclaimer": show_disclaimer,
         "disclaimer_reason": disclaimer_reason,
     }
+    if fb_meta.get("model_fallback_used"):
+        out_world.update(fb_meta)
+    return out_world
 
 
 # --- END WORLD ITEM IDENTIFICATION -------------------------------------------
@@ -3553,7 +3590,7 @@ CRITICAL INSTRUCTIONS FOR ADDING & MANAGING COINS:
 
         config = genai_types.GenerateContentConfig(
             tools=[genai_types.Tool(function_declarations=tool_declarations)],
-            thinking_config=gemini4_thinking_config(PRIMARY_MODEL, "low"),
+            thinking_config=gemini4_thinking_config(DEFAULT_CHAT_MODEL, "low"),
         )
 
         user_turn = genai_types.Content(
@@ -3671,7 +3708,7 @@ CRITICAL INSTRUCTIONS FOR ADDING & MANAGING COINS:
                 feature="chat",
                 contents=turn2_contents,
                 config=genai_types.GenerateContentConfig(
-                    thinking_config=gemini4_thinking_config(PRIMARY_MODEL, "low"),
+                    thinking_config=gemini4_thinking_config(DEFAULT_CHAT_MODEL, "low"),
                 ),
             )
             return {
@@ -4994,11 +5031,12 @@ async def analyze_binder_scan(
         response = _gen(
             model=DEFAULT_VISION_MODEL,
             feature="vision",
+            surface="id",
             contents=prompt_parts,
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
                 max_output_tokens=65536,
-                thinking_config=gemini4_thinking_config(PRIMARY_MODEL, "low"),  # LOW thinking for fast JSON
+                thinking_config=gemini4_thinking_config(DEFAULT_VISION_MODEL, "low"),  # LOW thinking for fast JSON
             ),
         )
         try:
@@ -5116,7 +5154,8 @@ async def analyze_binder_scan(
         binder_doc_id = scan_uuid  # Use scan UUID as fallback
 
     # -- 7. Return full payload to Flutter ------------------------------------
-    return {
+    binder_fb = extract_fallback_meta(response) if 'response' in locals() else {}
+    binder_out = {
         "status":           "success",
         "binder_doc_id":    binder_doc_id,
         "scan_uuid":        scan_uuid,
@@ -5133,6 +5172,9 @@ async def analyze_binder_scan(
         "mint_clarification_needed": ai_result.get("mint_clarification_needed", False),
         "analysis_notes":   ai_result.get("analysis_notes", ""),
     }
+    if binder_fb.get("model_fallback_used"):
+        binder_out.update(binder_fb)
+    return binder_out
 
 
 def _validate_and_enrich_slots(
@@ -5518,9 +5560,9 @@ async def analyze_checklist(
             logger.warning(f"Analyze checklist: Document AI error, falling back to Gemini: {e}")
             use_document_ai = False
 
-    # -- Path B: Gemini 3-flash fallback ------------------------------------
+    # -- Path B: Gemini Neon Pro fallback ------------------------------------
     if not use_document_ai or ai_result is None:
-        logger.info(f"Analyze checklist: using Gemini {PRIMARY_MODEL}")
+        logger.info(f"Analyze checklist: using Gemini {PRO_MODEL}")
         analysis_engine = "gemini"
 
         file_parts = []
@@ -6340,6 +6382,9 @@ Return ONLY valid JSON — no markdown fences, no commentary:
                 result["morgan_reply"] = morgan_reply
                 result["coin_context_summary"] = summary_ctx
                 result["model_fallback_disclosure"] = model_fallback_disclosure
+                if model_fallback_disclosure:
+                    result["model_fallback_used"] = True
+                    result["fallback_notice"] = model_fallback_disclosure
             except HTTPException as cap_exc:
                 if cap_exc.status_code == 429:
                     det = cap_exc.detail
@@ -6362,6 +6407,9 @@ Return ONLY valid JSON — no markdown fences, no commentary:
             result["morgan_reply"] = "I couldn't make out any coins in that photo. Could you try a clearer image?"
             result["coin_context_summary"] = {}
             result["model_fallback_disclosure"] = model_fallback_disclosure
+            if model_fallback_disclosure:
+                result["model_fallback_used"] = True
+                result["fallback_notice"] = model_fallback_disclosure
 
         return JSONResponse(content=result, headers=cors_headers)
 
@@ -6790,6 +6838,9 @@ async def call_gemini_identify(contents, model=DEFAULT_VISION_MODEL):
             model=model,
             contents=contents,
             feature="vision",
+            surface="id",
+            timeout_seconds=40.0,
+            chain_deadline_seconds=55.0,
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
                 thinking_config=gemini4_thinking_config(model, "low"),
@@ -7176,7 +7227,11 @@ async def identify_coin_photo(
         obv_b64 = f"data:{obv_mime};base64," + base64.b64encode(obv_bytes).decode()
         rev_b64 = (f"data:{rev_mime};base64," + base64.b64encode(rev_bytes).decode()) if not single_image_mode else ""
 
-    return {
+    id_fb1 = extract_fallback_meta(resp1) if 'resp1' in locals() else {}
+    id_fb2 = extract_fallback_meta(resp2) if 'resp2' in locals() else {}
+    id_fb_used = bool(id_fb1.get("model_fallback_used") or id_fb2.get("model_fallback_used"))
+    id_fb_notice = id_fb1.get("fallback_notice") or id_fb2.get("fallback_notice")
+    id_out = {
         "coin_id":        coin_id,
         "saved":          save_to_collection,
         "coin":           ai_coin,
@@ -7185,6 +7240,10 @@ async def identify_coin_photo(
         "gcs_obverse":    gcs_obv_uri,
         "gcs_reverse":    gcs_rev_uri,
     }
+    if id_fb_used:
+        id_out["model_fallback_used"] = True
+        id_out["fallback_notice"] = id_fb_notice
+    return id_out
 
 
 def _make_jpeg_thumbnail_b64(
@@ -7667,10 +7726,13 @@ async def estimate_value_text(request: TextValuationRequest, _user: dict = Depen
         resp = _gen(
             model=VALUATION_MODEL,
             feature="valuation",
+            surface="valuation",
+            timeout_seconds=20.0,
+            chain_deadline_seconds=35.0,
             contents=[genai_types.Part.from_text(text=prompt)],
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
-                thinking_config=gemini4_thinking_config(PRIMARY_MODEL, "low"),
+                thinking_config=gemini4_thinking_config(VALUATION_MODEL, "low"),
             ),
         )
         raw = resp.text.strip()
@@ -7685,7 +7747,8 @@ async def estimate_value_text(request: TextValuationRequest, _user: dict = Depen
         logger.info(f"Estimate value text: {request.year} {request.denomination} "
               f"{request.mint_mark} -> {estimated} ({confidence})")
 
-        return {
+        val_fb = extract_fallback_meta(resp)
+        val_out = {
             "estimated_value": estimated,
             "confidence":      confidence,
             "basis":           basis,
@@ -7693,6 +7756,9 @@ async def estimate_value_text(request: TextValuationRequest, _user: dict = Depen
             "source":          "text_estimator",
             "ai_value_status": "valued",
         }
+        if val_fb.get("model_fallback_used"):
+            val_out.update(val_fb)
+        return val_out
     except GeminiSpendCapExceeded:
         raise
     except Exception as e:
@@ -7757,10 +7823,13 @@ async def estimate_value_general(request: GeneralValuationRequest, _user: dict =
         resp = _gen(
             model=VALUATION_MODEL,
             feature="valuation",
+            surface="valuation",
+            timeout_seconds=20.0,
+            chain_deadline_seconds=35.0,
             contents=[genai_types.Part.from_text(text=prompt)],
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
-                thinking_config=gemini4_thinking_config(PRIMARY_MODEL, "low"),
+                thinking_config=gemini4_thinking_config(VALUATION_MODEL, "low"),
             ),
         )
         raw = resp.text.strip()
@@ -7774,13 +7843,17 @@ async def estimate_value_general(request: GeneralValuationRequest, _user: dict =
 
         logger.info(f"Estimate value general: {request.item_type}: {request.name} -> {estimated} ({confidence})")
 
-        return {
+        gval_fb = extract_fallback_meta(resp)
+        gval_out = {
             "estimated_value": estimated,
             "confidence":      confidence,
             "basis":           basis,
             "needs_photo":     True,
             "source":          "text_estimator",
         }
+        if gval_fb.get("model_fallback_used"):
+            gval_out.update(gval_fb)
+        return gval_out
     except GeminiSpendCapExceeded:
         raise
     except Exception as e:
@@ -9653,7 +9726,7 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                         ],
                         config=genai_types.GenerateContentConfig(
                             response_mime_type="application/json",
-                            thinking_config=gemini4_thinking_config(PRIMARY_MODEL, "low"),
+                            thinking_config=gemini4_thinking_config(DEFAULT_VISION_MODEL, "low"),
                         ),
                     )
                     raw1 = resp1.text.strip()
@@ -9683,7 +9756,7 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                             ],
                             config=genai_types.GenerateContentConfig(
                                 response_mime_type="application/json",
-                                thinking_config=gemini4_thinking_config(PRIMARY_MODEL, "low"),
+                                thinking_config=gemini4_thinking_config(DEFAULT_VISION_MODEL, "low"),
                             ),
                         )
                         raw2 = resp2.text.strip()
@@ -11505,7 +11578,7 @@ def search_reference(request: ReferenceSearchRequest):
                 system_instruction=system_instruction,
                 response_mime_type="application/json",
                 max_output_tokens=1000,
-                thinking_config=gemini4_thinking_config(PRIMARY_MODEL, "low"),
+                thinking_config=gemini4_thinking_config(DEFAULT_CHAT_MODEL, "low"),
             ),
         )
         
@@ -12253,11 +12326,12 @@ No markdown, no explanation -- raw JSON only."""
     try:
         from google.genai import types as genai_types
         response = _gen(
-            model=PRIMARY_MODEL,
+            model=ACCURACY_MODEL,
+            feature="catalog",
             contents=[prompt],
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
-                thinking_config=gemini4_thinking_config(PRIMARY_MODEL, "low"),
+                thinking_config=gemini4_thinking_config(ACCURACY_MODEL, "low"),
             )
         )
         scored_items = json.loads(response.text)
@@ -12565,7 +12639,7 @@ async def refresh_greysheet_coin_price(
             cached_name = coin_data.get("greysheetName")
             if cached_name:
                 valid, reason = service.validate_match(
-                    cached_name, coin_data, genai_client, PRIMARY_MODEL
+                    cached_name, coin_data, genai_client, PRO_MODEL
                 )
                 if not valid:
                     logger.warning(
@@ -14340,6 +14414,8 @@ async def api_normalize_epn_search(req: EpnNormalizeRequest):
         response = _gen(
             model=GEMINI_FLASH_MODEL,
             contents=prompt,
+            timeout_seconds=10.0,
+            chain_deadline_seconds=15.0,
             config=genai_types.GenerateContentConfig(
                 thinking_config=gemini4_thinking_config(GEMINI_FLASH_MODEL, "low"),
             ),

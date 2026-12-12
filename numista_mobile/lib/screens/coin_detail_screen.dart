@@ -5,7 +5,7 @@
 //
 // Design decisions:
 //   - Edit flow   : inline form inside the detail view (no screen switch)
-//   - AI Insights : direct Gemini 3.8 Flash call via firebase_ai (no backend hop)
+//   - AI Insights : direct Gemini 4 Neon primary (Hydrogen outage fallback) via firebase_ai
 //
 // Usage:
 //   CoinDetailScreen.show(context, coin: coin, spotPrices: _spotPrices,
@@ -292,6 +292,7 @@ class _CoinDetailScreenState extends State<CoinDetailScreen>
   bool _aiLoaded = false;
   String _aiInsight = '';
   String? _aiError;
+  bool _usedFallbackModel = false;
   bool _isInspectorMode = false;
 
   // Edit-mode controllers
@@ -420,10 +421,19 @@ class _CoinDetailScreenState extends State<CoinDetailScreen>
     super.dispose();
   }
 
-  // ── AI Insight (Gemini 4 Hydrogen — direct via firebase_ai) ───────────────
+  // ── AI Insight (Gemini 4 Neon primary, Hydrogen outage fallback — direct via firebase_ai) ──
   Future<void> _loadAiInsight({bool allowHydrogenFallback = true}) async {
     if (_aiLoading || _aiLoaded) return;
-    setState(() { _aiLoading = true; _aiError = null; _aiInsight = ''; });
+    setState(() {
+      _aiLoading = true;
+      _aiError = null;
+      _aiInsight = '';
+      if (allowHydrogenFallback) {
+        _usedFallbackModel = false;
+      } else {
+        _usedFallbackModel = true;
+      }
+    });
 
     try {
       final accuracyModel = allowHydrogenFallback
@@ -1015,6 +1025,8 @@ Write in an engaging, authoritative style like a respected numismatic reference.
                 loaded: _aiLoaded,
                 insight: _aiInsight,
                 error: _aiError,
+                fallbackNotice:
+                    _usedFallbackModel ? AiConfig.modelFallbackUserNotice : null,
                 onRetry: _loadAiInsight,
                 onOpenChat: () {
                   Navigator.of(context).pop();
@@ -3213,6 +3225,7 @@ class _AiInsightsTab extends StatelessWidget {
   final bool loaded;
   final String insight;
   final String? error;
+  final String? fallbackNotice;
   final VoidCallback onRetry;
   final VoidCallback onOpenChat;
 
@@ -3221,6 +3234,7 @@ class _AiInsightsTab extends StatelessWidget {
     required this.loaded,
     required this.insight,
     this.error,
+    this.fallbackNotice,
     required this.onRetry,
     required this.onOpenChat,
   });
@@ -3285,6 +3299,21 @@ class _AiInsightsTab extends StatelessWidget {
           ],
 
           if (loaded && insight.isNotEmpty) ...[
+            if (fallbackNotice != null && fallbackNotice!.isNotEmpty)
+              Container(
+                key: const Key('ai_insight_fallback_notice'),
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFFBEB),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0xFFD97706)),
+                ),
+                child: Text(
+                  fallbackNotice!,
+                  style: const TextStyle(fontSize: 14, color: Color(0xFF78350F)),
+                ),
+              ),
             if (error != null)
               Container(
                 margin: const EdgeInsets.only(bottom: 12),

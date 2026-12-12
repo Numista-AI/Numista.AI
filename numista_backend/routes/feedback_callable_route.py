@@ -28,9 +28,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from google.cloud import firestore, storage as gcs
 from pydantic import BaseModel
 
-from config import gemini4_thinking_config
+from config import async_generate_with_fallback, gemini4_thinking_config
 from .deps import db, genai_client, get_current_user, require_admin_user, storage_client, MODEL_FLASH
 from services.gcs_signing_service import generate_v4_signed_url
+from services.gemini_spend_guard import GeminiSpendCapExceeded
 
 logger = logging.getLogger("numista_backend.feedback_callable")
 router = APIRouter(prefix="/api/feedback", tags=["MORGAN Feedback Callable"])
@@ -281,14 +282,22 @@ Return ONLY valid JSON. No markdown. No explanation.
             raise ValueError("GenAI client not initialized")
 
         from google.genai import types as genai_types
-        response = genai_client.models.generate_content(
-            model=MODEL_FLASH,
+        response = await async_generate_with_fallback(
+            genai_client,
+            [MODEL_FLASH],
             contents=extraction_prompt,
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
                 max_output_tokens=512,
                 thinking_config=gemini4_thinking_config(MODEL_FLASH, "low"),
             ),
+            feature="other",
+            surface="feedback",
+            thinking_level="low",
+            include_lite=False,
+            timeout_seconds=15.0,
+            chain_deadline_seconds=25.0,
+            db_client=db,
         )
         raw = response.text.strip()
         # Strip markdown fences if present
@@ -320,6 +329,8 @@ Return ONLY valid JSON. No markdown. No explanation.
             "redaction_applied": redaction_count,
         }
 
+    except GeminiSpendCapExceeded as exc:
+        raise HTTPException(status_code=429, detail=exc.detail) from exc
     except Exception as e:
         logger.warning(f"EXTRACT failed for uid={uid}: {e}")
         return {

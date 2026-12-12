@@ -16,7 +16,7 @@ const fs = require('fs');
 
 require('dotenv').config();
 const PROJECT_ID = 'studio-9101802118-8c9a8';
-const MODEL_NAME = process.env.GEMINI_FLASH_MODEL || 'gemini-4-hydrogen';
+const MODEL_NAME = process.env.GEMINI_ACCURACY_MODEL || process.env.GEMINI_PRO_MODEL || 'gemini-4-neon';
 
 // Initialize Firebase
 try {

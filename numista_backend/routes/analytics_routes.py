@@ -13,14 +13,20 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from config import (
+    DEFAULT_CHAT_MODEL,
+    async_generate_with_fallback,
+    extract_fallback_meta,
+    gemini4_thinking_config,
+)
 from routes.deps import (
     db,
     get_current_user,
     genai_client,
     genai_types,
-    MODEL_FLASH,
     check_and_increment_dual_rate_cap,
 )
+from services.gemini_spend_guard import GeminiSpendCapExceeded
 from services.analytics_tools import (
     build_vault_snapshot,
     find_duplicates,
@@ -54,6 +60,8 @@ class MorganAnalyticsResponse(BaseModel):
     suggested_followups: List[str] = Field(default_factory=list)
     tools_used: List[str] = Field(default_factory=list)
     fallback_used: bool = False
+    model_fallback_used: bool = False
+    fallback_notice: Optional[str] = None
 
 
 def _load_vault_snapshot(uid: str, advanced_mode: bool) -> List[Dict[str, Any]]:
@@ -263,18 +271,24 @@ async def api_morgan_analytics(
         config = genai_types.GenerateContentConfig(
             system_instruction=system_instruction,
             tools=[tool_declarations],
-            temperature=0.1,
+            thinking_config=gemini4_thinking_config(DEFAULT_CHAT_MODEL, "low"),
         )
 
-        response = await asyncio.wait_for(
-            asyncio.to_thread(
-                genai_client.models.generate_content,
-                model=MODEL_FLASH,
-                contents=contents,
-                config=config,
-            ),
-            timeout=15.0,
+        response = await async_generate_with_fallback(
+            genai_client,
+            [DEFAULT_CHAT_MODEL],
+            contents=contents,
+            config=config,
+            feature="chat",
+            surface="valuation",
+            thinking_level="low",
+            include_lite=False,
+            timeout_seconds=25.0,
+            chain_deadline_seconds=45.0,
+            db_client=db,
         )
+        fb_round1 = extract_fallback_meta(response)
+        fb_round2: Dict[str, Any] = {}
 
         # Single tool-round execution
         fn_calls = getattr(response, "function_calls", None) or []
@@ -306,24 +320,34 @@ async def api_morgan_analytics(
             contents.append(response.candidates[0].content)
             contents.append(genai_types.Content(role="tool", parts=tool_responses))
 
-            final_resp = await asyncio.wait_for(
-                asyncio.to_thread(
-                    genai_client.models.generate_content,
-                    model=MODEL_FLASH,
-                    contents=contents,
-                    config=genai_types.GenerateContentConfig(
-                        system_instruction=system_instruction,
-                        temperature=0.2,
-                    ),
+            final_resp = await async_generate_with_fallback(
+                genai_client,
+                [DEFAULT_CHAT_MODEL],
+                contents=contents,
+                config=genai_types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    thinking_config=gemini4_thinking_config(DEFAULT_CHAT_MODEL, "low"),
                 ),
-                timeout=15.0,
+                feature="chat",
+                surface="valuation",
+                thinking_level="low",
+                include_lite=False,
+                timeout_seconds=25.0,
+                chain_deadline_seconds=45.0,
+                db_client=db,
             )
+            fb_round2 = extract_fallback_meta(final_resp)
             reply_text = (getattr(final_resp, "text", None) or "").strip()
         else:
             reply_text = (getattr(response, "text", None) or "").strip()
 
         if not reply_text:
             return _deterministic_fallback(req, vault_snapshot)
+
+        model_fb_used = bool(
+            fb_round1.get("model_fallback_used") or fb_round2.get("model_fallback_used")
+        )
+        model_fb_notice = fb_round1.get("fallback_notice") or fb_round2.get("fallback_notice")
 
         return MorganAnalyticsResponse(
             reply=reply_text,
@@ -340,7 +364,11 @@ async def api_morgan_analytics(
             ],
             tools_used=tools_used,
             fallback_used=False,
+            model_fallback_used=model_fb_used,
+            fallback_notice=model_fb_notice if model_fb_used else None,
         )
+    except GeminiSpendCapExceeded as exc:
+        raise HTTPException(status_code=429, detail=exc.detail) from exc
     except Exception as exc:
         logger.warning(f"Morgan Analytics LLM error, using deterministic fallback: {exc}")
         return _deterministic_fallback(req, vault_snapshot)
