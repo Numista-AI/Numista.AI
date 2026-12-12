@@ -17,6 +17,7 @@ Enforces:
 
 from __future__ import annotations
 
+import concurrent.futures
 import logging
 import re
 from typing import Any, Dict, List, Literal, Optional, Tuple
@@ -385,6 +386,23 @@ def _is_transient_model_outage(exc: Exception) -> bool:
     return any(m in msg for m in markers)
 
 
+def _invoke_with_timeout(fn: Any, timeout_seconds: Optional[float]) -> Any:
+    """Invoke a blocking model call with a non-blocking executor timeout."""
+    if timeout_seconds is None or timeout_seconds <= 0:
+        return fn()
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    future = executor.submit(fn)
+    try:
+        return future.result(timeout=timeout_seconds)
+    except concurrent.futures.TimeoutError as exc:
+        future.cancel()
+        raise TimeoutError(
+            f"Gemini model call timed out after {timeout_seconds:.1f}s"
+        ) from exc
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+
+
 def call_neon_with_hydrogen_fallback(
     genai_client: Any,
     contents: Any,
@@ -395,9 +413,13 @@ def call_neon_with_hydrogen_fallback(
     response_mime_type: Optional[str] = None,
     temperature: float = 0.1,
     max_output_tokens: int = 4096,
+    prefer_fast_model: bool = False,
+    timeout_seconds: Optional[float] = None,
+    fallback_timeout_seconds: Optional[float] = None,
 ) -> Tuple[Any, str, Optional[str]]:
     """
-    Invokes Gemini Neon (gemini-4-neon) protected by AI Daily/Monthly Spend Stop.
+    Invokes Gemini Neon (gemini-4-neon) or fast Hydrogen (gemini-4-hydrogen)
+    protected by AI Daily/Monthly Spend Stop and optional non-blocking timeouts.
     On Neon outage (5xx/429/timeout), falls back once to gemini-4-hydrogen (D11),
     logs structured fallback event, and returns model_fallback_disclosure.
     """
@@ -423,25 +445,38 @@ def call_neon_with_hydrogen_fallback(
             config=genai_types.GenerateContentConfig(**cfg_kwargs),
         )
 
-    used_model = GEMINI_NEON_MODEL
+    used_model = GEMINI_HYDROGEN_MODEL if prefer_fast_model else GEMINI_NEON_MODEL
     fallback_disclosure: Optional[str] = None
-    try:
-        resp = _invoke(GEMINI_NEON_MODEL)
-    except AISpendStopError:
-        raise
-    except Exception as neon_err:
-        if not _is_transient_model_outage(neon_err):
-            raise
-        logger.warning(
-            "event=neon_to_hydrogen_fallback route=%s primary=%s fallback=%s reason=%s",
-            route,
-            GEMINI_NEON_MODEL,
-            GEMINI_HYDROGEN_MODEL,
-            neon_err,
+    if prefer_fast_model:
+        resp = _invoke_with_timeout(
+            lambda: _invoke(GEMINI_HYDROGEN_MODEL),
+            timeout_seconds,
         )
-        used_model = GEMINI_HYDROGEN_MODEL
-        fallback_disclosure = NEON_HYDROGEN_FALLBACK_DISCLOSURE
-        resp = _invoke(GEMINI_HYDROGEN_MODEL)
+    else:
+        try:
+            resp = _invoke_with_timeout(
+                lambda: _invoke(GEMINI_NEON_MODEL),
+                timeout_seconds,
+            )
+        except AISpendStopError:
+            raise
+        except Exception as neon_err:
+            if not (isinstance(neon_err, TimeoutError) or _is_transient_model_outage(neon_err)):
+                raise
+            logger.warning(
+                "event=neon_to_hydrogen_fallback route=%s primary=%s fallback=%s reason=%s",
+                route,
+                GEMINI_NEON_MODEL,
+                GEMINI_HYDROGEN_MODEL,
+                neon_err,
+            )
+            used_model = GEMINI_HYDROGEN_MODEL
+            fallback_disclosure = NEON_HYDROGEN_FALLBACK_DISCLOSURE
+            fb_timeout = fallback_timeout_seconds if fallback_timeout_seconds is not None else timeout_seconds
+            resp = _invoke_with_timeout(
+                lambda: _invoke(GEMINI_HYDROGEN_MODEL),
+                fb_timeout,
+            )
 
     usage = getattr(resp, "usage_metadata", None)
     in_tok = int(getattr(usage, "prompt_token_count", 0) or 0)
@@ -873,19 +908,24 @@ def value_identified_coins(
         if side_raw not in ("obverse", "reverse", "both", "unknown"):
             side_raw = "unknown"
 
+        # E2: For raw/uncertified coins in photos, ignore Vision-guessed grade/condition
+        # so Morgan always asks condition first (with 4 chips) unless the user stated condition.
+        effective_grade = grade if is_slabbed else ""
+        effective_condition = str(raw_coin.get("condition") or "").strip() if is_slabbed else ""
+
         q = CoinValueQuery(
             year=str(raw_coin.get("year") or "").strip(),
             denomination=str(raw_coin.get("denomination") or "").strip(),
             mint_mark=str(raw_coin.get("mint_mark") or "").strip(),
             program_series=str(raw_coin.get("program_series") or "").strip(),
             theme_subject=str(raw_coin.get("theme_subject") or "").strip(),
-            grade=grade,
+            grade=effective_grade,
             grading_service=svc,
             has_cac=has_cac,
             designation=str(raw_coin.get("designation") or "").strip(),
             cert_number=str(raw_coin.get("cert_number") or "").strip(),
             is_slabbed=is_slabbed,
-            condition=str(raw_coin.get("condition") or "").strip(),
+            condition=effective_condition,
             metal_content=str(raw_coin.get("metal_content") or "").strip(),
             is_silver=bool(raw_coin.get("is_silver")),
             is_gold=bool(raw_coin.get("is_gold")),

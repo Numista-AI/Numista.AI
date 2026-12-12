@@ -234,4 +234,209 @@ void main() {
     await tester.pump();
     expect(overflows, isEmpty);
   });
+
+  testWidgets(
+      'T20: FT-5 raw Franklin photo renders 4 E2 condition chips and save title keeps year without "-D" fragment',
+      (tester) async {
+    expect(
+      formatCoinDisplayTitle(year: '1949', mintMark: 'D', denomination: 'Half Dollar'),
+      '1949-D Half Dollar',
+    );
+    expect(
+      formatCoinDisplayTitle(year: '', mintMark: 'D', denomination: 'Half Dollar'),
+      'Half Dollar (D mint)',
+    );
+    expect(
+      formatCoinDisplayTitle(year: '1949', mintMark: '', denomination: 'Half Dollar'),
+      '1949 Half Dollar',
+    );
+
+    HttpAuthClient.httpClientOverride = MockClient((req) async {
+      if (req.url.path.endsWith('/api/identify_group_photo')) {
+        return http.Response(
+          jsonEncode({
+            'coin_count': 1,
+            'appears_grouped': false,
+            'coins': [
+              {
+                'index': 1,
+                'year': '',
+                'mint_mark': 'D',
+                'denomination': 'Half Dollar',
+                'program_series': 'Franklin Half Dollars',
+                'is_slabbed': false,
+                'side_visible': 'reverse',
+                'is_silver': true,
+              }
+            ],
+            'valuations': [
+              {
+                'status': 'needs_condition',
+                'coin_label': 'Franklin Half Dollars (D mint, Reverse Only)',
+                'condition_options': [
+                  'Worn / Circulated',
+                  'Light Wear (AU)',
+                  'Shiny / Uncirculated',
+                  'Not sure — give rough range',
+                ],
+                'follow_up_question':
+                    'What condition is your Franklin Half Dollar in so I can give you an accurate collector value range?',
+                'melt_value': {
+                  'amount_usd': 15.87,
+                  'metal': 'Silver',
+                  'troy_oz': 0.36169,
+                  'spot_price_usd': 43.88,
+                  'spot_as_of_utc': '2026-12-11T12:00:00Z',
+                  'source_label': 'Live Silver Melt Value',
+                },
+                'unconfirmed': false,
+                'can_add_to_collection': true,
+              }
+            ],
+            'morgan_reply':
+                'Franklin Half Dollars (D mint):\nWhat condition is this coin in?\nSilver Melt Value: \$15.87.',
+          }),
+          200,
+          headers: const {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response('{}', 200);
+    });
+
+    final validPng = Uint8List.fromList([
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+      0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+      0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+      0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+      0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+      0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+      0x42, 0x60, 0x82,
+    ]);
+
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(size: Size(1280, 800)),
+          child: Scaffold(
+            body: AiChatScreen(
+              initialQuery: 'What is this coin worth?',
+              initialQueryNonce: 1,
+              testSkipFirebase: true,
+              testInitialPhotoBytes: validPng,
+              testInitialPhotoName: 'franklin_rev.png',
+            ),
+          ),
+        ),
+      ),
+    );
+    await _settle(tester, ticks: 10);
+
+    expect(find.text('WHAT CONDITION IS THIS COIN IN?'), findsOneWidget);
+    expect(find.text('Worn / Circulated'), findsOneWidget);
+    expect(find.text('Light Wear (AU)'), findsOneWidget);
+    expect(find.text('Shiny / Uncirculated'), findsOneWidget);
+    expect(find.text('Not sure — give rough range'), findsOneWidget);
+    expect(find.textContaining('Half Dollar (D mint)'), findsWidgets);
+    expect(find.textContaining('-D Half Dollar'), findsNothing);
+
+    await tester.binding.setSurfaceSize(null);
+    MorganProactiveRescueObserver.instance.resetForTesting();
+    await tester.pump();
+  });
+
+  testWidgets(
+      'T21: FT-6 / FT-8 signed-out history capped <= 4, always includes query, and 429 renders friendly message without raw Error 422',
+      (tester) async {
+    expect(formatChatErrorResponse(422, '{"detail":[]}').contains('Error 422'), isFalse);
+
+    final sentPayloads = <Map<String, dynamic>>[];
+    int reqCount = 0;
+    HttpAuthClient.tokenProviderOverride = () async => null;
+    HttpAuthClient.httpClientOverride = MockClient((req) async {
+      if (req.url.path.endsWith('/api/public/morgan/value_preview')) {
+        sentPayloads.add(jsonDecode(req.body) as Map<String, dynamic>);
+        reqCount += 1;
+        if (reqCount >= 4) {
+          return http.Response(
+            jsonEncode({
+              'detail': {
+                'error': 'anonymous_preview_cap_reached',
+                'message':
+                    "You've used today's 3 free value previews. Free previews reset each day at midnight UTC — sign in free now to keep checking coins and save them to your collection.",
+              },
+            }),
+            429,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'response': 'Silver Melt Value: \$30.00. Sign in free.',
+            'is_signed_out_preview': true,
+            'remaining_anonymous_previews': 3 - reqCount,
+            'valuations': [
+              {
+                'status': 'melt_only',
+                'coin_label': '2025 American Silver Eagle',
+                'melt_value': {
+                  'amount_usd': 30.0,
+                  'metal': 'Silver',
+                  'troy_oz': 1.0,
+                  'spot_price_usd': 30.0,
+                  'spot_as_of_utc': '2026-12-11T12:00:00Z',
+                  'source_label': 'Live Silver Melt Value',
+                },
+                'is_signed_out_preview': true,
+                'remaining_anonymous_previews': 3 - reqCount,
+              }
+            ],
+          }),
+          200,
+          headers: const {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response('{}', 200);
+    });
+
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(size: Size(1280, 800)),
+          child: Scaffold(
+            body: AiChatScreen(
+              testSignedOutPreview: true,
+              testSkipFirebase: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await _settle(tester, ticks: 6);
+
+    final chatField = find.byWidgetPredicate(
+      (w) => w is TextField && (w.decoration?.hintText?.contains('Ask Morgan') ?? false),
+    );
+    for (int i = 0; i < 4; i++) {
+      await tester.enterText(chatField, 'What is a 2025 Silver Eagle worth? #$i');
+      await tester.testTextInput.receiveAction(TextInputAction.send);
+      await _settle(tester, ticks: 6);
+    }
+
+    expect(sentPayloads.length, 4);
+    for (final p in sentPayloads) {
+      expect(p['query'].toString().isNotEmpty, isTrue);
+      expect((p['chat_history'] as List).length <= 4, isTrue);
+    }
+    expect(find.textContaining("You've used today's 3 free value previews"), findsOneWidget);
+    expect(find.byKey(const Key('signed_out_sign_in_btn')), findsWidgets);
+    expect(find.textContaining('Error 422'), findsNothing);
+
+    await tester.binding.setSurfaceSize(null);
+    MorganProactiveRescueObserver.instance.resetForTesting();
+    await tester.pump();
+  });
 }

@@ -801,44 +801,47 @@ Set gsid to null if no candidate is a good match. Do not output markdown."""
             "Mint Mark": mint,
             "Condition": condition or grade,
         }
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            future = executor.submit(self.resolve_gsid_hybrid, coin_data)
-            try:
-                result = future.result(timeout=timeout_ms / 1000.0)
-                if result:
-                    gsid, g_name = result
-                    pricing = self.get_pricing(gsid)
-                    as_of_map = getattr(self, "_pricing_as_of", {})
-                    as_of_utc = as_of_map.get(gsid) or datetime.now(timezone.utc).isoformat()
-                    selected = select_pricing_for_grade(
-                        pricing,
-                        grade=grade,
-                        grading_service=grading_service,
-                        has_cac=has_cac,
-                        designation=designation,
-                        condition=condition,
-                    )
-                    if selected is None:
-                        return None
-                    return {
-                        "gsid": gsid,
-                        "name": g_name,
-                        "bid": selected["bid"],
-                        "ask": selected["ask"],
-                        "cpg_retail": selected["cpg_retail"],
-                        "low_usd": selected["low_usd"],
-                        "high_usd": selected["high_usd"],
-                        "assumed_grade": selected["assumed_grade"],
-                        "grade_match_type": selected["grade_match_type"],
-                        "range_basis": selected["range_basis"],
-                        "range_disclosure": selected["range_disclosure"],
-                        "designation_note": selected["designation_note"],
-                        "as_of_utc": as_of_utc,
-                    }
-            except concurrent.futures.TimeoutError:
-                logger.warning(f"[Greysheet] Resolution timed out after {timeout_ms}ms for {year} {denom} {subject}")
-            except Exception as e:
-                logger.warning(f"[Greysheet] Resolution exception: {e}")
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(self.resolve_gsid_hybrid, coin_data)
+        try:
+            result = future.result(timeout=timeout_ms / 1000.0)
+            if result:
+                gsid, g_name = result
+                pricing = self.get_pricing(gsid)
+                as_of_map = getattr(self, "_pricing_as_of", {})
+                as_of_utc = as_of_map.get(gsid) or datetime.now(timezone.utc).isoformat()
+                selected = select_pricing_for_grade(
+                    pricing,
+                    grade=grade,
+                    grading_service=grading_service,
+                    has_cac=has_cac,
+                    designation=designation,
+                    condition=condition,
+                )
+                if selected is None:
+                    return None
+                return {
+                    "gsid": gsid,
+                    "name": g_name,
+                    "bid": selected["bid"],
+                    "ask": selected["ask"],
+                    "cpg_retail": selected["cpg_retail"],
+                    "low_usd": selected["low_usd"],
+                    "high_usd": selected["high_usd"],
+                    "assumed_grade": selected["assumed_grade"],
+                    "grade_match_type": selected["grade_match_type"],
+                    "range_basis": selected["range_basis"],
+                    "range_disclosure": selected["range_disclosure"],
+                    "designation_note": selected["designation_note"],
+                    "as_of_utc": as_of_utc,
+                }
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            logger.warning(f"[Greysheet] Resolution timed out after {timeout_ms}ms for {year} {denom} {subject}")
+        except Exception as e:
+            logger.warning(f"[Greysheet] Resolution exception: {e}")
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
         return None
 
     def update_async_greysheet_resolution(self, coin_ref, gsid_data: Dict[str, Any]):

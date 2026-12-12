@@ -12,6 +12,7 @@ import io
 import json
 import os
 import sys
+import time
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
@@ -927,3 +928,237 @@ def test_t19_coin_value_query_normalizes_gemini_int_and_null_payloads(monkeypatc
     assert d_raw["valuations"][0]["status"] == "needs_condition"
     assert d_raw["valuations"][0]["collector_value"] is None
     assert d_raw["valuations"][0]["melt_value"]["troy_oz"] == 0.36169
+
+
+# T20: FT-8 Signed-out value_preview < 15s even with hung/slow model + uses fast Hydrogen path
+def test_t20_signed_out_value_preview_under_15s_with_slow_model_and_fast_path(monkeypatch):
+    import services.morgan_valuation_service as mvs
+
+    _stub_gs(monkeypatch)
+    monkeypatch.setattr(mvs, "check_ai_spend_allowed", lambda *a, **kw: {"allowed": True})
+    monkeypatch.setattr(mvs, "record_ai_spend", lambda *a, **kw: {"recorded": True})
+    assert morgan_routes.PUBLIC_VALUE_PREVIEW_MODEL_TIMEOUT_SECONDS <= 8.0
+
+    # (a) Normal signed-out value_preview prefers fast Hydrogen model (not slow Neon)
+    seen_models = []
+    ok_resp = MagicMock()
+    ok_resp.text = json.dumps({
+        "year": "2025",
+        "denomination": "Dollar",
+        "program_series": "American Silver Eagle",
+        "grade": "MS70",
+        "is_silver": True,
+    })
+    ok_resp.usage_metadata = MagicMock(prompt_token_count=20, candidates_token_count=15)
+
+    def _fast_gen(model, contents, config):
+        seen_models.append(model)
+        return ok_resp
+
+    fast_client = MagicMock()
+    fast_client.models.generate_content.side_effect = _fast_gen
+    monkeypatch.setattr(morgan_routes, "db", _FakeFirestore())
+    monkeypatch.setattr(morgan_routes, "genai_client", fast_client)
+
+    r_fast = client.post(
+        "/api/public/morgan/value_preview",
+        json={"query": "What is a 2025 American Silver Eagle MS70 worth?"},
+        headers={"X-Forwarded-For": "203.0.113.81"},
+    )
+    assert r_fast.status_code == 200
+    assert seen_models == [mvs.GEMINI_HYDROGEN_MODEL]
+    assert r_fast.json()["valuations"][0]["collector_value"]["low_usd"] == 135.0
+
+    # (b) Mocked hung/slow model (20s sleep) hits hard timeout and returns cleanly < 15s via fallback
+    monkeypatch.setattr(morgan_routes, "PUBLIC_VALUE_PREVIEW_MODEL_TIMEOUT_SECONDS", 0.5)
+
+    def _slow_gen(model, contents, config):
+        time.sleep(5.0)
+        return ok_resp
+
+    slow_client = MagicMock()
+    slow_client.models.generate_content.side_effect = _slow_gen
+    monkeypatch.setattr(morgan_routes, "db", _FakeFirestore())
+    monkeypatch.setattr(morgan_routes, "genai_client", slow_client)
+
+    t0 = time.perf_counter()
+    r_slow = client.post(
+        "/api/public/morgan/value_preview",
+        json={"query": "What is a 2025 American Silver Eagle MS70 worth?"},
+        headers={"X-Forwarded-For": "203.0.113.82"},
+    )
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 15.0
+    assert elapsed < 2.5
+    assert r_slow.status_code == 200
+    ds = r_slow.json()
+    assert ds["is_signed_out_preview"] is True
+    assert ds["remaining_anonymous_previews"] == 2
+    assert ds["valuations"][0]["collector_value"]["low_usd"] == 135.0
+    assert ds["valuations"][0]["melt_value"]["troy_oz"] == 1.0
+
+
+# T21: FT-5 Raw Franklin photo asks E2 condition with 4 chips + ignores Vision condition guess + timeout guard
+def test_t21_e2_raw_photo_asks_condition_with_chips_and_timeout_guard(monkeypatch):
+    import services.morgan_valuation_service as mvs
+
+    _stub_gs(monkeypatch)
+    monkeypatch.setattr(morgan_routes, "db", _FakeFirestore())
+    monkeypatch.setattr(main, "_authenticate_request", lambda *a, **kw: "grokbot@numista.ai")
+    monkeypatch.setattr(main, "_upload_to_gcs", lambda *a, **kw: "https://storage.example/franklin.jpg")
+    monkeypatch.setattr(main, "_enforce_valuation_rate_cap", lambda *a, **kw: {"uid": "grok"})
+    monkeypatch.setattr(mvs, "check_ai_spend_allowed", lambda *a, **kw: {"allowed": True})
+    monkeypatch.setattr(mvs, "record_ai_spend", lambda *a, **kw: {"recorded": True})
+
+    # (a) Signed-in /api/identify_group_photo where Vision guessed "condition": "Uncirculated" on raw Franklin
+    vis_resp = MagicMock()
+    vis_resp.text = json.dumps({
+        "coins": [{
+            "index": 1,
+            "year": "1949",
+            "denomination": "Half Dollar",
+            "mint_mark": "D",
+            "program_series": "Franklin Half Dollars",
+            "is_slabbed": False,
+            "grading_service": "None",
+            "grade": "",
+            "condition": "Uncirculated",
+            "side_visible": "obverse",
+            "metal_content": "90% Silver",
+            "is_silver": True,
+            "is_gold": False,
+        }],
+        "appears_grouped": False,
+        "coin_count": 1,
+    })
+    vis_resp.usage_metadata = MagicMock(prompt_token_count=30, candidates_token_count=20)
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = vis_resp
+    monkeypatch.setattr(main, "genai_client", mock_client)
+
+    files = {"image": ("franklin.jpg", io.BytesIO(b"\xff\xd8\xff\xe0\x00\x10JFIF"), "image/jpeg")}
+    r_id = client.post(
+        "/api/identify_group_photo",
+        files=files,
+        data={"user_email": "grokbot@numista.ai", "message": "What is this coin worth?"},
+        headers={"Authorization": "Bearer mock_token"},
+    )
+    assert r_id.status_code == 200
+    d_id = r_id.json()
+    assert d_id["valuations"][0]["status"] == "needs_condition"
+    assert d_id["valuations"][0]["collector_value"] is None
+    assert len(d_id["valuations"][0]["condition_options"]) == 4
+    assert "Worn / Circulated" in d_id["valuations"][0]["condition_options"]
+    assert d_id["valuations"][0]["melt_value"]["troy_oz"] == 0.36169
+    assert "Quick options:" in d_id["morgan_reply"]
+
+    # (b) Signed-out /api/public/morgan/photo_value_preview ignores Vision condition guess on raw coin
+    monkeypatch.setattr(morgan_routes, "genai_client", mock_client)
+    files2 = {"image": ("franklin.jpg", io.BytesIO(b"\xff\xd8\xff\xe0\x00\x10JFIF"), "image/jpeg")}
+    r_pub_photo = client.post(
+        "/api/public/morgan/photo_value_preview",
+        files=files2,
+        data={"message": "What is this coin worth?"},
+        headers={"X-Forwarded-For": "203.0.113.83"},
+    )
+    assert r_pub_photo.status_code == 200
+    dp = r_pub_photo.json()
+    assert dp["valuations"][0]["status"] == "needs_condition"
+    assert len(dp["valuations"][0]["condition_options"]) == 4
+
+    # (c) When user explicitly states condition ("What is this AU Franklin worth?"), proceeds to valued
+    payloads_stated, _, _ = mvs.value_identified_coins(
+        [{
+            "year": "1949",
+            "denomination": "Half Dollar",
+            "mint_mark": "D",
+            "program_series": "Franklin Half Dollars",
+            "is_slabbed": False,
+            "condition": "Uncirculated",
+            "is_silver": True,
+        }],
+        user_message="What is this AU Franklin worth?",
+    )
+    assert payloads_stated[0].status == "valued"
+
+    # (d) Timed-out Vision call returns clean 200 JSON with vision_timeout (no 3-min hang or 500)
+    monkeypatch.setattr(
+        mvs,
+        "call_neon_with_hydrogen_fallback",
+        MagicMock(side_effect=TimeoutError("Gemini model call timed out after 22.0s")),
+    )
+    files3 = {"image": ("franklin.jpg", io.BytesIO(b"\xff\xd8\xff\xe0\x00\x10JFIF"), "image/jpeg")}
+    r_timeout = client.post(
+        "/api/identify_group_photo",
+        files=files3,
+        data={"user_email": "grokbot@numista.ai", "message": "What is this coin worth?"},
+        headers={"Authorization": "Bearer mock_token"},
+    )
+    assert r_timeout.status_code == 200
+    assert r_timeout.json()["error"] == "vision_timeout"
+
+
+# T22: FT-6 4th signed-out lookup with 6-entry chat_history + raw coin hits friendly 429, NOT 422
+def test_t22_signed_out_4th_lookup_with_6_history_entries_returns_friendly_429_not_422(monkeypatch):
+    import services.morgan_valuation_service as mvs
+
+    _stub_gs(monkeypatch)
+    fake_db = _FakeFirestore()
+    monkeypatch.setattr(morgan_routes, "db", fake_db)
+    monkeypatch.setattr(mvs, "check_ai_spend_allowed", lambda *a, **kw: {"allowed": True})
+    monkeypatch.setattr(mvs, "record_ai_spend", lambda *a, **kw: {"recorded": True})
+
+    # Track Gemini invocations so we can prove 4th call spends 0 Gemini tokens
+    call_count = {"n": 0}
+    ase_resp = MagicMock()
+    ase_resp.text = json.dumps({
+        "year": "2025",
+        "denomination": "Dollar",
+        "program_series": "American Silver Eagle",
+        "grade": "MS70",
+        "is_silver": True,
+    })
+    ase_resp.usage_metadata = MagicMock(prompt_token_count=20, candidates_token_count=15)
+
+    def _cnt_gen(model, contents, config):
+        call_count["n"] += 1
+        return ase_resp
+
+    mc = MagicMock()
+    mc.models.generate_content.side_effect = _cnt_gen
+    monkeypatch.setattr(morgan_routes, "genai_client", mc)
+
+    history = []
+    for idx in range(3):
+        r = client.post(
+            "/api/public/morgan/value_preview",
+            json={
+                "query": "What is a 2025 American Silver Eagle MS70 worth?",
+                "chat_history": history,
+            },
+            headers={"X-Forwarded-For": "198.51.100.88"},
+        )
+        assert r.status_code == 200
+        assert r.json()["remaining_anonymous_previews"] == 2 - idx
+        history.append({"role": "user", "content": "What is a 2025 American Silver Eagle MS70 worth?"})
+        history.append({"role": "assistant", "content": "Silver Melt Value: $30.00"})
+
+    assert len(history) == 6
+    calls_before_4th = call_count["n"]
+
+    # 4th lookup sends 6-entry history AND asks about a raw Morgan dollar (1881-S)
+    r4 = client.post(
+        "/api/public/morgan/value_preview",
+        json={
+            "query": "1881-S Morgan dollar worth?",
+            "chat_history": history,
+        },
+        headers={"X-Forwarded-For": "198.51.100.88"},
+    )
+    assert r4.status_code == 429
+    detail = r4.json()["detail"]
+    assert detail["error"] == "anonymous_preview_cap_reached"
+    msg_low = detail["message"].lower()
+    assert "sign in free" in msg_low
+    assert "reset" in msg_low
+    assert call_count["n"] == calls_before_4th
