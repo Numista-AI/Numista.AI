@@ -1,13 +1,89 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
+import '../utils/inventory_label_sanitizer.dart';
+import 'inventory_label_pdf_service.dart';
+import 'sd_lot_batch_service.dart';
+
+enum LotLabelFormat {
+  thermal125x225,
+  thermal4x6,
+  letter85x11,
+}
+
+class LotLabelOptions {
+  static const Set<String> reservedPrefixes = {'LOT', 'NO'};
+  static final RegExp prefixPattern = RegExp(r'^[A-Z]{0,4}$');
+  static const int minLotNumber = 1;
+  static const int maxLotNumber = 9999;
+  static const int maxLabelsPerBatch = 1000;
+
+  final LotLabelFormat format;
+  final String prefix;
+  final int startNumber;
+  final int endNumber;
+  final bool includeQr;
+  final bool showBrandMark;
+  final bool showDate;
+  final bool rotateAmbiguousNumbers;
+  final bool includeCheatSheet;
+  final bool rotate90ForNarrowRoll;
+  final String? mmYy;
+  final DateTime? labelDate;
+
+  const LotLabelOptions({
+    this.format = LotLabelFormat.thermal125x225,
+    this.prefix = 'AJ',
+    this.startNumber = 1,
+    this.endNumber = 50,
+    this.includeQr = true,
+    this.showBrandMark = true,
+    this.showDate = true,
+    this.rotateAmbiguousNumbers = true,
+    this.includeCheatSheet = true,
+    this.rotate90ForNarrowRoll = false,
+    this.mmYy,
+    this.labelDate,
+  });
+
+  static String? validatePrefix(String rawPrefix) {
+    final cleaned = rawPrefix.trim().toUpperCase();
+    if (!prefixPattern.hasMatch(cleaned)) {
+      return 'Prefix must be 0 to 4 letters (A-Z only).';
+    }
+    if (reservedPrefixes.contains(cleaned)) {
+      return 'Prefix "$cleaned" is reserved. Use AJ, EST, or leave blank.';
+    }
+    return null;
+  }
+
+  String get normalizedPrefix {
+    final cleaned = prefix.trim().toUpperCase();
+    if (validatePrefix(cleaned) != null) return 'AJ';
+    return cleaned;
+  }
+
+  String formatLotCode(int number) => '$normalizedPrefix$number';
+
+  String formatMmYy() {
+    final custom = (mmYy ?? '').trim();
+    if (custom.isNotEmpty) return custom;
+    final dt = labelDate ?? DateTime.now();
+    final mm = dt.month.toString().padLeft(2, '0');
+    final yy = (dt.year % 100).toString().padLeft(2, '0');
+    return '$mm/$yy';
+  }
+}
+
 /// Brand-neutral printable Numbered Lot Cards (LOT 1 - LOT 50) plus a
 /// large-print 1-page Field Photo Cheat Sheet on Page 1.
 ///
-/// 100% offline — zero network requests, zero brand names.
+/// 100% offline — zero network requests, zero brand names on Letter cards.
 class LotCardPdfGenerator {
   LotCardPdfGenerator._();
 
@@ -280,5 +356,911 @@ class LotCardPdfGenerator {
         ],
       ),
     );
+  }
+
+  static const String thermalBrandMark = 'AJsCollections.Ai';
+  static const String reservedPrefixNotice =
+      'Prefix LOT and NO are reserved to prevent misreads.';
+
+  @visibleForTesting
+  static Future<bool> Function(
+    Uint8List bytes,
+    PdfPageFormat format,
+    String jobName,
+  )? layoutPdfOverride;
+
+  @visibleForTesting
+  static Future<void> Function(
+    Uint8List bytes,
+    String filename,
+  )? sharePdfOverride;
+
+  /// Returns true when [number] looks different/ambiguous if rotated 180 degrees.
+  static bool isRotatableLotNumber(int number) {
+    if (_rotatableNumbers.contains(number)) return true;
+    final raw = number.toString();
+    const flipMap = <String, String>{
+      '0': '0',
+      '1': '1',
+      '6': '9',
+      '8': '8',
+      '9': '6',
+    };
+    final flippedChars = <String>[];
+    for (var i = raw.length - 1; i >= 0; i--) {
+      final mapped = flipMap[raw[i]];
+      if (mapped == null) return false;
+      flippedChars.add(mapped);
+    }
+    final flipped = flippedChars.join();
+    if (flipped.startsWith('0')) return false;
+    return flipped != raw;
+  }
+
+  static PdfPageFormat pageFormatFor(
+    LotLabelFormat format, {
+    bool rotate90ForNarrowRoll = false,
+  }) {
+    switch (format) {
+      case LotLabelFormat.thermal125x225:
+        if (rotate90ForNarrowRoll) {
+          return const PdfPageFormat(
+            InventoryLabelPdfService.smallLabelHeightPt,
+            InventoryLabelPdfService.smallLabelWidthPt,
+            marginAll: InventoryLabelPdfService.smallMarginPt,
+          );
+        }
+        return const PdfPageFormat(
+          InventoryLabelPdfService.smallLabelWidthPt,
+          InventoryLabelPdfService.smallLabelHeightPt,
+          marginAll: InventoryLabelPdfService.smallMarginPt,
+        );
+      case LotLabelFormat.thermal4x6:
+        return const PdfPageFormat(
+          InventoryLabelPdfService.largeLabelWidthPt,
+          InventoryLabelPdfService.largeLabelHeightPt,
+          marginAll: InventoryLabelPdfService.largeMarginPt,
+        );
+      case LotLabelFormat.letter85x11:
+        return PdfPageFormat.letter.copyWith(
+          marginTop: 28,
+          marginBottom: 28,
+          marginLeft: 28,
+          marginRight: 28,
+        );
+    }
+  }
+
+  static int _clampedStart(LotLabelOptions options) =>
+      options.startNumber.clamp(
+        LotLabelOptions.minLotNumber,
+        LotLabelOptions.maxLotNumber,
+      );
+
+  static int _clampedEnd(LotLabelOptions options, int start) =>
+      options.endNumber.clamp(
+        start,
+        math.min(
+          LotLabelOptions.maxLotNumber,
+          start + LotLabelOptions.maxLabelsPerBatch - 1,
+        ),
+      );
+
+  static double _fontSizeForThermalCode(String code, {required double base}) {
+    if (code.length <= 3) return base;
+    if (code.length <= 5) return base - 4;
+    if (code.length <= 6) return base - 7;
+    return base - 10;
+  }
+
+  static pw.Widget _buildQrBox({
+    required String payload,
+    required double qrSizePt,
+    double paddingPt = 5.0,
+  }) {
+    final outer = qrSizePt + (paddingPt * 2);
+    return pw.Container(
+      width: outer,
+      height: outer,
+      color: PdfColors.white,
+      padding: pw.EdgeInsets.all(paddingPt),
+      child: pw.BarcodeWidget(
+        barcode: pw.Barcode.qrCode(
+          errorCorrectLevel: pw.BarcodeQRCorrectionLevel.high,
+        ),
+        data: payload,
+        width: qrSizePt,
+        height: qrSizePt,
+        color: PdfColors.black,
+        drawText: false,
+      ),
+    );
+  }
+
+  /// Build thermal roll PDF (`1.25" x 2.25"` / `162pt x 90pt` or `90pt x 162pt`),
+  /// 1 label per page with optional `AJLOT:<CODE>` high-EC QR, large bold code,
+  /// `MM/YY`, and `AJsCollections.Ai` brand mark (zero `Numista` strings).
+  static Future<Uint8List> buildThermalRoll125x225Pdf(
+    LotLabelOptions options,
+  ) async {
+    final start = _clampedStart(options);
+    final end = _clampedEnd(options, start);
+    final dateText = options.showDate ? options.formatMmYy() : '';
+    final format = pageFormatFor(
+      LotLabelFormat.thermal125x225,
+      rotate90ForNarrowRoll: options.rotate90ForNarrowRoll,
+    );
+
+    final doc = pw.Document(
+      title:
+          'Thermal Lot Labels ${options.formatLotCode(start)}-${options.formatLotCode(end)}',
+      author: thermalBrandMark,
+    );
+
+    for (var n = start; n <= end; n++) {
+      final code = options.formatLotCode(n);
+      final qrPayload = 'AJLOT:$code';
+      final showUnderline =
+          options.rotateAmbiguousNumbers && isRotatableLotNumber(n);
+
+      doc.addPage(
+        pw.Page(
+          pageFormat: format,
+          build: (_) {
+            if (options.rotate90ForNarrowRoll) {
+              final codeSize = _fontSizeForThermalCode(code, base: 24);
+              return pw.Container(
+                color: PdfColors.white,
+                child: pw.Column(
+                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: pw.CrossAxisAlignment.center,
+                  children: [
+                    pw.Column(
+                      children: [
+                        pw.Text(
+                          code,
+                          style: pw.TextStyle(
+                            fontSize: codeSize,
+                            fontWeight: pw.FontWeight.bold,
+                            color: PdfColors.black,
+                          ),
+                        ),
+                        if (showUnderline)
+                          pw.Container(
+                            margin: const pw.EdgeInsets.only(top: 2),
+                            width: 34,
+                            height: 2,
+                            color: PdfColors.black,
+                          ),
+                      ],
+                    ),
+                    if (options.includeQr)
+                      _buildQrBox(payload: qrPayload, qrSizePt: 50, paddingPt: 5),
+                    pw.Column(
+                      children: [
+                        if (dateText.isNotEmpty)
+                          pw.Text(
+                            dateText,
+                            style: pw.TextStyle(
+                              fontSize: 7.5,
+                              fontWeight: pw.FontWeight.bold,
+                              color: PdfColors.black,
+                            ),
+                          ),
+                        if (options.showBrandMark)
+                          pw.Text(
+                            thermalBrandMark,
+                            style: pw.TextStyle(
+                              fontSize: 7.5,
+                              fontWeight: pw.FontWeight.bold,
+                              color: PdfColors.black,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            final codeSize = _fontSizeForThermalCode(code, base: 28);
+            return pw.Container(
+              color: PdfColors.white,
+              child: pw.Column(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                children: [
+                  pw.Row(
+                    crossAxisAlignment: pw.CrossAxisAlignment.center,
+                    children: [
+                      if (options.includeQr) ...[
+                        _buildQrBox(
+                          payload: qrPayload,
+                          qrSizePt: 50,
+                          paddingPt: 5,
+                        ),
+                        pw.SizedBox(width: 4),
+                      ],
+                      pw.Expanded(
+                        child: pw.Column(
+                          mainAxisAlignment: pw.MainAxisAlignment.center,
+                          crossAxisAlignment: pw.CrossAxisAlignment.center,
+                          children: [
+                            pw.Text(
+                              code,
+                              maxLines: 1,
+                              style: pw.TextStyle(
+                                fontSize: codeSize,
+                                fontWeight: pw.FontWeight.bold,
+                                color: PdfColors.black,
+                              ),
+                            ),
+                            if (showUnderline)
+                              pw.Container(
+                                margin: const pw.EdgeInsets.only(top: 2),
+                                width: 34,
+                                height: 2,
+                                color: PdfColors.black,
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  pw.Row(
+                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                    children: [
+                      pw.Text(
+                        dateText,
+                        style: pw.TextStyle(
+                          fontSize: 7.5,
+                          fontWeight: pw.FontWeight.bold,
+                          color: PdfColors.black,
+                        ),
+                      ),
+                      if (options.showBrandMark)
+                        pw.Text(
+                          thermalBrandMark,
+                          style: pw.TextStyle(
+                            fontSize: 7.5,
+                            fontWeight: pw.FontWeight.bold,
+                            color: PdfColors.black,
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      );
+    }
+
+    return doc.save();
+  }
+
+  /// Build `4" x 6"` (`288pt x 432pt`) 4-up cut-out Lot Card sheets (2 columns x 2 rows)
+  /// with `^ TOP`, `MM/YY`, `KEEP IN BAG`, `LOT <CODE>`, `54pt` `AJLOT:<CODE>` QR,
+  /// `Notes: _________________`, and `AJsCollections.Ai`.
+  static Future<Uint8List> buildThermalSheet4x6Pdf(
+    LotLabelOptions options,
+  ) async {
+    final start = _clampedStart(options);
+    final end = _clampedEnd(options, start);
+    final dateText = options.showDate ? options.formatMmYy() : '';
+    final format = pageFormatFor(LotLabelFormat.thermal4x6);
+
+    final numbers = <int>[for (var n = start; n <= end; n++) n];
+    final doc = pw.Document(
+      title:
+          'Thermal 4x6 Lot Cards ${options.formatLotCode(start)}-${options.formatLotCode(end)}',
+      author: thermalBrandMark,
+    );
+
+    const perPage = 4;
+    for (var i = 0; i < numbers.length; i += perPage) {
+      final chunk = numbers.sublist(
+        i,
+        (i + perPage) > numbers.length ? numbers.length : (i + perPage),
+      );
+      doc.addPage(
+        pw.Page(
+          pageFormat: format,
+          build: (_) {
+            pw.Widget buildCard(int? n) {
+              if (n == null) return pw.Container();
+              final code = options.formatLotCode(n);
+              final heroText = 'LOT $code';
+              final showUnderline = options.rotateAmbiguousNumbers &&
+                  options.normalizedPrefix.isEmpty &&
+                  isRotatableLotNumber(n);
+              final codeSize = _fontSizeForThermalCode(heroText, base: 30)
+                  .clamp(22.0, 30.0);
+              return pw.Container(
+                padding: const pw.EdgeInsets.all(6),
+                decoration: pw.BoxDecoration(
+                  color: PdfColors.white,
+                  border: pw.Border.all(
+                    color: PdfColors.black,
+                    width: 1.2,
+                    style: pw.BorderStyle.dashed,
+                  ),
+                ),
+                child: pw.Column(
+                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                  children: [
+                    pw.Row(
+                      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                      children: [
+                        pw.Text(
+                          '^ TOP',
+                          style: pw.TextStyle(
+                            fontSize: 8.0,
+                            fontWeight: pw.FontWeight.bold,
+                            color: PdfColors.black,
+                          ),
+                        ),
+                        if (dateText.isNotEmpty)
+                          pw.Text(
+                            dateText,
+                            style: pw.TextStyle(
+                              fontSize: 8.0,
+                              font: pw.Font.courierBold(),
+                              color: PdfColors.black,
+                            ),
+                          ),
+                        pw.Text(
+                          'KEEP IN BAG',
+                          style: pw.TextStyle(
+                            fontSize: 7.0,
+                            fontWeight: pw.FontWeight.bold,
+                            color: PdfColors.black,
+                          ),
+                        ),
+                      ],
+                    ),
+                    pw.Column(
+                      children: [
+                        pw.Text(
+                          heroText,
+                          maxLines: 1,
+                          style: pw.TextStyle(
+                            fontSize: codeSize,
+                            fontWeight: pw.FontWeight.bold,
+                            color: PdfColors.black,
+                          ),
+                        ),
+                        if (showUnderline)
+                          pw.Container(
+                            margin: const pw.EdgeInsets.only(top: 2),
+                            width: 40,
+                            height: 2,
+                            color: PdfColors.black,
+                          ),
+                      ],
+                    ),
+                    if (options.includeQr)
+                      pw.Column(
+                        children: [
+                          _buildQrBox(
+                            payload: 'AJLOT:$code',
+                            qrSizePt: 54,
+                            paddingPt: 5,
+                          ),
+                          pw.SizedBox(height: 2),
+                          pw.Text(
+                            'AJLOT:$code',
+                            style: pw.TextStyle(
+                              fontSize: 6.5,
+                              font: pw.Font.courierBold(),
+                              color: PdfColors.black,
+                            ),
+                          ),
+                        ],
+                      )
+                    else
+                      pw.SizedBox(height: 20),
+                    pw.Column(
+                      children: [
+                        pw.Text(
+                          'Notes: _________________',
+                          style: const pw.TextStyle(
+                            fontSize: 8.0,
+                            color: PdfColors.black,
+                          ),
+                        ),
+                        if (options.showBrandMark) ...[
+                          pw.SizedBox(height: 3),
+                          pw.Container(height: 0.7, color: PdfColors.black),
+                          pw.SizedBox(height: 2),
+                          pw.Text(
+                            thermalBrandMark,
+                            style: pw.TextStyle(
+                              fontSize: 7.5,
+                              fontWeight: pw.FontWeight.bold,
+                              color: PdfColors.black,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            final c0 = chunk.isNotEmpty ? chunk[0] : null;
+            final c1 = chunk.length > 1 ? chunk[1] : null;
+            final c2 = chunk.length > 2 ? chunk[2] : null;
+            final c3 = chunk.length > 3 ? chunk[3] : null;
+            return pw.Column(
+              children: [
+                pw.Expanded(
+                  child: pw.Row(
+                    children: [
+                      pw.Expanded(child: buildCard(c0)),
+                      pw.SizedBox(width: 6),
+                      pw.Expanded(child: buildCard(c1)),
+                    ],
+                  ),
+                ),
+                pw.SizedBox(height: 6),
+                pw.Expanded(
+                  child: pw.Row(
+                    children: [
+                      pw.Expanded(child: buildCard(c2)),
+                      pw.SizedBox(width: 6),
+                      pw.Expanded(child: buildCard(c3)),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    }
+
+    return doc.save();
+  }
+
+  /// Build privacy-safe `4" x 6"` Box/Batch Summary Thermal Label for Step 4.
+  /// Privacy rules: QR carries strictly `AJBATCH:<batchId>` with ZERO public URLs,
+  /// ZERO `numista.ai` domains, ZERO owner email/PII, and ZERO dollar values.
+  static Future<Uint8List> buildBatchSummary4x6Pdf({
+    required String batchId,
+    required String sessionLabel,
+    String locationLabel = '',
+    required List<SdLotGroup> lots,
+    required List<SdBatchItem> items,
+    DateTime? printedAt,
+    bool showBrandMark = true,
+  }) async {
+    final dt = printedAt ?? DateTime.now();
+    final mmYy =
+        '${dt.month.toString().padLeft(2, '0')}/${(dt.year % 100).toString().padLeft(2, '0')}';
+    final isoDate =
+        '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+    final cleanBatchId = batchId.trim().isEmpty ? 'pending' : batchId.trim();
+    final cleanSession = truncateWithEllipsis(
+      sessionLabel.contains('@')
+          ? sanitizeCollectorHeaderLabel(sessionLabel)
+          : (sessionLabel.trim().isEmpty ? 'SD Card Batch' : sessionLabel),
+      32,
+    );
+    final rawLoc = locationLabel.contains('@') ? '' : locationLabel.trim();
+    final cleanLocation =
+        rawLoc.isEmpty ? 'Unassigned' : truncateWithEllipsis(rawLoc, 28);
+
+    final assignedLotNums = lots
+        .where((l) => !l.isUnassigned && l.lotNumber.trim().isNotEmpty)
+        .map((l) => l.lotNumber.trim())
+        .toList();
+    final lotSpanText = assignedLotNums.isEmpty
+        ? 'LOTS Unassigned'
+        : (assignedLotNums.length == 1
+            ? 'LOT ${assignedLotNums.first}'
+            : 'LOTS ${assignedLotNums.first}-${assignedLotNums.last}');
+
+    var coinsCount = 0;
+    var currencyCount = 0;
+    var otherCount = 0;
+    for (final it in items) {
+      final cat = it.category.trim().toLowerCase();
+      if (cat.contains('currency') || cat.contains('banknote')) {
+        currencyCount++;
+      } else if (cat.contains('coin') || cat.contains('us_') || cat.isEmpty) {
+        coinsCount++;
+      } else {
+        otherCount++;
+      }
+    }
+
+    final photoCountByLot = <String, int>{
+      for (final lot in lots) lot.lotNumber: lot.photoSeqs.length,
+    };
+
+    final maxRows = InventoryLabelPdfService.largeMaxManifestRows;
+    final usingItemRows = items.isNotEmpty;
+    final totalRows = usingItemRows ? items.length : lots.length;
+    final hasOverflow = totalRows > maxRows;
+    final takeCount = hasOverflow ? maxRows - 1 : totalRows;
+    final visibleItems = usingItemRows
+        ? items.take(takeCount).toList()
+        : const <SdBatchItem>[];
+    final visibleLots =
+        !usingItemRows ? lots.take(takeCount).toList() : const <SdLotGroup>[];
+    final overflowCount = totalRows - takeCount;
+    final totalPhotos = lots.fold<int>(0, (s, l) => s + l.photoSeqs.length);
+
+    final format = pageFormatFor(LotLabelFormat.thermal4x6);
+    final doc = pw.Document(
+      title: 'Box Summary $cleanBatchId',
+      author: thermalBrandMark,
+    );
+
+    doc.addPage(
+      pw.Page(
+        pageFormat: format,
+        build: (_) {
+          return pw.Container(
+            color: PdfColors.white,
+            child: pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                pw.Text(
+                  showBrandMark
+                      ? '$thermalBrandMark | SD Card Lot Summary'
+                      : 'SD Card Lot Summary',
+                  style: pw.TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: pw.FontWeight.bold,
+                    color: PdfColors.black,
+                  ),
+                ),
+                pw.SizedBox(height: 4),
+                pw.Row(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Expanded(
+                      child: pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          pw.Text(
+                            cleanSession,
+                            maxLines: 2,
+                            style: pw.TextStyle(
+                              fontSize: 15.0,
+                              fontWeight: pw.FontWeight.bold,
+                              color: PdfColors.black,
+                            ),
+                          ),
+                          pw.SizedBox(height: 2),
+                          pw.Text(
+                            lotSpanText,
+                            maxLines: 1,
+                            style: pw.TextStyle(
+                              fontSize: 12.0,
+                              fontWeight: pw.FontWeight.bold,
+                              color: PdfColors.black,
+                            ),
+                          ),
+                          pw.Text(
+                            'LOC: $cleanLocation',
+                            maxLines: 1,
+                            style: pw.TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: pw.FontWeight.bold,
+                              color: PdfColors.black,
+                            ),
+                          ),
+                          pw.Text(
+                            'ID: ${truncateWithEllipsis(cleanBatchId, 20)} | $mmYy',
+                            maxLines: 1,
+                            style: const pw.TextStyle(
+                              fontSize: 8.0,
+                              color: PdfColors.black,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    pw.SizedBox(width: 6),
+                    _buildQrBox(
+                      payload: 'AJBATCH:$cleanBatchId',
+                      qrSizePt: 76,
+                      paddingPt: 2,
+                    ),
+                  ],
+                ),
+                pw.SizedBox(height: 5),
+                pw.Container(
+                  width: double.infinity,
+                  padding: const pw.EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 4,
+                  ),
+                  decoration: pw.BoxDecoration(
+                    border: pw.Border.all(color: PdfColors.black, width: 0.9),
+                  ),
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Text(
+                        '${lots.length} Lots | ${items.length} Items | $totalPhotos Photos | Date: $isoDate',
+                        style: pw.TextStyle(
+                          fontSize: 8.5,
+                          fontWeight: pw.FontWeight.bold,
+                          color: PdfColors.black,
+                        ),
+                      ),
+                      pw.Text(
+                        'Coins: $coinsCount | Currency: $currencyCount | Other: $otherCount',
+                        style: const pw.TextStyle(
+                          fontSize: 8.5,
+                          color: PdfColors.black,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                pw.SizedBox(height: 5),
+                // Exact 272pt table columns: 44 / 156 / 42 / 30
+                pw.Row(
+                  children: [
+                    pw.SizedBox(
+                      width: 44,
+                      child: pw.Text(
+                        'Lot #',
+                        style: pw.TextStyle(
+                          fontSize: 8.5,
+                          fontWeight: pw.FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    pw.SizedBox(
+                      width: 156,
+                      child: pw.Text(
+                        'Item / Title',
+                        style: pw.TextStyle(
+                          fontSize: 8.5,
+                          fontWeight: pw.FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    pw.SizedBox(
+                      width: 42,
+                      child: pw.Text(
+                        'Category',
+                        style: pw.TextStyle(
+                          fontSize: 8.5,
+                          fontWeight: pw.FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    pw.SizedBox(
+                      width: 30,
+                      child: pw.Text(
+                        'Photos',
+                        textAlign: pw.TextAlign.right,
+                        style: pw.TextStyle(
+                          fontSize: 8.5,
+                          fontWeight: pw.FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                pw.Container(
+                  margin: const pw.EdgeInsets.symmetric(vertical: 2),
+                  height: 0.8,
+                  color: PdfColors.black,
+                ),
+                pw.Expanded(
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      if (usingItemRows)
+                        for (final item in visibleItems)
+                          () {
+                            final photoCount = item.sourceFilenames.isNotEmpty
+                                ? item.sourceFilenames.length
+                                : (item.ownerPhotos.isNotEmpty
+                                    ? item.ownerPhotos.length
+                                    : (photoCountByLot[item.lotNumber] ?? 0));
+                            final catLabel = item.category
+                                .replaceAll('_', ' ')
+                                .trim();
+                            final titleText = item.title.trim().isNotEmpty
+                                ? item.title.trim()
+                                : '${item.yearOrEra} ${item.denomination}'.trim();
+                            return pw.Padding(
+                              padding:
+                                  const pw.EdgeInsets.symmetric(vertical: 1.5),
+                              child: pw.Row(
+                                children: [
+                                  pw.SizedBox(
+                                    width: 44,
+                                    child: pw.Text(
+                                      truncateWithEllipsis(item.lotItemId, 8),
+                                      style: pw.TextStyle(
+                                        fontSize: 8.5,
+                                        fontWeight: pw.FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                  pw.SizedBox(
+                                    width: 156,
+                                    child: pw.Text(
+                                      truncateWithEllipsis(titleText, 30),
+                                      style: const pw.TextStyle(fontSize: 8.5),
+                                    ),
+                                  ),
+                                  pw.SizedBox(
+                                    width: 42,
+                                    child: pw.Text(
+                                      truncateWithEllipsis(
+                                        catLabel.isEmpty ? 'coin' : catLabel,
+                                        8,
+                                      ),
+                                      style: const pw.TextStyle(fontSize: 8.0),
+                                    ),
+                                  ),
+                                  pw.SizedBox(
+                                    width: 30,
+                                    child: pw.Text(
+                                      '$photoCount',
+                                      textAlign: pw.TextAlign.right,
+                                      style: const pw.TextStyle(fontSize: 8.5),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }()
+                      else
+                        for (final lot in visibleLots)
+                          pw.Padding(
+                            padding:
+                                const pw.EdgeInsets.symmetric(vertical: 1.5),
+                            child: pw.Row(
+                              children: [
+                                pw.SizedBox(
+                                  width: 44,
+                                  child: pw.Text(
+                                    truncateWithEllipsis(lot.lotNumber, 8),
+                                    style: pw.TextStyle(
+                                      fontSize: 8.5,
+                                      fontWeight: pw.FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                                pw.SizedBox(
+                                  width: 156,
+                                  child: pw.Text(
+                                    lot.isUnassigned
+                                        ? 'Needs lot number'
+                                        : '${lot.photoSeqs.length} photos in lot',
+                                    style: const pw.TextStyle(fontSize: 8.5),
+                                  ),
+                                ),
+                                pw.SizedBox(
+                                  width: 42,
+                                  child: pw.Text(
+                                    'lot',
+                                    style: const pw.TextStyle(fontSize: 8.0),
+                                  ),
+                                ),
+                                pw.SizedBox(
+                                  width: 30,
+                                  child: pw.Text(
+                                    '${lot.photoSeqs.length}',
+                                    textAlign: pw.TextAlign.right,
+                                    style: const pw.TextStyle(fontSize: 8.5),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      if (hasOverflow)
+                        pw.Container(
+                          width: double.infinity,
+                          margin: const pw.EdgeInsets.only(top: 3),
+                          padding: const pw.EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
+                          ),
+                          decoration: pw.BoxDecoration(
+                            border: pw.Border.all(
+                              color: PdfColors.black,
+                              width: 0.8,
+                            ),
+                          ),
+                          child: pw.Text(
+                            '+ $overflowCount more items -- see CSV/JSON backup',
+                            style: pw.TextStyle(
+                              fontSize: 8.5,
+                              fontWeight: pw.FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                pw.Container(height: 0.9, color: PdfColors.black),
+                pw.SizedBox(height: 3),
+                pw.Row(
+                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                  children: [
+                    pw.Text(
+                      truncateWithEllipsis('AJBATCH:$cleanBatchId', 34),
+                      style: pw.TextStyle(
+                        fontSize: 7.5,
+                        fontWeight: pw.FontWeight.bold,
+                      ),
+                    ),
+                    pw.Text(
+                      'App sign-in required',
+                      style: const pw.TextStyle(fontSize: 7.5),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+
+    return doc.save();
+  }
+
+  /// Build PDF bytes for whichever [LotLabelOptions.format] is selected.
+  static Future<Uint8List> buildForOptions(LotLabelOptions options) {
+    final start = _clampedStart(options);
+    final end = _clampedEnd(options, start);
+    switch (options.format) {
+      case LotLabelFormat.thermal125x225:
+        return buildThermalRoll125x225Pdf(options);
+      case LotLabelFormat.thermal4x6:
+        return buildThermalSheet4x6Pdf(options);
+      case LotLabelFormat.letter85x11:
+        return buildPdfBytes(
+          startNumber: start,
+          endNumber: end,
+          includeCheatSheet: options.includeCheatSheet,
+        );
+    }
+  }
+
+  /// Print with explicit non-scaled [format] (`dynamicLayout: false`).
+  static Future<bool> printWithExactFormat({
+    required Uint8List bytes,
+    required PdfPageFormat format,
+    required String jobName,
+  }) async {
+    final override = layoutPdfOverride;
+    if (override != null) {
+      return override(bytes, format, jobName);
+    }
+    return Printing.layoutPdf(
+      name: jobName,
+      format: format,
+      dynamicLayout: false,
+      onLayout: (_) async => bytes,
+    );
+  }
+
+  /// Save / share PDF directly (works cleanly on mobile/web even if OS print dialog scales).
+  static Future<void> downloadPdf({
+    required Uint8List bytes,
+    required String filename,
+  }) async {
+    final override = sharePdfOverride;
+    if (override != null) {
+      await override(bytes, filename);
+      return;
+    }
+    await Printing.sharePdf(bytes: bytes, filename: filename);
   }
 }

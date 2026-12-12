@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../services/lot_card_pdf_generator.dart';
 import '../services/sd_lot_batch_service.dart';
+import '../widgets/lot_label_print_dialog.dart';
 import '../utils/sd_folder_picker.dart';
 import '../widgets/signed_storage_image.dart';
 
@@ -422,7 +423,7 @@ class _SdCardLotBatchScreenState extends State<SdCardLotBatchScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(
-          lot.lotDocId == 'lot_unassigned'
+          lot.isUnassigned
               ? 'Assign Lot Number'
               : 'Rename Lot #${lot.lotNumber}',
         ),
@@ -459,16 +460,16 @@ class _SdCardLotBatchScreenState extends State<SdCardLotBatchScreen> {
   Future<void> _runStage2Extraction() async {
     final bid = _batchId;
     if (bid == null) return;
-    final hasUnassigned = _lots.any((l) => l.lotDocId == 'lot_unassigned');
+    final hasUnassigned = _lots.any((l) => l.isUnassigned);
     var includeUnassigned = false;
 
     if (hasUnassigned) {
       final choice = await showDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('Unassigned Leading Photos'),
+          title: const Text('Unassigned Photos Need a Lot #'),
           content: const Text(
-            'You still have photos before Lot #1 marked UNASSIGNED. '
+            'You still have photos marked UNASSIGNED (missing or unreadable Lot card). '
             'Would you like to go back and assign a Lot number, or include them labeled "UNASSIGNED"?',
           ),
           actions: [
@@ -823,6 +824,8 @@ class _SdCardLotBatchScreenState extends State<SdCardLotBatchScreen> {
     switch (code) {
       case 'leading_unassigned_photos':
         return 'Photos taken before Lot #1 — assign a Lot # or hide them';
+      case 'unreadable_lot_card':
+        return 'Lot card could not be read clearly — tap Assign Lot #';
       case 'possible_upside_down_6_or_9':
         return 'Lot card may be upside down (6 / 9 check)';
       case 'non_adjacent_duplicate_lot':
@@ -1268,9 +1271,10 @@ class _SdCardLotBatchScreenState extends State<SdCardLotBatchScreen> {
                           ),
                         ),
                         TextButton.icon(
-                          onPressed: () => LotCardPdfGenerator.printOrSaveLotCards(),
+                          key: const Key('sd_step1_print_lot_cards_btn'),
+                          onPressed: () => LotLabelPrintDialog.show(context),
                           icon: const Icon(Icons.print_outlined),
-                          label: const Text('Print Numbered Lot Cards (1-50)'),
+                          label: const Text('Print Lot Labels & Cards'),
                           style: TextButton.styleFrom(
                             minimumSize: const Size(180, 48),
                           ),
@@ -1592,7 +1596,7 @@ class _SdCardLotBatchScreenState extends State<SdCardLotBatchScreen> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
-                  lot.lotDocId == 'lot_unassigned'
+                  lot.isUnassigned
                       ? 'UNASSIGNED'
                       : 'LOT #${lot.lotNumber}',
                   style: const TextStyle(
@@ -1683,7 +1687,7 @@ class _SdCardLotBatchScreenState extends State<SdCardLotBatchScreen> {
                   onPressed: _busy ? null : () => _promptRenameLot(lot),
                   style: OutlinedButton.styleFrom(minimumSize: const Size(120, 48)),
                   child: Text(
-                    lot.lotDocId == 'lot_unassigned' ? 'Assign Lot #' : 'Rename Lot #',
+                    lot.isUnassigned ? 'Assign Lot #' : 'Rename Lot #',
                   ),
                 ),
                 if (lot.sortOrder > 0)
@@ -2204,6 +2208,43 @@ class _SdCardLotBatchScreenState extends State<SdCardLotBatchScreen> {
     );
   }
 
+  Future<void> _printBoxSummaryLabel() async {
+    try {
+      final batchId = _batchId ?? 'pending';
+      final sessionLabel = _sessionCtrl.text.trim().isNotEmpty
+          ? _sessionCtrl.text.trim()
+          : (_activeSummaryLabel() ?? 'SD Card Batch');
+      final bytes = await LotCardPdfGenerator.buildBatchSummary4x6Pdf(
+        batchId: batchId,
+        sessionLabel: sessionLabel,
+        locationLabel: _locationCtrl.text.trim(),
+        lots: _lots,
+        items: _items,
+      );
+      await LotCardPdfGenerator.printWithExactFormat(
+        bytes: bytes,
+        format: LotCardPdfGenerator.pageFormatFor(LotLabelFormat.thermal4x6),
+        jobName: 'Box_Summary_$batchId',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not print 4"x6" summary label: $e')),
+      );
+    }
+  }
+
+  String? _activeSummaryLabel() {
+    final id = _batchId;
+    if (id == null) return null;
+    for (final b in _recentBatches) {
+      if (b.batchId == id && b.sessionLabel.trim().isNotEmpty) {
+        return b.sessionLabel.trim();
+      }
+    }
+    return null;
+  }
+
   // ── STEP 4: DOWNLOAD BACKUP & SAVE TO COLLECTION ──────────────────────────
 
   Widget _buildStep4BackupAndSave() {
@@ -2268,6 +2309,18 @@ class _SdCardLotBatchScreenState extends State<SdCardLotBatchScreen> {
                           icon: const Icon(Icons.data_object),
                           label: const Text(
                             'Download Full Backup (JSON)',
+                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(240, 54),
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          key: const Key('sd_lot_print_box_summary_btn'),
+                          onPressed: _busy ? null : _printBoxSummaryLabel,
+                          icon: const Icon(Icons.print_outlined),
+                          label: const Text(
+                            'Print 4"x6" Box Summary Label',
                             style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                           ),
                           style: OutlinedButton.styleFrom(

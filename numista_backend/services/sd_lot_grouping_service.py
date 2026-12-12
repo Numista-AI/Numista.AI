@@ -83,8 +83,10 @@ _MINT_MARK_TO_FACILITY = {
     "C": "Charlotte",
     "P": "Philadelphia",
 }
-_LOT_PREFIX_RE = re.compile(r"^(?:lot|l|no\.?|#)\s*", re.IGNORECASE)
+_LOT_PREFIX_RE = re.compile(r"^(?:(?:lot|no\.?)\s*[:#-]?\s*|#\s*)", re.IGNORECASE)
 _LOT_NUMBER_VALID_RE = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
+_LOT_PREF_NUM_RE = re.compile(r"^([A-Za-z]{1,4})0*([1-9]\d{0,3})$")
+_LOT_SEQ_RE = re.compile(r"^([A-Z]{0,4})([1-9]\d{0,3})$")
 _YEAR_4_RE = re.compile(r"^(\d{4})")
 _RAW_NUMERIC_GRADE_RE = re.compile(
     r"\b(MS|PR|PF|AU|XF|EF|VF|F|VG|G|AG|FR|PO|SP|PL|DMPL|CU|EPQ|PPQ)[- ]?\d{1,2}(?:\+|★|\s*UCAM|\s*CAM|\s*DCAM|\s*Details)?\b",
@@ -98,9 +100,14 @@ _GREYSHEET_KEYS = frozenset(
 STAGE1_LOT_CARD_PROMPT = """You are inspecting sequential photos taken from a collector's digital camera SD card during an offline estate inventory.
 For EACH photo (identified by its seq_index and filename header), detect whether a PHYSICAL Lot Card is placed in the scene.
 
-CRITICAL ANTI-FALSE-POSITIVE RULES:
-- Set has_lot_card = true ONLY when a physical handwritten or printed slip of paper, sticky note, or index card is placed in the frame specifically to number the Lot (e.g., "LOT 1", "LOT 4", "14", "1", "2", "3").
+CRITICAL ANTI-FALSE-POSITIVE & NON-GUESSING RULES:
+- Set has_lot_card = true ONLY when a physical handwritten slip, sticky note, index card, printed Lot Card, or an AJsCollections.Ai thermal sticker/label (e.g., "LOT 1", "LOT 4", "LOT AJ42", "AJ42", "AJLOT:AJ42", "14", "1", "2") is placed in the frame specifically to identify the Lot.
+- Thermal labels also carry an MM/YY month/year date stamp (e.g., "12/26", "01/27") and "AJsCollections.Ai". NEVER treat the MM/YY date stamp as a lot number.
+- Support BOTH new letter-prefixed codes (e.g., "AJ1"–"AJ1000") AND old number-only Letter Lot Cards / handwritten numbers ("1", "2", "3"...).
+- ACCURACY FIRST — NEVER GUESS A LOT NUMBER: If a Lot Card or thermal label is physically visible in the photo, set has_lot_card = true, MUST NOT guess obscured/blurred/glared/partially covered digits: set detected_lot_number = "", lot_card_confidence = 0.0, and is_blurry_or_glare = true so the photo is held in UNASSIGNED for manual confirmation.
+- If 2 or more distinct Lot Cards / Lot Numbers appear in the same photo, set multiple_cards_in_frame = true, detected_lot_number = "", and lot_card_confidence = 0.0.
 - NEVER treat any of the following as a Lot Card:
+  * Month/year thermal date stamps ("12/26")
   * Coin dates ("1881", "1921", "1964")
   * Coin denominations ("$1", "5 CENTS", "25", "50")
   * Paper currency face values ("$1", "$5", "$20") or serial numbers
@@ -251,7 +258,7 @@ def strip_json_fences(raw_text: str) -> str:
 
 
 def normalize_lot_number(raw: Any) -> str:
-    """Normalize handwritten Lot Card text (e.g., 'LOT 04' -> '4', '#12' -> '12', '4A' -> '4A')."""
+    """Normalize Lot Card text (e.g., 'LOT 04' -> '4', '#12' -> '12', 'LOT AJ004' -> 'AJ4', '4a' -> '4A')."""
     text = str(raw or "").strip()
     if not text:
         return ""
@@ -260,9 +267,22 @@ def normalize_lot_number(raw: Any) -> str:
     if text.isdigit():
         stripped = text.lstrip("0")
         text = stripped if stripped else "0"
+    else:
+        m_pref = _LOT_PREF_NUM_RE.match(text)
+        if m_pref:
+            prefix = m_pref.group(1).upper()
+            if prefix not in ("LOT", "NO"):
+                text = f"{prefix}{int(m_pref.group(2))}"
     if not _LOT_NUMBER_VALID_RE.match(text):
         return ""
     return text.upper() if any(ch.isalpha() for ch in text) else text
+
+
+def is_unassigned_lot(lot: Dict[str, Any]) -> bool:
+    """Return True for both leading ('lot_unassigned') and mid-sequence ('lot_unassigned_<uuid8>') buckets."""
+    lid = str(lot.get("lot_doc_id") or "").strip()
+    lot_num = str(lot.get("lot_number") or "").strip().upper()
+    return lid == "lot_unassigned" or lid.startswith("lot_unassigned_") or lot_num == "UNASSIGNED"
 
 
 def rotated_180_number(num_str: str) -> Optional[str]:
@@ -352,10 +372,7 @@ def recompute_lot_warnings(lots: List[Dict[str, Any]], photos_by_seq: Dict[int, 
     """
     ordered = sorted(
         lots,
-        key=lambda l: (
-            0 if l.get("lot_doc_id") == "lot_unassigned" else 1,
-            int(l.get("first_seq_index", 0)),
-        ),
+        key=lambda l: int(l.get("first_seq_index", 0)),
     )
     for idx, lot in enumerate(ordered):
         seqs = sorted(int(s) for s in lot.get("photo_seqs", []) if not photos_by_seq.get(int(s), {}).get("dropped"))
@@ -378,8 +395,15 @@ def recompute_lot_warnings(lots: List[Dict[str, Any]], photos_by_seq: Dict[int, 
         lot["suggested_lot_number"] = ""
         lot_num = str(lot.get("lot_number") or "").strip()
 
-        if lot.get("lot_doc_id") == "lot_unassigned" or lot_num == "UNASSIGNED":
-            warnings.append("leading_unassigned_photos")
+        if is_unassigned_lot(lot):
+            has_card_issue = any(
+                bool((photos_by_seq.get(s) or {}).get("has_lot_card"))
+                for s in lot["photo_seqs"]
+            )
+            if lot.get("lot_doc_id") == "lot_unassigned" and lot["sort_order"] == 0 and not has_card_issue:
+                warnings.append("leading_unassigned_photos")
+            else:
+                warnings.append("unreadable_lot_card")
             needs_review = True
         else:
             if lot_num in seen_lot_numbers:
@@ -392,67 +416,72 @@ def recompute_lot_warnings(lots: List[Dict[str, Any]], photos_by_seq: Dict[int, 
             warnings.append("lot_exceeds_30_photos")
             needs_review = True
 
-        # Propagate per-photo Stage 1 flags
+        # Propagate per-photo Stage 1 flags unless collector has already confirmed/edited this lot
         tentative = ""
-        for s in lot["photo_seqs"]:
-            p = photos_by_seq.get(s) or {}
-            if p.get("stage1_status") == "error":
-                if "stage1_detection_failed" not in warnings:
-                    warnings.append("stage1_detection_failed")
-                needs_review = True
-            if p.get("multiple_cards_in_frame"):
-                if "multiple_cards_in_frame" not in warnings:
-                    warnings.append("multiple_cards_in_frame")
-                needs_review = True
-            if p.get("has_lot_card") and float(p.get("lot_card_confidence") or 0.0) < LOT_CARD_CONFIDENCE_THRESHOLD:
-                if "low_confidence_lot_card" not in warnings:
-                    warnings.append("low_confidence_lot_card")
-                needs_review = True
-                if not tentative and p.get("detected_lot_number"):
-                    tentative = str(p["detected_lot_number"])
-            if p.get("card_orientation_ambiguous"):
-                if "possible_upside_down_6_or_9" not in warnings:
-                    warnings.append("possible_upside_down_6_or_9")
-                needs_review = True
-                alt = normalize_lot_number(p.get("alternative_lot_number") or "")
-                if alt:
-                    lot["suggested_lot_number"] = alt
+        if not lot.get("user_edited"):
+            for s in lot["photo_seqs"]:
+                p = photos_by_seq.get(s) or {}
+                if p.get("stage1_status") == "error":
+                    if "stage1_detection_failed" not in warnings:
+                        warnings.append("stage1_detection_failed")
+                    needs_review = True
+                if p.get("multiple_cards_in_frame"):
+                    if "multiple_cards_in_frame" not in warnings:
+                        warnings.append("multiple_cards_in_frame")
+                    needs_review = True
+                if p.get("has_lot_card") and float(p.get("lot_card_confidence") or 0.0) < LOT_CARD_CONFIDENCE_THRESHOLD:
+                    if "low_confidence_lot_card" not in warnings:
+                        warnings.append("low_confidence_lot_card")
+                    needs_review = True
+                    if not tentative and p.get("detected_lot_number"):
+                        tentative = str(p["detected_lot_number"])
+                if p.get("card_orientation_ambiguous"):
+                    if "possible_upside_down_6_or_9" not in warnings:
+                        warnings.append("possible_upside_down_6_or_9")
+                    needs_review = True
+                    alt = normalize_lot_number(p.get("alternative_lot_number") or "")
+                    if alt:
+                        lot["suggested_lot_number"] = alt
 
         lot["tentative_lot_number"] = tentative
         lot["sequence_warnings"] = warnings
         lot["needs_boundary_review"] = needs_review
 
-    # Numeric monotonicity + context-aware 180-degree 6/9 check
-    numeric_lots = [
-        lot for lot in ordered
-        if lot.get("lot_doc_id") != "lot_unassigned" and str(lot.get("lot_number") or "").isdigit()
-    ]
+    # Sequence monotonicity (supports prefixed AJ1->AJ2->AJ4 & numeric 1->2->4) + 180-deg 6/9 check
+    seq_lots: List[Tuple[Dict[str, Any], str, int]] = []
+    for lot in ordered:
+        if is_unassigned_lot(lot):
+            continue
+        m_seq = _LOT_SEQ_RE.match(str(lot.get("lot_number") or "").strip())
+        if m_seq:
+            seq_lots.append((lot, m_seq.group(1), int(m_seq.group(2))))
+
     rotated_indices: set[int] = set()
-    for i, lot in enumerate(numeric_lots):
+    for i, (lot, prefix, _) in enumerate(seq_lots):
+        if prefix != "":
+            continue
         curr_str = str(lot["lot_number"])
         rot = rotated_180_number(curr_str)
-        if rot and i > 0 and i + 1 < len(numeric_lots):
-            prev_n = int(numeric_lots[i - 1]["lot_number"])
-            next_n = int(numeric_lots[i + 1]["lot_number"])
-            if int(rot) == prev_n + 1 and next_n == prev_n + 2:
+        if rot and i > 0 and i + 1 < len(seq_lots):
+            prev_lot, prev_pref, prev_n = seq_lots[i - 1]
+            next_lot, next_pref, next_n = seq_lots[i + 1]
+            if prev_pref == "" and next_pref == "" and int(rot) == prev_n + 1 and next_n == prev_n + 2:
                 if "possible_upside_down_6_or_9" not in lot["sequence_warnings"]:
                     lot["sequence_warnings"].append("possible_upside_down_6_or_9")
                 lot["suggested_lot_number"] = rot
                 lot["needs_boundary_review"] = True
                 rotated_indices.add(i)
 
-    for i in range(1, len(numeric_lots)):
+    for i in range(1, len(seq_lots)):
         if i in rotated_indices:
             continue
         prev_idx = i - 1
-        prev_lot = numeric_lots[prev_idx]
-        curr_lot = numeric_lots[i]
-        # If previous lot was identified as an upside-down 6/9, compare against its suggested correction
+        prev_lot, prev_pref, prev_n = seq_lots[prev_idx]
+        curr_lot, curr_pref, curr_n = seq_lots[i]
+        if prev_pref != curr_pref:
+            continue
         if prev_idx in rotated_indices and prev_lot.get("suggested_lot_number", "").isdigit():
             prev_n = int(prev_lot["suggested_lot_number"])
-        else:
-            prev_n = int(prev_lot["lot_number"])
-        curr_n = int(curr_lot["lot_number"])
 
         if curr_n < prev_n:
             if "out_of_order_lot_number" not in curr_lot["sequence_warnings"]:
@@ -472,6 +501,7 @@ def recompute_lot_warnings(lots: List[Dict[str, Any]], photos_by_seq: Dict[int, 
 def group_photos_into_lots(photos: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
     Deterministic Stage 1 state machine grouping sequential non-dropped photos into Lots.
+    Never guesses: unreadable or multi-card frames break into an UNASSIGNED review bucket.
     """
     ordered = sorted(
         [p for p in photos if not p.get("dropped")],
@@ -515,6 +545,32 @@ def group_photos_into_lots(photos: Sequence[Dict[str, Any]]) -> List[Dict[str, A
                 }
                 lots.append(new_lot)
                 current_lot = new_lot
+        elif has_card:
+            # Unreadable, glared, low-confidence, or multiple-QR card: NEVER guess and NEVER absorb into prior Lot!
+            if current_lot is not None and is_unassigned_lot(current_lot):
+                current_lot["photo_seqs"].append(seq)
+            else:
+                unassigned_lid = "lot_unassigned" if not lots else f"lot_unassigned_{uuid.uuid4().hex[:8]}"
+                unassigned = {
+                    "lot_doc_id": unassigned_lid,
+                    "sort_order": len(lots),
+                    "first_seq_index": seq,
+                    "lot_number": "UNASSIGNED",
+                    "photo_seqs": [seq],
+                    "source_filenames": [],
+                    "anchor_seq": seq,
+                    "needs_boundary_review": True,
+                    "sequence_warnings": ["unreadable_lot_card"],
+                    "tentative_lot_number": "",
+                    "suggested_lot_number": "",
+                    "user_edited": False,
+                    "extraction_status": "pending",
+                    "lease_expires_at": None,
+                    "next_window_index": 0,
+                    "extraction_error": "",
+                }
+                lots.append(unassigned)
+                current_lot = unassigned
         else:
             if current_lot is None:
                 unassigned = {
@@ -631,8 +687,8 @@ def apply_lot_mutation(
         if not new_num:
             raise ValueError("new_lot_number must be 1..16 alphanumeric characters.")
         lot = lots_by_id[lid]
-        if lid == "lot_unassigned":
-            # Promote unassigned lot to a real lot ID
+        if is_unassigned_lot(lot):
+            # Promote leading OR mid-sequence unassigned lot (lot_unassigned / lot_unassigned_<uuid8>) to a real lot ID
             new_lid = f"lot_{uuid.uuid4().hex[:8]}"
             lot["lot_doc_id"] = new_lid
             invalidated.extend([lid, new_lid])

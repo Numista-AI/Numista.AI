@@ -1038,3 +1038,107 @@ def test_non_admin_paid_300_photo_capacity_zero_429(env):
         data={"seq_index": "300", "source_filename": "IMG_0300.JPG"},
     )
     assert r_301.status_code == 422
+
+
+# ── Test 7: Thermal QR Short-Circuit + Multi-QR UNASSIGNED + Gemini 4 Neon ───
+
+def test_thermal_qr_short_circuits_stage1_and_fallback_uses_gemini_4_neon_only(env, monkeypatch):
+    import qrcode
+
+    def _qr_jpeg(payloads):
+        canvas = Image.new("RGB", (900, 700), (255, 255, 255))
+        for idx, text in enumerate(payloads):
+            qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_H, box_size=6, border=4)
+            qr.add_data(text)
+            qr.make(fit=True)
+            img = qr.make_image(fill_color=(0, 0, 0), back_color=(255, 255, 255)).convert("RGB")
+            canvas.paste(img, (80 + idx * 420, 160))
+        buf = io.BytesIO()
+        canvas.save(buf, format="JPEG", quality=92)
+        return buf.getvalue()
+
+    batch_id = env.client.post(
+        "/api/v1/sd_batches",
+        json={"session_label": "Thermal QR Hybrid", "expected_photo_count": 4},
+    ).json()["batch_id"]
+
+    frames = [
+        ("IMG_0001.JPG", _qr_jpeg(["AJLOT:AJ1"])),                # seq 0: deterministic QR single
+        ("IMG_0002.JPG", _qr_jpeg(["AJLOT:AJ1", "AJLOT:AJ2"])),  # seq 1: 2-QR conflict -> UNASSIGNED
+        ("IMG_0003.JPG", _make_tiny_jpeg((200, 190, 170))),       # seq 2: non-QR handwritten card
+        ("IMG_0004.JPG", _qr_jpeg(["AJLOT:AJ3"])),                # seq 3: deterministic QR single
+    ]
+    for seq, (fn, raw_jpg) in enumerate(frames):
+        up = env.client.post(
+            f"/api/v1/sd_batches/{batch_id}/photos",
+            files={"file": (fn, raw_jpg, "image/jpeg")},
+            data={"seq_index": str(seq), "source_filename": fn},
+        )
+        assert up.status_code == 200
+
+    # Verify upload persisted deterministic QR scan results
+    owner = "collector_paid@example.com"
+    assert env.db.store[f"users/{owner}/sd_lot_batches/{batch_id}/photos/0000"]["qr_status"] == "single"
+    assert env.db.store[f"users/{owner}/sd_lot_batches/{batch_id}/photos/0000"]["qr_detected_lots"] == ["AJ1"]
+    assert env.db.store[f"users/{owner}/sd_lot_batches/{batch_id}/photos/0001"]["qr_status"] == "multiple"
+    assert env.db.store[f"users/{owner}/sd_lot_batches/{batch_id}/photos/0002"]["qr_status"] == "none"
+
+    called_models: List[str] = []
+    called_seqs: List[int] = []
+
+    class FakeNeonModels:
+        def generate_content(self, *, model: str, contents: Any, config: Any):
+            called_models.append(model)
+            # First attempt (neon) fails parse -> verify retry uses hydrogen ONLY!
+            if len(called_models) == 1:
+                return SimpleNamespace(text="BAD_JSON", usage_metadata=None)
+            for part in contents[1:]:
+                txt = getattr(part, "text", "") or ""
+                if "seq_index=" in txt:
+                    called_seqs.append(int(txt.split("seq_index=")[1].split(",")[0]))
+            return SimpleNamespace(
+                text=json.dumps(
+                    {
+                        "photos": [
+                            {
+                                "seq_index": 2,
+                                "has_lot_card": True,
+                                "detected_lot_number": "",
+                                "lot_card_confidence": 0.0,
+                                "is_blurry_or_glare": True,
+                                "photo_role": "lot_anchor_overview",
+                            }
+                        ]
+                    }
+                ),
+                usage_metadata=None,
+            )
+
+    monkeypatch.setattr(sd_routes, "genai_client", SimpleNamespace(models=FakeNeonModels()))
+
+    det = env.client.post(f"/api/v1/sd_batches/{batch_id}/detect_lots", json={"start_seq": 0, "limit": 8})
+    assert det.status_code == 200
+    assert det.json()["done"] is True
+
+    # Accuracy-first Stage 1 fallback: Neon primary + Hydrogen retry, ZERO argon, ZERO 3.5-lite
+    assert called_models == ["gemini-4-neon", "gemini-4-hydrogen"]
+    # QR-resolved photos (seq 0, 1, 3) NEVER hit Gemini!
+    assert called_seqs == [2]
+
+    # Dual rate cap only charged for the 1 non-QR photo!
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    assert env.db.store[f"_rate_limits/uid_paid_01/sd_batch_detect_photos/{today}"]["count"] == 1
+
+    # seq 1 (multi-QR) + seq 2 (blurry) isolated cleanly into mid-sequence UNASSIGNED between AJ1 and AJ3!
+    lots = det.json()["lots"]
+    assert [l["lot_number"] for l in lots] == ["AJ1", "UNASSIGNED", "AJ3"]
+    mid_id = lots[1]["lot_doc_id"]
+    assert mid_id.startswith("lot_unassigned_")
+
+    # Stage 2 extraction MUST block mid-sequence UNASSIGNED without include_unassigned
+    ext_block = env.client.post(
+        f"/api/v1/sd_batches/{batch_id}/extract_lots",
+        json={"lot_ids": [mid_id]},
+    )
+    assert ext_block.status_code == 400
+

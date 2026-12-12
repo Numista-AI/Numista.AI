@@ -36,7 +36,7 @@ import '../services/guest_seed_service.dart';
 import '../utils/numista_error_helper.dart';
 import '../utils/collection_item_labels.dart';
 import '../config/ai_config.dart';
-import '../services/lot_card_pdf_generator.dart';
+import '../widgets/lot_label_print_dialog.dart';
 import 'sd_card_lot_batch_screen.dart';
 
 /// Camera failures should tell the user they can upload a photo instead.
@@ -1465,9 +1465,9 @@ class _AddCoinsHubState extends State<AddCoinsHub> with SingleTickerProviderStat
                       width: double.infinity,
                       child: OutlinedButton.icon(
                         key: const Key('add_coins_print_lot_cards_btn'),
-                        onPressed: () => LotCardPdfGenerator.printOrSaveLotCards(),
+                        onPressed: () => LotLabelPrintDialog.show(context),
                         icon: const Icon(Icons.print_outlined, size: 18),
-                        label: const Text('Print Numbered Lot Cards (1–50)'),
+                        label: const Text('Print Lot Labels & Cards'),
                       ),
                     ),
                   ],

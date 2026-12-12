@@ -11,9 +11,11 @@ from services.sd_lot_grouping_service import (
     group_photos_into_lots,
     index_to_sub_item,
     infer_currency_type,
+    is_unassigned_lot,
     normalize_lot_number,
     parse_stage1_response,
     post_validate_extracted_items,
+    recompute_lot_warnings,
     rotated_180_number,
     sanitize_condition_grade,
     sanitize_mint_fields,
@@ -389,3 +391,64 @@ def test_csv_formula_injection_hardened_and_greysheet_stripped():
     assert "'+1" in csv_text
     assert "' =HYPERLINK" in csv_text
     assert "'-check rim" in csv_text
+
+
+def test_prefixed_lot_normalization_and_same_prefix_monotonicity():
+    # Single-letter L prefix and LB prefix MUST NOT be stripped by _LOT_PREFIX_RE!
+    assert normalize_lot_number("L1") == "L1"
+    assert normalize_lot_number("LB12") == "LB12"
+    assert normalize_lot_number("LOT AJ004") == "AJ4"
+    assert normalize_lot_number("#aj1000") == "AJ1000"
+
+    photos = [
+        _photo(0, "IMG_0001.JPG", has_card=True, lot="AJ1", conf=0.99),
+        _photo(1, "IMG_0002.JPG"),
+        _photo(2, "IMG_0003.JPG", has_card=True, lot="AJ2", conf=0.99),
+        _photo(3, "IMG_0004.JPG", has_card=True, lot="AJ4", conf=0.99),
+    ]
+    lots = group_photos_into_lots(photos)
+    assert [l["lot_number"] for l in lots] == ["AJ1", "AJ2", "AJ4"]
+    assert "skipped_lot_number" in lots[2]["sequence_warnings"]
+    assert lots[1]["sequence_warnings"] == []
+
+
+def test_mid_sequence_unassigned_sort_key_lands_between_neighbors():
+    """
+    SAG residual + GEM M1: an unreadable or 2-QR card mid-sequence MUST NOT
+    merge into the prior Lot; it opens lot_unassigned_<uuid8> sorted strictly between
+    neighbors by first_seq_index, and rename_lot re-keys it to lot_<uuid8>.
+    """
+    photos = [
+        _photo(0, "IMG_0001.JPG", has_card=True, lot="AJ1", conf=0.99),
+        _photo(1, "IMG_0002.JPG"),
+        _photo(2, "IMG_0003.JPG", has_card=True, lot="", conf=0.0),  # glared/unreadable card!
+        _photo(3, "IMG_0004.JPG"),  # item under unreadable card
+        _photo(4, "IMG_0005.JPG", has_card=True, lot="AJ3", conf=0.99),
+        _photo(5, "IMG_0006.JPG"),
+    ]
+    lots = group_photos_into_lots(photos)
+    assert [l["lot_number"] for l in lots] == ["AJ1", "UNASSIGNED", "AJ3"]
+    mid = lots[1]
+    assert mid["lot_doc_id"].startswith("lot_unassigned_")
+    assert is_unassigned_lot(mid) is True
+    assert mid["photo_seqs"] == [2, 3]
+    assert mid["sort_order"] == 1
+    assert mid["needs_boundary_review"] is True
+    assert "unreadable_lot_card" in mid["sequence_warnings"]
+
+    # GEM M1: rename_lot re-keys lot_unassigned_<uuid8> -> lot_<uuid8> and clears user_edited warnings
+    renamed_lots, _, _, inv = apply_lot_mutation(
+        lots,
+        photos,
+        "rename_lot",
+        {"lot_doc_id": mid["lot_doc_id"], "new_lot_number": "AJ2"},
+    )
+    assert [l["lot_number"] for l in renamed_lots] == ["AJ1", "AJ2", "AJ3"]
+    fixed = renamed_lots[1]
+    assert fixed["lot_doc_id"].startswith("lot_")
+    assert not fixed["lot_doc_id"].startswith("lot_unassigned_")
+    assert is_unassigned_lot(fixed) is False
+    assert fixed["needs_boundary_review"] is False
+    assert fixed["sequence_warnings"] == []
+    assert fixed["lot_doc_id"] in inv
+

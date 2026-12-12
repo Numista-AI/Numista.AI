@@ -1,10 +1,13 @@
 import 'dart:convert';
+import 'dart:io' show zlib;
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:numista_ai/config/ai_config.dart';
 import 'package:numista_ai/models/coin_model.dart';
 import 'package:numista_ai/services/backup_export_service.dart';
 import 'package:numista_ai/services/lot_card_pdf_generator.dart';
+import 'package:numista_ai/services/sd_lot_batch_service.dart';
 
 void main() {
   tearDown(() {
@@ -94,5 +97,220 @@ void main() {
     // Verify brand neutrality (zero "Numista" text inside raw PDF content)
     final ascii = latin1.decode(bytes, allowInvalid: true).toLowerCase();
     expect(ascii.contains('numista'), isFalse);
+  });
+
+  String extractPdfStreamsOnly(Uint8List bytes) {
+    final buf = StringBuffer();
+    final streamToken = ascii.encode('stream');
+    final endToken = ascii.encode('endstream');
+    final tjRegex = RegExp(r'\[\(([^)]*)\)\]TJ');
+    var idx = 0;
+    while (idx < bytes.length - streamToken.length) {
+      var found = -1;
+      for (var i = idx; i <= bytes.length - streamToken.length; i++) {
+        var match = true;
+        for (var j = 0; j < streamToken.length; j++) {
+          if (bytes[i + j] != streamToken[j]) {
+            match = false;
+            break;
+          }
+        }
+        if (match) {
+          found = i + streamToken.length;
+          break;
+        }
+      }
+      if (found == -1) break;
+      if (found < bytes.length && bytes[found] == 13) found++;
+      if (found < bytes.length && bytes[found] == 10) found++;
+      var end = -1;
+      for (var i = found; i <= bytes.length - endToken.length; i++) {
+        var match = true;
+        for (var j = 0; j < endToken.length; j++) {
+          if (bytes[i + j] != endToken[j]) {
+            match = false;
+            break;
+          }
+        }
+        if (match) {
+          end = i;
+          break;
+        }
+      }
+      if (end == -1) break;
+      try {
+        final rawSlice = bytes.sublist(found, end);
+        final decoded = latin1.decode(zlib.decode(rawSlice), allowInvalid: true);
+        final words = <String>[
+          for (final m in tjRegex.allMatches(decoded)) m.group(1) ?? '',
+        ];
+        if (words.isNotEmpty) {
+          buf.write('\n');
+          buf.write(words.join(' '));
+        } else {
+          buf.write('\n');
+          buf.write(decoded);
+        }
+      } catch (_) {
+        // Non-zlib stream
+      }
+      idx = end + endToken.length;
+    }
+    return buf.toString();
+  }
+
+  String extractAllPdfText(Uint8List bytes) =>
+      '${latin1.decode(bytes, allowInvalid: true)}\n${extractPdfStreamsOnly(bytes)}';
+
+  test('Thermal 1.25x2.25 roll PDFs use exact 162x90 / 90x162 MediaBox, AJsCollections.Ai, and zero Numista',
+      () async {
+    final landscapeBytes = await LotCardPdfGenerator.buildThermalRoll125x225Pdf(
+      LotLabelOptions(
+        format: LotLabelFormat.thermal125x225,
+        prefix: 'AJ',
+        startNumber: 6,
+        endNumber: 9,
+        mmYy: '12/26',
+      ),
+    );
+    final landscapeAll = extractAllPdfText(landscapeBytes);
+    expect(landscapeAll, contains('/MediaBox[0 0 162 90]'));
+    expect(landscapeAll, contains('/Count 4'));
+    expect(landscapeAll, contains('AJsCollections.Ai'));
+    expect(landscapeAll, contains('AJ6'));
+    expect(landscapeAll, contains('12/26'));
+    expect(landscapeAll.toLowerCase(), isNot(contains('numista')));
+
+    final portraitBytes = await LotCardPdfGenerator.buildThermalRoll125x225Pdf(
+      LotLabelOptions(
+        format: LotLabelFormat.thermal125x225,
+        prefix: 'EST',
+        startNumber: 42,
+        endNumber: 42,
+        rotate90ForNarrowRoll: true,
+        mmYy: '12/26',
+      ),
+    );
+    final portraitAll = extractAllPdfText(portraitBytes);
+    expect(portraitAll, contains('/MediaBox[0 0 90 162]'));
+    expect(portraitAll, contains('/Count 1'));
+    expect(portraitAll, contains('AJsCollections.Ai'));
+    expect(portraitAll.toLowerCase(), isNot(contains('numista')));
+  });
+
+  test('Thermal AJ1-AJ1000 full range builds 1000 roll pages and 250 4x6 pages with exact MediaBox',
+      () async {
+    final roll1000 = await LotCardPdfGenerator.buildThermalRoll125x225Pdf(
+      const LotLabelOptions(
+        format: LotLabelFormat.thermal125x225,
+        prefix: 'AJ',
+        startNumber: 1,
+        endNumber: 1000,
+        mmYy: '12/26',
+      ),
+    );
+    final rollRaw = latin1.decode(roll1000, allowInvalid: true);
+    expect(rollRaw, contains('/Count 1000'));
+    expect(rollRaw, contains('/MediaBox[0 0 162 90]'));
+    expect(rollRaw.toLowerCase(), isNot(contains('numista')));
+
+    final sheet4x6 = await LotCardPdfGenerator.buildThermalSheet4x6Pdf(
+      const LotLabelOptions(
+        format: LotLabelFormat.thermal4x6,
+        prefix: 'AJ',
+        startNumber: 1,
+        endNumber: 1000,
+        mmYy: '12/26',
+      ),
+    );
+    final sheetRaw = latin1.decode(sheet4x6, allowInvalid: true);
+    expect(sheetRaw, contains('/Count 250'));
+    expect(sheetRaw, contains('/MediaBox[0 0 288 432]'));
+    expect(sheetRaw.toLowerCase(), isNot(contains('numista')));
+
+    // Spot check 4x6 decoded text streams on a small batch
+    final smallSheet = await LotCardPdfGenerator.buildThermalSheet4x6Pdf(
+      const LotLabelOptions(
+        format: LotLabelFormat.thermal4x6,
+        prefix: 'AJ',
+        startNumber: 1,
+        endNumber: 4,
+        mmYy: '12/26',
+      ),
+    );
+    final smallSheetText = extractAllPdfText(smallSheet);
+    expect(smallSheetText, contains('AJsCollections.Ai'));
+    expect(smallSheetText, contains('LOT AJ1'));
+    expect(smallSheetText, contains('AJLOT:AJ1'));
+    expect(smallSheetText, contains('KEEP IN BAG'));
+    expect(smallSheetText.toLowerCase(), isNot(contains('numista')));
+  });
+
+  test('Step 4 4x6 Box Summary Label enforces AJBATCH:<id> privacy (no URLs, no PII, no dollars) and 16-row overflow',
+      () async {
+    final lots = [
+      const SdLotGroup(
+        lotDocId: 'lot_aj1',
+        sortOrder: 0,
+        firstSeqIndex: 0,
+        lotNumber: 'AJ1',
+        photoSeqs: [0, 1],
+        sourceFilenames: ['IMG_0001.JPG', 'IMG_0002.JPG'],
+        anchorSeq: 0,
+        needsBoundaryReview: false,
+        sequenceWarnings: [],
+      ),
+      const SdLotGroup(
+        lotDocId: 'lot_aj2',
+        sortOrder: 1,
+        firstSeqIndex: 2,
+        lotNumber: 'AJ2',
+        photoSeqs: [2],
+        sourceFilenames: ['IMG_0003.JPG'],
+        anchorSeq: 2,
+        needsBoundaryReview: false,
+        sequenceWarnings: [],
+      ),
+    ];
+    final items = List<SdBatchItem>.generate(
+      18,
+      (idx) => SdBatchItem(
+        id: 'itm_$idx',
+        sdBatchId: 'sdb_priv_01',
+        lotDocId: idx == 0 ? 'lot_aj1' : 'lot_aj2',
+        lotNumber: idx == 0 ? 'AJ1' : 'AJ2',
+        lotSubItem: 'a',
+        lotItemId: idx == 0 ? 'AJ1a' : 'AJ2_$idx',
+        sourceFilenames: const ['IMG_0001.JPG'],
+        category: idx.isEven ? 'coin' : 'currency',
+        itemType: idx.isEven ? 'coin' : 'paper_currency',
+        title: '1921-S Morgan Silver Dollar #$idx',
+      ),
+    );
+
+    final summaryBytes = await LotCardPdfGenerator.buildBatchSummary4x6Pdf(
+      batchId: 'sdb_priv_01',
+      sessionLabel: 'owner@example.com Safe Box',
+      locationLabel: 'Estate Vault Shelf B',
+      lots: lots,
+      items: items,
+      printedAt: DateTime(2026, 12, 12),
+    );
+    final summaryRaw = latin1.decode(summaryBytes, allowInvalid: true);
+    final summaryStreams = extractPdfStreamsOnly(summaryBytes);
+    expect(summaryRaw, contains('/MediaBox[0 0 288 432]'));
+    expect(summaryRaw.toLowerCase(), isNot(contains('numista')));
+    expect(summaryRaw, isNot(contains('owner@example.com')));
+    expect(summaryStreams, contains('AJsCollections.Ai | SD Card Lot Summary'));
+    expect(summaryStreams, contains('LOTS AJ1-AJ2'));
+    expect(summaryStreams, contains('LOC: Estate Vault Shelf B'));
+    expect(summaryStreams, contains('+ 3 more items -- see CSV/JSON backup'));
+    expect(summaryStreams, contains('AJBATCH:sdb_priv_01'));
+    // Strict zero-leak privacy invariants inside rendered PDF content streams
+    expect(summaryStreams.toLowerCase(), isNot(contains('numista')));
+    expect(summaryStreams.toLowerCase(), isNot(contains('https://')));
+    expect(summaryStreams.toLowerCase(), isNot(contains('http://')));
+    expect(summaryStreams, isNot(contains('owner@example.com')));
+    expect(summaryStreams, isNot(contains(r'$')));
   });
 }
