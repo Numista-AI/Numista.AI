@@ -18,9 +18,14 @@ import io
 import re
 from typing import Any, Dict, List, Optional
 
-import cv2
 import numpy as np
 from PIL import Image
+
+
+def _load_cv2():
+    import cv2
+
+    return cv2
 
 AJLOT_QR_RE = re.compile(r"^AJLOT:([A-Z]{0,4})([1-9]\d{0,3})$")
 RESERVED_LOT_PREFIXES = frozenset({"LOT", "NO"})
@@ -44,7 +49,7 @@ def parse_ajlot_qr_payload(raw: Any) -> Optional[str]:
     return f"{prefix}{int(num_str)}"
 
 
-def _detect_valid_ajlots(detector: cv2.QRCodeDetector, gray_img: np.ndarray) -> List[str]:
+def _detect_valid_ajlots(cv2_mod: Any, detector: Any, gray_img: np.ndarray) -> List[str]:
     lots: List[str] = []
     seen: set[str] = set()
     try:
@@ -74,7 +79,7 @@ def _detect_valid_ajlots(detector: cv2.QRCodeDetector, gray_img: np.ndarray) -> 
                         crop = gray_img[cy0:cy1, cx0:cx1]
                         raw_text, _, _ = detector.detectAndDecode(crop)
                         if not raw_text:
-                            up = cv2.resize(crop, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+                            up = cv2_mod.resize(crop, None, fx=2.0, fy=2.0, interpolation=cv2_mod.INTER_CUBIC)
                             raw_text, _, _ = detector.detectAndDecode(up)
                 except Exception:
                     raw_text = ""
@@ -111,19 +116,20 @@ def decode_ajlot_qr_from_rgb(rgb_img: Image.Image) -> Dict[str, Any]:
     Open-safe: never raises so uploads are never blocked by decoder issues.
     """
     try:
+        cv2 = _load_cv2()
         rgb = rgb_img.convert("RGB") if rgb_img.mode != "RGB" else rgb_img
         gray = cv2.cvtColor(np.asarray(rgb), cv2.COLOR_RGB2GRAY)
         detector = cv2.QRCodeDetector()
 
-        lots = _detect_valid_ajlots(detector, gray)
+        lots = _detect_valid_ajlots(cv2, detector, gray)
         if not lots:
             clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
             enhanced = clahe.apply(gray)
             sharpened = cv2.filter2D(enhanced, -1, _SHARPEN_KERNEL)
-            lots = _detect_valid_ajlots(detector, sharpened)
+            lots = _detect_valid_ajlots(cv2, detector, sharpened)
         if not lots:
             _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
-            lots = _detect_valid_ajlots(detector, binary)
+            lots = _detect_valid_ajlots(cv2, detector, binary)
 
         if len(lots) == 1:
             return {
