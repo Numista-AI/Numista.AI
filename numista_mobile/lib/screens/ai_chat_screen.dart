@@ -35,8 +35,8 @@ import '../constants.dart';
 //  • Large readable text (≥ 15px) with warm, patient tone
 // ══════════════════════════════════════════════════════════════════════════════
 
-/// Extracts a user-friendly message for HTTP 429 responses instead of generic error text.
-String formatChatErrorResponse(int statusCode, String body) {
+/// Extracts a user-friendly message for HTTP 429/422 responses instead of generic error text.
+String formatChatErrorResponse(int statusCode, String body, {bool isSignedOut = false}) {
   if (statusCode == 429) {
     try {
       final decoded = jsonDecode(body);
@@ -53,9 +53,41 @@ String formatChatErrorResponse(int statusCode, String body) {
     } catch (_) {
       // Fall through to default 429 message if body is not valid JSON
     }
-    return 'Daily Morgan limit reached. Please try again tomorrow.';
+    return isSignedOut
+        ? 'You\'ve used today\'s free value previews. Free previews reset each day — sign in free to keep checking coins.'
+        : 'Daily Morgan web lookup limit reached. Please try again tomorrow.';
+  }
+  if (statusCode == 422) {
+    return 'I had trouble reading that question — please try typing the coin\'s year and name again (for example: 1949-D Franklin Half Dollar).';
   }
   return 'Error $statusCode: please try again.';
+}
+
+/// Formats a coin display title without leaving a leading "-MINT" when year is unknown.
+String formatCoinDisplayTitle({
+  dynamic year,
+  dynamic mintMark,
+  dynamic denomination,
+  dynamic series,
+}) {
+  String clean(dynamic v) {
+    final s = (v ?? '').toString().trim();
+    final low = s.toLowerCase();
+    if (s.isEmpty || low == 'unknown' || low == 'none' || low == 'n/a' || low == 'null') {
+      return '';
+    }
+    return s;
+  }
+
+  final yr = clean(year);
+  final mm = clean(mintMark);
+  final denom = clean(denomination);
+  final ser = clean(series);
+  final mainNoun = denom.isNotEmpty ? denom : (ser.isNotEmpty ? ser : 'Coin');
+  if (yr.isNotEmpty && mm.isNotEmpty) return '$yr-$mm $mainNoun';
+  if (yr.isNotEmpty) return '$yr $mainNoun';
+  if (mm.isNotEmpty) return '$mainNoun ($mm mint)';
+  return mainNoun;
 }
 
 /// Parses inline **bold** and *italic* markdown into TextSpans so raw asterisks never leak (AI-2).
@@ -483,10 +515,12 @@ class _AiChatScreenState extends State<AiChatScreen> {
     }
   }
 
-  /// Sanitizes recent chat messages for backend POSTs: keeps at most 6 entries
+  /// Sanitizes recent chat messages for backend POSTs: keeps at most [maxEntries] entries
   /// with ONLY role, content, and optional compact coin_context (NEVER photo_bytes).
-  List<Map<String, dynamic>> _buildSanitizedHistory() {
-    final slice = _messages.length > 6 ? _messages.sublist(_messages.length - 6) : _messages;
+  List<Map<String, dynamic>> _buildSanitizedHistory({int maxEntries = 6}) {
+    final slice = _messages.length > maxEntries
+        ? _messages.sublist(_messages.length - maxEntries)
+        : _messages;
     return slice
         .where((m) => m['is_loading'] != true)
         .map((m) => <String, dynamic>{
@@ -549,9 +583,11 @@ class _AiChatScreenState extends State<AiChatScreen> {
             contentType: MediaType('image', mimeSub),
           ),
         ],
-        timeout: const Duration(seconds: 90),
+        timeout: const Duration(seconds: 50),
       );
-      final responseBody = await streamedResponse.stream.bytesToString();
+      final responseBody = await streamedResponse.stream
+          .bytesToString()
+          .timeout(const Duration(seconds: 20));
       if (!mounted) return;
 
       if (streamedResponse.statusCode != 200) {
@@ -560,7 +596,11 @@ class _AiChatScreenState extends State<AiChatScreen> {
           _messages.removeWhere((m) => m['is_loading'] == true);
           _messages.add({
             'role': 'assistant',
-            'content': formatChatErrorResponse(streamedResponse.statusCode, responseBody),
+            'content': formatChatErrorResponse(
+              streamedResponse.statusCode,
+              responseBody,
+              isSignedOut: isSignedOut,
+            ),
             if (isSignedOut) 'is_signed_out_preview': true,
           });
         });
@@ -595,7 +635,13 @@ class _AiChatScreenState extends State<AiChatScreen> {
             morganText = 'I couldn\'t make out any coins in that photo. Could you try a clearer image?';
           } else if (coinCount == 1) {
             final coin = data['coins'][0];
-            morganText = 'I found one coin — a ${coin["year"]}${coin["mint_mark"]?.isNotEmpty == true ? "-${coin["mint_mark"]}" : ""} ${coin["denomination"]}. Would you like to add it to your collection?';
+            final coinTitle = formatCoinDisplayTitle(
+              year: coin["year"],
+              mintMark: coin["mint_mark"],
+              denomination: coin["denomination"],
+              series: coin["program_series"],
+            );
+            morganText = 'I found one coin — a $coinTitle. Would you like to add it to your collection?';
           } else if (grouped) {
             morganText = 'I found $coinCount coins in your photo! They look like they\'re together in one holder.\n\nSave as "$groupName"?';
           } else {
@@ -675,8 +721,8 @@ class _AiChatScreenState extends State<AiChatScreen> {
     _controller.clear();
     _scrollToBottom();
 
-    final sanitizedHistory = _buildSanitizedHistory();
     final bool isSignedOut = _isSignedOutMode;
+    final sanitizedHistory = _buildSanitizedHistory(maxEntries: isSignedOut ? 4 : 6);
 
     if (!isSignedOut) {
       String? idToken;
@@ -726,6 +772,7 @@ class _AiChatScreenState extends State<AiChatScreen> {
             'query': effectiveQuery,
             'chat_history': sanitizedHistory,
           }),
+          timeout: const Duration(seconds: 45),
         );
       } else {
         response = await HttpAuthClient.post(
@@ -740,6 +787,7 @@ class _AiChatScreenState extends State<AiChatScreen> {
             if (widget.initialNacCode != null && widget.initialNacCode!.isNotEmpty)
               'nac_code':          widget.initialNacCode,
           }),
+          timeout: const Duration(seconds: 45),
         );
 
         if (response.statusCode == 404 || response.statusCode == 501) {
@@ -850,7 +898,11 @@ class _AiChatScreenState extends State<AiChatScreen> {
         }
       } else {
         restoreInputIfRequested();
-        replyText = formatChatErrorResponse(response.statusCode, response.body);
+        replyText = formatChatErrorResponse(
+          response.statusCode,
+          response.body,
+          isSignedOut: isSignedOut,
+        );
       }
 
       final aiMsg = {
@@ -1511,7 +1563,7 @@ class _AiChatScreenState extends State<AiChatScreen> {
               SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Added to Binder: $year${mint.isNotEmpty ? "-$mint" : ""} $denom',
+                  'Added to Binder: ${formatCoinDisplayTitle(year: year, mintMark: mint, denomination: denom)}',
                   style: TextStyle(
                       color: _textPrimary, fontWeight: FontWeight.bold, fontSize: 13),
                 ),
@@ -2424,7 +2476,13 @@ class _AiChatScreenState extends State<AiChatScreen> {
               if (strike.isNotEmpty && strike.toLowerCase() != 'business strike') strike,
               if (privy.isNotEmpty) 'Privy: $privy',
             ].join(', ');
-            final label = '• $yr${mm.isNotEmpty ? '-$mm' : ''} $denom'
+            final title = formatCoinDisplayTitle(
+              year: yr,
+              mintMark: mm,
+              denomination: denom,
+              series: series,
+            );
+            final label = '• $title'
                 '${design.isNotEmpty ? ' ($design)' : ''}'
                 '${extras.isNotEmpty ? ' [$extras]' : ''}';
             return Padding(

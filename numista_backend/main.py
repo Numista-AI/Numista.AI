@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, model_validator
 from typing import List, Optional, Dict, Any
+import asyncio
 import os
 import io
 import math
@@ -6213,7 +6214,8 @@ Return ONLY valid JSON — no markdown fences, no commentary:
         text_part = genai_types.Part.from_text(text=prompt_with_msg)
 
         try:
-            response, _, model_fallback_disclosure = call_neon_with_hydrogen_fallback(
+            response, _, model_fallback_disclosure = await asyncio.to_thread(
+                call_neon_with_hydrogen_fallback,
                 genai_client,
                 [image_part, text_part],
                 db_client=db,
@@ -6221,6 +6223,8 @@ Return ONLY valid JSON — no markdown fences, no commentary:
                 thinking_level="low",
                 response_mime_type="application/json",
                 max_output_tokens=16384,
+                timeout_seconds=22.0,
+                fallback_timeout_seconds=18.0,
             )
         except AISpendStopError as sse:
             return JSONResponse(
@@ -6232,6 +6236,20 @@ Return ONLY valid JSON — no markdown fences, no commentary:
                     "coin_count": 0,
                     "valuations": [],
                     "morgan_reply": sse.message,
+                    "original_photo_gcs_path": gcs_path,
+                    "original_photo_url": gcs_url,
+                },
+            )
+        except TimeoutError:
+            return JSONResponse(
+                status_code=200,
+                headers=cors_headers,
+                content={
+                    "error": "vision_timeout",
+                    "coins": [],
+                    "coin_count": 0,
+                    "valuations": [],
+                    "morgan_reply": "That photo took too long to scan. Please try again with a clear, well-lit photo.",
                     "original_photo_gcs_path": gcs_path,
                     "original_photo_url": gcs_url,
                 },
@@ -6260,7 +6278,8 @@ Return ONLY valid JSON — no markdown fences, no commentary:
         if coins_found:
             try:
                 _enforce_valuation_rate_cap(_user)
-                payloads, morgan_reply, summary_ctx = value_identified_coins(
+                payloads, morgan_reply, summary_ctx = await asyncio.to_thread(
+                    value_identified_coins,
                     coins_found,
                     user_message=user_message,
                     db_client=db,
