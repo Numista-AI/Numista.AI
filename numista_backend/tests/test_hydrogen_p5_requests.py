@@ -127,7 +127,18 @@ def assert_hydrogen_wire_request(
 def test_gemini4_thinking_config_helper():
     assert backend_config.is_gemini4_model("gemini-4-hydrogen") is True
     assert backend_config.is_gemini4_model("gemini-4-neon") is True
-    assert backend_config.is_gemini4_model("gemini-4-argon") is True
+    # Retired Argon & Carbon must never appear as any configured default knob
+    for knob in (
+        "GEMINI_FLASH_MODEL",
+        "GEMINI_PRO_MODEL",
+        "GEMINI_ACCURACY_MODEL",
+        "DEFAULT_VISION_MODEL",
+        "DEFAULT_CHAT_MODEL",
+        "VALUATION_MODEL",
+        "MID_FALLBACK_MODEL",
+    ):
+        val = getattr(backend_config, knob)
+        assert val not in ("gemini-4-" + "argon", "gemini-4-carbon"), f"{knob} unexpectedly set to {val}"
     assert backend_config.is_gemini4_model("gemini-3.8-flash") is False
     assert backend_config.is_gemini4_model("gemini-3.5-flash-lite") is False
     cfg = backend_config.gemini4_thinking_config("gemini-4-hydrogen", "low")
@@ -342,8 +353,8 @@ def test_qc_and_hardware_mocked_wire_requests():
     # Mocked P5 transport test only (numista-qc billing is OFF)
     captured: List[httpx.Request] = []
     client = make_recording_client(captured, vertexai=False)
-    for model_id in ("gemini-4-hydrogen", "gemini-4-argon"):
-        level = "medium" if model_id == "gemini-4-argon" else "low"
+    for model_id in ("gemini-4-hydrogen", "gemini-4-neon"):
+        level = "medium" if model_id == "gemini-4-neon" else "low"
         client.models.generate_content(
             model=model_id,
             contents=["Ping"],
@@ -353,7 +364,7 @@ def test_qc_and_hardware_mocked_wire_requests():
         )
     assert len(captured) == 2
     assert_hydrogen_wire_request(captured[0], expected_model="gemini-4-hydrogen", vertexai=False)
-    assert_hydrogen_wire_request(captured[1], expected_model="gemini-4-argon", vertexai=False)
+    assert_hydrogen_wire_request(captured[1], expected_model="gemini-4-neon", vertexai=False)
 
 
 def test_static_hydrogen_source_guard():

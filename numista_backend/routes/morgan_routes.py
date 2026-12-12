@@ -24,7 +24,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 from google.cloud import firestore
 
-from config import DEFAULT_CHAT_MODEL, gemini4_thinking_config, generate_with_fallback
+from config import DEFAULT_CHAT_MODEL, extract_fallback_meta, gemini4_thinking_config, generate_with_fallback
 from routes.deps import (
     db,
     get_current_user,
@@ -46,6 +46,7 @@ from services.gemini_spend_guard import (
     check_ai_spend_allowed,
 )
 from services.greysheet_service import parse_sheldon_grade
+from services.morgan_persona import build_morgan_system_prompt
 from services.morgan_valuation_service import (
     CoinValueQuery,
     ValueAnswerPayload,
@@ -628,6 +629,10 @@ def execute_morgan_web_lookup(
         [DEFAULT_CHAT_MODEL],
         contents=[genai_types.Part.from_text(text=prompt)],
         feature="chat",
+        surface="chat",
+        timeout_seconds=20.0,
+        chain_deadline_seconds=35.0,
+        db_client=db,
         config=genai_types.GenerateContentConfig(
             tools=[genai_types.Tool(google_search=genai_types.GoogleSearch())],
             thinking_config=gemini4_thinking_config(DEFAULT_CHAT_MODEL, "low"),
@@ -1224,7 +1229,6 @@ def _extract_coin_query_via_neon(
             route=route,
             thinking_level="low",
             response_mime_type="application/json",
-            temperature=0.0,
             max_output_tokens=1024,
             prefer_fast_model=prefer_fast_model,
             timeout_seconds=timeout_seconds,
@@ -1607,21 +1611,21 @@ async def api_morgan_copilot(
     if not reply_text:
         if genai_client is None:
             reply_text = (
-                "I can help guide you step by step—let me know which screen or coin you'd like to work on."
+                "Glad you stopped by — I'm right here to walk you through things step by step. "
+                "Let me know which screen or coin you'd like to work on."
             )
         else:
             model_used = DEFAULT_CHAT_MODEL
             safe_ctx = wrap_user_data(payload.collection_context or "")
-            system_instruction = (
-                "You are Morgan, a patient, plain-English numismatic Co-Pilot inside Numista.AI. "
-                "When referring to a coin without a stamped mint mark, display 'NMM (P)' for confirmed "
-                "Philadelphia strikes (or 'NMM (W)', 'NMM (S)', etc. only when confirmed by source data, "
-                "and 'NMM' alone if unknown — never guess). "
+            copilot_schema_rules = (
                 "Respond with JSON: {\"response\": str, \"actions\": list}. "
                 "Never suggest more than 3 actions. Never invent coin prices or dollar estimates; "
                 "only quote prices provided by server valuation tools. Allowed actions: "
                 f"{[a.value for a in MorganAllowedActionId]}. "
                 f"Allowed routes: {[r.value for r in MorganAllowedRoute]}."
+            )
+            system_instruction = build_morgan_system_prompt(
+                extra_instructions=copilot_schema_rules,
             )
             prompt_text = (
                 f"{system_instruction}\n\n"
@@ -1644,15 +1648,30 @@ async def api_morgan_copilot(
                     tier_used = 1
                     use_vision = False
 
-            resp = generate_with_fallback(
-                genai_client,
-                [DEFAULT_CHAT_MODEL],
-                contents=contents,
-                feature="chat",
-                config=genai_types.GenerateContentConfig(
-                    thinking_config=gemini4_thinking_config(DEFAULT_CHAT_MODEL, "low"),
-                ),
-            )
+            try:
+                resp = await asyncio.to_thread(
+                    generate_with_fallback,
+                    genai_client,
+                    [DEFAULT_CHAT_MODEL],
+                    contents=contents,
+                    feature="chat",
+                    surface="chat",
+                    timeout_seconds=20.0,
+                    chain_deadline_seconds=35.0,
+                    db_client=db,
+                    config=genai_types.GenerateContentConfig(
+                        thinking_config=gemini4_thinking_config(DEFAULT_CHAT_MODEL, "low"),
+                    ),
+                )
+            except AISpendStopError as sse:
+                return MorganCopilotResponse(
+                    status="spend_stopped",
+                    response=sse.message,
+                    tokens_billed=0,
+                )
+            fb_meta = extract_fallback_meta(resp)
+            if fb_meta.get("model_fallback_used") and not fallback_disc_out:
+                fallback_disc_out = fb_meta.get("fallback_notice")
             usage = getattr(resp, "usage_metadata", None)
             input_tokens = int(getattr(usage, "prompt_token_count", 0) or 0)
             output_tokens = int(getattr(usage, "candidates_token_count", 0) or 0)
@@ -1957,7 +1976,6 @@ async def api_public_morgan_photo_value_preview(
             route="/api/public/morgan/photo_value_preview",
             thinking_level="low",
             response_mime_type="application/json",
-            temperature=0.1,
             max_output_tokens=4096,
             timeout_seconds=PUBLIC_PHOTO_NEON_TIMEOUT_SECONDS,
             fallback_timeout_seconds=PUBLIC_PHOTO_FALLBACK_TIMEOUT_SECONDS,

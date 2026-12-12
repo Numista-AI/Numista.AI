@@ -61,5 +61,14 @@ void main() {
       expect(rollbackJson['topP'], isNull);
       expect(rollbackJson['topK'], isNull);
     });
+
+    test('D11 modelFallbackUserNotice is plain English with zero technical model names', () {
+      const notice = AiConfig.modelFallbackUserNotice;
+      expect(notice, contains('backup helper'));
+      final lower = notice.toLowerCase();
+      for (final forbidden in ['neon', 'hydrogen', 'carbon', 'argon', 'gemini', 'lite']) {
+        expect(lower.contains(forbidden), isFalse, reason: 'Unexpected jargon: $forbidden');
+      }
+    });
   });
 }

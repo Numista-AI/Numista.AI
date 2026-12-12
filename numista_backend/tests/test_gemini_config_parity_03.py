@@ -63,3 +63,33 @@ def test_check_gemini_model_updates_fails_closed_on_empty_pdf(monkeypatch, tmp_p
     assert "GEMINI_IMAGE_PRO_MODEL" in script_text
     assert "GEMINI_EMBEDDING_MODEL" in script_text
     assert "INGESTION_CLASSIFIER_MODEL" in script_text
+
+
+def test_mr_t6_three_hydrogen_primaries_and_neon_location_guard() -> None:
+    """MR-T6: Only the 3 non-numismatic jobs keep Hydrogen primary; accuracy/pro/chat/vision/valuation are Neon."""
+    assert backend_config.GEMINI_ACCURACY_MODEL == "gemini-4-neon"
+    assert backend_config.GEMINI_PRO_MODEL == "gemini-4-neon"
+    assert backend_config.DEFAULT_VISION_MODEL == "gemini-4-neon"
+    assert backend_config.DEFAULT_CHAT_MODEL == "gemini-4-neon"
+    assert backend_config.VALUATION_MODEL == "gemini-4-neon"
+    assert backend_config.GEMINI_FLASH_MODEL == "gemini-4-hydrogen"
+    assert backend_config.MID_FALLBACK_MODEL == "gemini-4-hydrogen"
+    assert backend_config.GEMINI_LOCATION == "global"
+
+    with pytest.raises(ValueError, match="us-central1"):
+        backend_config.assert_neon_location("us-central1")
+    assert backend_config.assert_neon_location("global") == "global"
+
+    # 1. eBay/EPN search rewrite uses GEMINI_FLASH_MODEL
+    main_text = (BACKEND_ROOT / "main.py").read_text(encoding="utf-8")
+    assert "model=GEMINI_FLASH_MODEL" in main_text
+    # 2. Feedback callable extraction uses MODEL_FLASH
+    fb_route = (BACKEND_ROOT / "routes" / "feedback_callable_route.py").read_text(encoding="utf-8")
+    assert "[MODEL_FLASH]" in fb_route
+    # 3. Cloud Function feedbackIntelligence.js uses GEMINI_FLASH_MODEL / gemini-4-hydrogen
+    fb_js = (BACKEND_ROOT / "functions" / "feedbackIntelligence.js").read_text(encoding="utf-8")
+    assert "gemini-4-hydrogen" in fb_js
+    # Morgan Analytics moved OFF MODEL_FLASH onto DEFAULT_CHAT_MODEL (D2)
+    analytics_text = (BACKEND_ROOT / "routes" / "analytics_routes.py").read_text(encoding="utf-8")
+    assert "MODEL_FLASH" not in analytics_text
+    assert "DEFAULT_CHAT_MODEL" in analytics_text
