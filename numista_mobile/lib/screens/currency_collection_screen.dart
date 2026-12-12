@@ -996,7 +996,7 @@ class NoteDetailDialog extends StatelessWidget {
 
   Widget _imageBox(BuildContext ctx, String url, String label, Color color, String denom) {
     if (url.isNotEmpty) {
-      return _renderImageBoxContent(ctx, url, label, color, denom, null);
+      return Expanded(child: _renderImageBoxContent(ctx, url, label, color, denom, null));
     }
 
     final catalogKey = _deriveCatalogKey(note, label);

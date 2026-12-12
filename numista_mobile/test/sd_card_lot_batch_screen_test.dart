@@ -5,10 +5,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:numista_ai/screens/currency_collection_screen.dart';
 import 'package:numista_ai/screens/sd_card_lot_batch_screen.dart';
 import 'package:numista_ai/services/http_auth_client.dart';
 import 'package:numista_ai/services/sd_lot_batch_service.dart';
+import 'package:numista_ai/services/signed_photo_url_service.dart';
 import 'package:numista_ai/utils/sd_folder_picker.dart';
+import 'package:numista_ai/widgets/signed_storage_image.dart';
 
 // Valid 1x1 transparent PNG base64 for synthetic data:image visual-compare test
 const String _kTinyPngDataUri =
@@ -346,5 +349,70 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Saved 3 new item(s) cleanly!'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'NoteDetailDialog lays out gs:// Obverse SignedStorageImage and Reverse side-by-side with finite width (P28 B5)',
+      (tester) async {
+    SignedPhotoUrlService.resetForTest();
+    addTearDown(SignedPhotoUrlService.resetForTest);
+
+    const gsUrl =
+        'gs://numista-uploads-studio-9101802118-8c9a8/users/test@example.com/sd_batches/sdb_1/display/0003_IMG_0004.jpg';
+
+    HttpAuthClient.httpClientOverride = MockClient((req) async {
+      if (req.url.path.endsWith('/api/v1/photos/signed_url')) {
+        return http.Response(
+          jsonEncode({
+            'signed_urls': {gsUrl: 'https://example.invalid/signed.jpg'},
+          }),
+          200,
+        );
+      }
+      return http.Response('{}', 200);
+    });
+
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: NoteDetailDialog(
+            note: <String, dynamic>{
+              'Description': '\$1 Federal Reserve Note (San Francisco District S)',
+              'currency_type': 'federal_reserve_note',
+              'Condition': 'Ungraded / Raw',
+              'Country': 'United States',
+              'image_url_obverse': gsUrl,
+              'image_url_reverse': '',
+              'source_file': 'IMG_0003.JPG',
+            },
+            typeLabel: 'Federal Reserve Note',
+            typeColor: Color(0xFF059669),
+            denomination: '\$1',
+            kBg: Colors.white,
+            kSurface: Color(0xFFF8FAFC),
+            kBorder: Color(0xFFE2E8F0),
+            kText: Color(0xFF0F172A),
+            kSubtext: Color(0xFF64748B),
+            kAccent: Color(0xFF2563EB),
+            kGreen: Color(0xFF059669),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Obverse'), findsOneWidget);
+    expect(find.text('Reverse'), findsOneWidget);
+    final imgFinder = find.byType(SignedStorageImage);
+    expect(imgFinder, findsOneWidget);
+    final imgSize = tester.getSize(imgFinder);
+    expect(imgSize.width, greaterThan(100));
+    expect(imgSize.height, inInclusiveRange(86, 90));
   });
 }
