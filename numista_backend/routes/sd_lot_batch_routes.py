@@ -995,7 +995,10 @@ def list_sd_batches(
                 "location_label": data.get("location_label") or "",
                 "status": data.get("status") or "uploading",
                 "expected_photo_count": int(data.get("expected_photo_count") or 0),
-                "uploaded_photo_count": int(data.get("uploaded_photo_count") or 0),
+                "uploaded_photo_count": max(
+                    int(data.get("uploaded_photo_count") or 0),
+                    int(data.get("detected_photo_count") or 0),
+                ),
                 "lot_count": int(data.get("lot_count") or 0),
                 "extracted_item_count": int(data.get("extracted_item_count") or 0),
                 "committed_item_count": int(data.get("committed_item_count") or 0),
@@ -1249,9 +1252,10 @@ async def upload_sd_batch_photo(
         "quality_note": "",
     }
     photo_ref.set(photo_record)
+    actual_uploaded = sum(1 for _ in batch_ref.collection("photos").stream())
     batch_ref.set(
         {
-            "uploaded_photo_count": len(existing_photos) + 1,
+            "uploaded_photo_count": actual_uploaded,
             "updated_at": firestore.SERVER_TIMESTAMP,
             "updated_at_iso": datetime.now(timezone.utc).isoformat(),
         },
@@ -1502,6 +1506,7 @@ def detect_sd_batch_lots(
     warnings_count = sum(1 for l in lots_out if l.get("needs_boundary_review"))
     batch_ref.set(
         {
+            "uploaded_photo_count": len(all_photos),
             "detected_photo_count": detected_count,
             "lot_count": len(lots_out),
             "exif_order_warnings": exif_warnings,

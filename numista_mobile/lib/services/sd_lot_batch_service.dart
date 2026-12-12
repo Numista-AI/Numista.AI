@@ -129,6 +129,7 @@ class SdLotGroup {
   final int sortOrder;
   final int firstSeqIndex;
   final String lotNumber;
+  final String displayGroupName;
   final List<int> photoSeqs;
   final List<String> sourceFilenames;
   final int anchorSeq;
@@ -151,6 +152,7 @@ class SdLotGroup {
     required this.sortOrder,
     required this.firstSeqIndex,
     required this.lotNumber,
+    this.displayGroupName = '',
     required this.photoSeqs,
     required this.sourceFilenames,
     required this.anchorSeq,
@@ -177,6 +179,7 @@ class SdLotGroup {
       sortOrder: asInt('sort_order'),
       firstSeqIndex: asInt('first_seq_index'),
       lotNumber: (json['lot_number'] ?? '').toString(),
+      displayGroupName: (json['display_group_name'] ?? '').toString(),
       photoSeqs: (json['photo_seqs'] as List? ?? const [])
           .map((e) => e is num ? e.toInt() : int.tryParse(e.toString()) ?? 0)
           .toList(),

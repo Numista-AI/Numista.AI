@@ -225,4 +225,76 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'Range preset ChoiceChips expose selected semantics to screen readers and allow 5-digit range up to 99999',
+      (tester) async {
+    final semHandle = tester.ensureSemantics();
+
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(wrapDialog());
+    await tester.tap(find.byKey(const Key('open_dialog_btn')));
+    await tester.pumpAndSettle();
+
+    // Initially 1-50 is selected and exposes selected semantics
+    final chip150 = tester.widget<ChoiceChip>(find.byKey(const Key('lot_label_preset_1-50')));
+    final chip1200 = tester.widget<ChoiceChip>(find.byKey(const Key('lot_label_preset_1-200')));
+    expect(chip150.selected, isTrue);
+    expect(chip1200.selected, isFalse);
+    expect(
+      tester.getSemantics(find.byKey(const Key('lot_label_preset_1-50'))),
+      matchesSemantics(
+        isSelected: true,
+        hasSelectedState: true,
+        isButton: true,
+        isFocusable: true,
+        isEnabled: true,
+        hasEnabledState: true,
+        hasTapAction: true,
+        hasFocusAction: true,
+        label: '1-50',
+      ),
+    );
+
+    // Tap 1-200 -> selection moves to 1-200
+    await tester.ensureVisible(find.byKey(const Key('lot_label_preset_1-200')));
+    await tester.tap(find.byKey(const Key('lot_label_preset_1-200')));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<ChoiceChip>(find.byKey(const Key('lot_label_preset_1-50'))).selected,
+      isFalse,
+    );
+    expect(
+      tester.widget<ChoiceChip>(find.byKey(const Key('lot_label_preset_1-200'))).selected,
+      isTrue,
+    );
+    expect(
+      tester.getSemantics(find.byKey(const Key('lot_label_preset_1-200'))),
+      matchesSemantics(
+        isSelected: true,
+        hasSelectedState: true,
+        isButton: true,
+        isFocusable: true,
+        isEnabled: true,
+        hasEnabledState: true,
+        hasTapAction: true,
+        hasFocusAction: true,
+        label: '1-200',
+      ),
+    );
+
+    // Enter 5-digit range 99900-99999 -> valid (0 validation errors), presets unselected
+    await tester.enterText(find.byKey(const Key('lot_label_start_field')), '99900');
+    await tester.enterText(find.byKey(const Key('lot_label_end_field')), '99999');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('lot_label_validation_error')), findsNothing);
+    expect(
+      tester.widget<ChoiceChip>(find.byKey(const Key('lot_label_preset_1-200'))).selected,
+      isFalse,
+    );
+    semHandle.dispose();
+  });
 }

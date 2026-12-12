@@ -373,4 +373,156 @@ void main() {
     );
     expect(extractAllPdfText(rollPortrait), contains('WWWW9999'));
   });
+
+  test('All 3 paper sizes (4x6, 1.25x2.25 thermal, 8.5x11 Letter) render 4- and 5-digit codes (999, 1000, 9999, 10000, 99999) on a single line',
+      () async {
+    // 4x6 Sheet 5-digit AJ9999-AJ10000 & AJ99999
+    final sheet5 = await LotCardPdfGenerator.buildThermalSheet4x6Pdf(
+      const LotLabelOptions(
+        format: LotLabelFormat.thermal4x6,
+        prefix: 'AJ',
+        startNumber: 9999,
+        endNumber: 10000,
+        mmYy: '12/26',
+      ),
+    );
+    final sheet5Text = extractAllPdfText(sheet5);
+    expect(sheet5Text, contains('LOT AJ9999'));
+    expect(sheet5Text, contains('LOT AJ10000'));
+    expect(sheet5Text, contains('AJLOT:AJ10000'));
+    expect(sheet5Text.toLowerCase(), isNot(contains('numista')));
+
+    final sheetMax = await LotCardPdfGenerator.buildThermalSheet4x6Pdf(
+      const LotLabelOptions(
+        format: LotLabelFormat.thermal4x6,
+        prefix: 'AJ',
+        startNumber: 99999,
+        endNumber: 99999,
+        mmYy: '12/26',
+      ),
+    );
+    expect(extractAllPdfText(sheetMax), contains('LOT AJ99999'));
+
+    // 1.25x2.25 Thermal landscape & portrait for AJ999, AJ1000, AJ9999, AJ10000, AJ99999
+    for (final numVal in const [999, 1000, 9999, 10000, 99999]) {
+      final land = await LotCardPdfGenerator.buildThermalRoll125x225Pdf(
+        LotLabelOptions(
+          format: LotLabelFormat.thermal125x225,
+          prefix: 'AJ',
+          startNumber: numVal,
+          endNumber: numVal,
+          rotate90ForNarrowRoll: false,
+          mmYy: '12/26',
+        ),
+      );
+      expect(extractAllPdfText(land), contains('AJ$numVal'));
+
+      final port = await LotCardPdfGenerator.buildThermalRoll125x225Pdf(
+        LotLabelOptions(
+          format: LotLabelFormat.thermal125x225,
+          prefix: 'AJ',
+          startNumber: numVal,
+          endNumber: numVal,
+          rotate90ForNarrowRoll: true,
+          mmYy: '12/26',
+        ),
+      );
+      expect(extractAllPdfText(port), contains('AJ$numVal'));
+    }
+
+    // 8.5x11 Letter (both plain numeric and prefixed) single-line completeness
+    for (final numVal in const [999, 1000, 9999, 10000, 99999]) {
+      final letterPlain = await LotCardPdfGenerator.buildPdfBytes(
+        startNumber: numVal,
+        endNumber: numVal,
+        includeCheatSheet: false,
+      );
+      final plainText = extractAllPdfText(letterPlain);
+      expect(plainText, contains('LOT $numVal'));
+      expect(plainText.toLowerCase(), isNot(contains('numista')));
+
+      final letterPref = await LotCardPdfGenerator.buildPdfBytes(
+        startNumber: numVal,
+        endNumber: numVal,
+        includeCheatSheet: false,
+        prefix: 'AJ',
+      );
+      expect(extractAllPdfText(letterPref), contains('LOT AJ$numVal'));
+    }
+  });
+
+  test('Box Summary Label header lists real lots when non-contiguous or mixed prefixes (4, AJ1, AJ5)',
+      () async {
+    expect(
+      LotCardPdfGenerator.formatBoxLotHeader(['4', 'AJ1', 'AJ5']),
+      'LOTS 4, AJ1, AJ5',
+    );
+    expect(
+      LotCardPdfGenerator.formatBoxLotHeader(['AJ1', 'AJ5', '4']),
+      'LOTS AJ1, AJ5, 4',
+    );
+    expect(
+      LotCardPdfGenerator.formatBoxLotHeader(['AJ1', 'AJ3']),
+      'LOTS AJ1, AJ3',
+    );
+    expect(
+      LotCardPdfGenerator.formatBoxLotHeader(['AJ1', 'AJ2', 'AJ3', 'AJ4']),
+      'LOTS AJ1-AJ4',
+    );
+    expect(
+      LotCardPdfGenerator.formatBoxLotHeader(['AJ7']),
+      'LOT AJ7',
+    );
+    expect(
+      LotCardPdfGenerator.formatBoxLotHeader([]),
+      'LOTS Unassigned',
+    );
+
+    final mixedLots = [
+      const SdLotGroup(
+        lotDocId: 'l1',
+        sortOrder: 0,
+        firstSeqIndex: 0,
+        lotNumber: '4',
+        photoSeqs: [0],
+        sourceFilenames: ['IMG_1.JPG'],
+        anchorSeq: 0,
+        needsBoundaryReview: false,
+        sequenceWarnings: [],
+      ),
+      const SdLotGroup(
+        lotDocId: 'l2',
+        sortOrder: 1,
+        firstSeqIndex: 1,
+        lotNumber: 'AJ1',
+        photoSeqs: [1],
+        sourceFilenames: ['IMG_2.JPG'],
+        anchorSeq: 1,
+        needsBoundaryReview: false,
+        sequenceWarnings: [],
+      ),
+      const SdLotGroup(
+        lotDocId: 'l3',
+        sortOrder: 2,
+        firstSeqIndex: 2,
+        lotNumber: 'AJ5',
+        photoSeqs: [2],
+        sourceFilenames: ['IMG_3.JPG'],
+        anchorSeq: 2,
+        needsBoundaryReview: false,
+        sequenceWarnings: [],
+      ),
+    ];
+    final boxPdf = await LotCardPdfGenerator.buildBatchSummary4x6Pdf(
+      batchId: 'sdb_box_real_lots',
+      sessionLabel: 'Mixed Lot Header Test',
+      lots: mixedLots,
+      items: const [],
+      printedAt: DateTime(2026, 12, 12),
+    );
+    final boxStreams = extractPdfStreamsOnly(boxPdf);
+    expect(boxStreams, contains('LOTS 4, AJ1, AJ5'));
+    expect(boxStreams, isNot(contains('LOTS AJ1-4')));
+    expect(boxStreams, isNot(contains('LOTS 4-AJ5')));
+  });
 }

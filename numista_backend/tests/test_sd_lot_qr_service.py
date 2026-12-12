@@ -53,8 +53,10 @@ def test_parse_ajlot_qr_payload_strict_allowlist():
     assert parse_ajlot_qr_payload("AJLOT:42") == "42"
     assert parse_ajlot_qr_payload("AJLOT:L1") == "L1"
     assert parse_ajlot_qr_payload("AJLOT:EST9999") == "EST9999"
+    assert parse_ajlot_qr_payload("AJLOT:AJ10000") == "AJ10000"
+    assert parse_ajlot_qr_payload("AJLOT:AJ99999") == "AJ99999"
 
-    # Reject invalid, 0, leading zeros, reserved prefixes, URLs, AJBATCH, and >4 letter prefixes
+    # Reject invalid, 0, leading zeros, reserved prefixes, URLs, AJBATCH, >99999, and >4 letter prefixes
     for bad in (
         "",
         None,
@@ -62,7 +64,7 @@ def test_parse_ajlot_qr_payload_strict_allowlist():
         "AJLOT:AJ0",
         "AJLOT:AJ01",
         "AJLOT:04",
-        "AJLOT:AJ10000",
+        "AJLOT:AJ100000",
         "AJLOT:ABCDE1",
         "AJLOT:LOT5",
         "AJLOT:NO12",

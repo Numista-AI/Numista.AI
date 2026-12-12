@@ -20,7 +20,7 @@ class LotLabelOptions {
   static const Set<String> reservedPrefixes = {'LOT', 'NO'};
   static final RegExp prefixPattern = RegExp(r'^[A-Z]{0,4}$');
   static const int minLotNumber = 1;
-  static const int maxLotNumber = 9999;
+  static const int maxLotNumber = 99999;
   static const int maxLabelsPerBatch = 1000;
 
   final LotLabelFormat format;
@@ -94,9 +94,11 @@ class LotCardPdfGenerator {
     int startNumber = 1,
     int endNumber = 50,
     bool includeCheatSheet = true,
+    String prefix = '',
   }) async {
+    final cleanPrefix = prefix.trim().toUpperCase();
     final doc = pw.Document(
-      title: 'Numbered Lot Cards ($startNumber-$endNumber)',
+      title: 'Numbered Lot Cards ($cleanPrefix$startNumber-$cleanPrefix$endNumber)',
       author: 'Collectibles Inventory Workflow',
     );
 
@@ -115,7 +117,7 @@ class LotCardPdfGenerator {
         i,
         i + perPage > numbers.length ? numbers.length : i + perPage,
       );
-      doc.addPage(_buildCardsPage(slice));
+      doc.addPage(_buildCardsPage(slice, prefix: cleanPrefix));
     }
 
     return doc.save();
@@ -246,7 +248,7 @@ class LotCardPdfGenerator {
     );
   }
 
-  static pw.Page _buildCardsPage(List<int> numbers) {
+  static pw.Page _buildCardsPage(List<int> numbers, {String prefix = ''}) {
     final rows = <pw.Widget>[];
     for (var r = 0; r < 3; r++) {
       final leftIdx = r * 2;
@@ -258,13 +260,13 @@ class LotCardPdfGenerator {
             children: [
               pw.Expanded(
                 child: leftIdx < numbers.length
-                    ? _buildSingleCard(numbers[leftIdx])
+                    ? _buildSingleCard(numbers[leftIdx], prefix: prefix)
                     : pw.SizedBox(),
               ),
               pw.SizedBox(width: 14),
               pw.Expanded(
                 child: rightIdx < numbers.length
-                    ? _buildSingleCard(numbers[rightIdx])
+                    ? _buildSingleCard(numbers[rightIdx], prefix: prefix)
                     : pw.SizedBox(),
               ),
             ],
@@ -290,8 +292,9 @@ class LotCardPdfGenerator {
     );
   }
 
-  static pw.Widget _buildSingleCard(int lotNumber) {
+  static pw.Widget _buildSingleCard(int lotNumber, {String prefix = ''}) {
     final isRotatable = _rotatableNumbers.contains(lotNumber);
+    final heroText = prefix.isEmpty ? 'LOT $lotNumber' : 'LOT $prefix$lotNumber';
     return pw.Container(
       padding: const pw.EdgeInsets.all(14),
       decoration: pw.BoxDecoration(
@@ -324,12 +327,21 @@ class LotCardPdfGenerator {
           ),
           pw.Column(
             children: [
-              pw.Text(
-                'LOT $lotNumber',
-                style: pw.TextStyle(
-                  fontSize: 54,
-                  fontWeight: pw.FontWeight.bold,
-                  color: PdfColors.black,
+              pw.Container(
+                width: double.infinity,
+                alignment: pw.Alignment.center,
+                child: pw.FittedBox(
+                  fit: pw.BoxFit.scaleDown,
+                  child: pw.Text(
+                    heroText,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: pw.TextStyle(
+                      fontSize: 54,
+                      fontWeight: pw.FontWeight.bold,
+                      color: PdfColors.black,
+                    ),
+                  ),
                 ),
               ),
               if (isRotatable)
@@ -450,7 +462,8 @@ class LotCardPdfGenerator {
     if (code.length <= 3) return base;
     if (code.length <= 5) return base - 4;
     if (code.length <= 6) return base - 7;
-    return base - 10;
+    if (code.length <= 7) return base - 9;
+    return base - 11;
   }
 
   static double _fontSizeForSheet4x6Hero(String heroText) {
@@ -458,7 +471,61 @@ class LotCardPdfGenerator {
     if (heroText.length <= 8) return 24.0; // e.g. LOT AJ99, LOT 1000
     if (heroText.length <= 9) return 21.0; // e.g. LOT AJ999
     if (heroText.length <= 10) return 18.5; // e.g. LOT AJ1000
-    return 15.5; // e.g. LOT EST1000, LOT WWWW9999
+    if (heroText.length <= 11) return 17.0; // e.g. LOT AJ10000
+    return 15.0; // e.g. LOT EST10000, LOT WWWW99999
+  }
+
+  /// Format Box Summary Label lot header accurately:
+  /// - Single lot: 'LOT AJ1'
+  /// - Strictly contiguous same-prefix integers: 'LOTS AJ1-AJ4'
+  /// - Mixed prefixes or gaps (e.g. ['4', 'AJ1', 'AJ5']): 'LOTS 4, AJ1, AJ5'
+  @visibleForTesting
+  static String formatBoxLotHeader(List<String> lotNumbers) {
+    final unique = <String>[];
+    final seen = <String>{};
+    for (final raw in lotNumbers) {
+      final t = raw.trim();
+      if (t.isEmpty || t.toUpperCase() == 'UNASSIGNED') continue;
+      if (seen.add(t)) unique.add(t);
+    }
+    if (unique.isEmpty) return 'LOTS Unassigned';
+    if (unique.length == 1) return 'LOT ${unique.first}';
+
+    final seqPattern = RegExp(r'^([A-Z]{0,4})([1-9]\d{0,4})$');
+    String? commonPrefix;
+    final nums = <int>[];
+    var allContiguous = true;
+    for (final code in unique) {
+      final m = seqPattern.firstMatch(code.toUpperCase());
+      if (m == null) {
+        allContiguous = false;
+        break;
+      }
+      final prefix = m.group(1) ?? '';
+      final numVal = int.tryParse(m.group(2) ?? '');
+      if (numVal == null) {
+        allContiguous = false;
+        break;
+      }
+      commonPrefix ??= prefix;
+      if (prefix != commonPrefix) {
+        allContiguous = false;
+        break;
+      }
+      if (nums.isNotEmpty && numVal != nums.last + 1) {
+        allContiguous = false;
+        break;
+      }
+      nums.add(numVal);
+    }
+
+    if (allContiguous && nums.length == unique.length) {
+      return 'LOTS ${unique.first}-${unique.last}';
+    }
+    if (unique.length <= 6) {
+      return 'LOTS ${unique.join(', ')}';
+    }
+    return 'LOTS ${unique.take(5).join(', ')} (+${unique.length - 5} more)';
   }
 
   static pw.Widget _buildQrBox({
@@ -888,11 +955,7 @@ class LotCardPdfGenerator {
         .where((l) => !l.isUnassigned && l.lotNumber.trim().isNotEmpty)
         .map((l) => l.lotNumber.trim())
         .toList();
-    final lotSpanText = assignedLotNums.isEmpty
-        ? 'LOTS Unassigned'
-        : (assignedLotNums.length == 1
-            ? 'LOT ${assignedLotNums.first}'
-            : 'LOTS ${assignedLotNums.first}-${assignedLotNums.last}');
+    final lotSpanText = formatBoxLotHeader(assignedLotNums);
 
     var coinsCount = 0;
     var currencyCount = 0;
@@ -970,9 +1033,9 @@ class LotCardPdfGenerator {
                           pw.SizedBox(height: 2),
                           pw.Text(
                             lotSpanText,
-                            maxLines: 1,
+                            maxLines: 2,
                             style: pw.TextStyle(
-                              fontSize: 12.0,
+                              fontSize: 11.5,
                               fontWeight: pw.FontWeight.bold,
                               color: PdfColors.black,
                             ),

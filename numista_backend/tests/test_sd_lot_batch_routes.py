@@ -1129,16 +1129,28 @@ def test_thermal_qr_short_circuits_stage1_and_fallback_uses_gemini_4_neon_only(e
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     assert env.db.store[f"_rate_limits/uid_paid_01/sd_batch_detect_photos/{today}"]["count"] == 1
 
-    # seq 1 (multi-QR) + seq 2 (blurry) isolated cleanly into mid-sequence UNASSIGNED between AJ1 and AJ3!
+    # Verify Continue Unfinished batch list shows exact 4/4 uploaded_photo_count
+    batches_resp = env.client.get("/api/v1/sd_batches")
+    assert batches_resp.status_code == 200
+    this_batch = next(b for b in batches_resp.json()["batches"] if b["batch_id"] == batch_id)
+    assert this_batch["uploaded_photo_count"] == 4
+    assert this_batch["expected_photo_count"] == 4
+
+    # seq 1 (multi-QR) + seq 2 (blurry) stay isolated in SEPARATE UNASSIGNED buckets between AJ1 and AJ3!
     lots = det.json()["lots"]
-    assert [l["lot_number"] for l in lots] == ["AJ1", "UNASSIGNED", "AJ3"]
-    mid_id = lots[1]["lot_doc_id"]
-    assert mid_id.startswith("lot_unassigned_")
+    assert [l["lot_number"] for l in lots] == ["AJ1", "UNASSIGNED", "UNASSIGNED", "AJ3"]
+    conflict_id = lots[1]["lot_doc_id"]
+    blurry_id = lots[2]["lot_doc_id"]
+    assert conflict_id.startswith("lot_unassigned_")
+    assert blurry_id.startswith("lot_unassigned_")
+    assert "multiple_cards_in_frame" in lots[1]["sequence_warnings"]
+    assert "unreadable_lot_card" in lots[2]["sequence_warnings"]
 
     # Stage 2 extraction MUST block mid-sequence UNASSIGNED without include_unassigned
     ext_block = env.client.post(
         f"/api/v1/sd_batches/{batch_id}/extract_lots",
-        json={"lot_ids": [mid_id]},
+        json={"lot_ids": [conflict_id]},
     )
     assert ext_block.status_code == 400
+
 

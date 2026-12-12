@@ -833,7 +833,9 @@ class _SdCardLotBatchScreenState extends State<SdCardLotBatchScreen> {
       case 'low_confidence_lot_card':
         return 'Handwritten card was hard to read — please confirm Lot #';
       case 'multiple_cards_in_frame':
-        return 'More than one Lot card appeared in the frame';
+        return 'Multiple Lot cards detected in one frame — split or assign each photo manually';
+      case 'unassigned_split_group':
+        return 'Split group needs a Lot # — tap Assign Lot #';
       case 'lot_exceeds_30_photos':
         return 'Over 30 photos in one Lot — tap Split Lot Here to divide it';
       case 'skipped_lot_number':
@@ -1597,7 +1599,9 @@ class _SdCardLotBatchScreenState extends State<SdCardLotBatchScreen> {
               children: [
                 Text(
                   lot.isUnassigned
-                      ? 'UNASSIGNED'
+                      ? (lot.displayGroupName.isNotEmpty
+                          ? '${lot.displayGroupName} (Unassigned)'
+                          : 'UNASSIGNED')
                       : 'LOT #${lot.lotNumber}',
                   style: const TextStyle(
                     fontSize: 20,
