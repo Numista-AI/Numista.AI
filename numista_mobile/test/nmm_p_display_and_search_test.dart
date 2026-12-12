@@ -246,5 +246,35 @@ void main() {
         contains('NAC1.CN.US.1C.LINCOLNCEN.1990.S.PRFNOS.1'),
       );
     });
+
+    test('combined SD Lot + NMM (P) CSV export has 21 columns ending with Mint Mark Display and search supports both SKU and NMM (P)', () {
+      final combinedDoc = <String, dynamic>{
+        ...docEb509379,
+        'Retailer Item No.': '#ST-78',
+        'lot_number': '12',
+        'lot_item_id': '12a',
+        'source_filenames': ['IMG_0101.JPG'],
+      };
+      final csv = BackupExportService.generateCsvStringFromPayload({
+        'coins': [combinedDoc],
+      });
+      final lines = csv.trim().split('\n');
+      final headers = lines[0].split(',');
+      expect(headers.length, 21);
+      expect(headers.sublist(17), [
+        'Lot Number',
+        'Lot Item ID',
+        'Source Filenames',
+        'Mint Mark Display',
+      ]);
+      expect(lines[1], contains(',"12","12a","IMG_0101.JPG","NMM (P)"'));
+
+      // Both Retailer Item No. token normalization AND NMM (P) word-boundary search work together
+      expect(MyCollectionScreen.matchesCollectionSearchQuery(combinedDoc, 'ST78'), isTrue);
+      expect(MyCollectionScreen.matchesCollectionSearchQuery(combinedDoc, '#ST-78'), isTrue);
+      expect(MyCollectionScreen.matchesCollectionSearchQuery(combinedDoc, '1885 nmm (p)'), isTrue);
+      expect(MyCollectionScreen.matchesCollectionSearchQuery({...peace1921DCopper, 'Retailer Item No.': '#ST-78'}, '1921 nmm (p)'), isFalse);
+      expect(MyCollectionScreen.matchesCollectionSearchQuery({...peace1921DCopper, 'Retailer Item No.': '#ST-78'}, 'st78'), isTrue);
+    });
   });
 }

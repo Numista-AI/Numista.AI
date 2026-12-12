@@ -11,7 +11,7 @@ void main() {
     AiConfig.sdLotBatchEnabledOverride = null;
   });
 
-  test('BackupExportService preserves 17 prior columns and appends Lot Number, Lot Item ID, Source Filenames with formula sanitization', () {
+  test('BackupExportService preserves 17 prior columns, appends Lot Number, Lot Item ID, Source Filenames, and Mint Mark Display with formula sanitization', () {
     final csv = BackupExportService.generateCsvStringFromPayload({
       'coins': [
         {
@@ -32,17 +32,19 @@ void main() {
     final lines = csv.trim().split('\n');
     expect(lines.length, 2);
     final headers = lines[0].split(',');
-    expect(headers.length, 20);
+    expect(headers.length, 21);
     expect(headers[0], 'Year');
     expect(headers[16], 'Added');
     expect(headers[17], 'Lot Number');
     expect(headers[18], 'Lot Item ID');
     expect(headers[19], 'Source Filenames');
+    expect(headers[20], 'Mint Mark Display');
 
     // Index-0 formula neutralization from BackupExportService.cleanCsvCell
     expect(lines[1], contains('"\'=4"'));
     expect(lines[1], contains('"\'+4a"'));
     expect(lines[1], contains('"IMG_0007.JPG | IMG_0008.JPG"'));
+    expect(lines[1].trim(), endsWith(',"S"'));
   });
 
   test('CoinModel round-trips SD Lot fields and omits them from toFirestore when empty', () {
