@@ -631,8 +631,11 @@ class _LotLabelPrintDialogState extends State<LotLabelPrintDialog> {
                     ('201-400', 201, 400),
                     ('1-1000', 1, 1000),
                   ])
-                    ActionChip(
+                    ChoiceChip(
                       key: Key('lot_label_preset_${preset.$1}'),
+                      selected: _parsedStart == preset.$2 &&
+                          _parsedEnd == preset.$3,
+                      showCheckmark: true,
                       label: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 6),
                         child: Text(
@@ -643,9 +646,9 @@ class _LotLabelPrintDialogState extends State<LotLabelPrintDialog> {
                           ),
                         ),
                       ),
-                      onPressed: _busy
+                      onSelected: _busy
                           ? null
-                          : () => _applyRange(preset.$2, preset.$3),
+                          : (_) => _applyRange(preset.$2, preset.$3),
                     ),
                   ActionChip(
                     key: const Key('lot_label_preset_next_batch'),

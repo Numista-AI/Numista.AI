@@ -452,3 +452,79 @@ def test_mid_sequence_unassigned_sort_key_lands_between_neighbors():
     assert fixed["sequence_warnings"] == []
     assert fixed["lot_doc_id"] in inv
 
+
+def test_problem_photo_isolation_group_a_split_and_5digit_monotonicity():
+    # 5-digit sequence normalization & continuity
+    assert normalize_lot_number("AJ10000") == "AJ10000"
+    assert normalize_lot_number("AJ99999") == "AJ99999"
+    seq_lots = group_photos_into_lots(
+        [
+            _photo(0, "IMG_0001.JPG", has_card=True, lot="AJ9999", conf=0.99),
+            _photo(1, "IMG_0002.JPG", has_card=True, lot="AJ10000", conf=0.99),
+        ]
+    )
+    assert [l["lot_number"] for l in seq_lots] == ["AJ9999", "AJ10000"]
+    assert seq_lots[1]["sequence_warnings"] == []
+
+    # Requirement 2a: smudged unreadable photo + AJ2/AJ3 multi-card conflict MUST NOT merge
+    photos = [
+        _photo(0, "IMG_0001.JPG", has_card=True, lot="AJ1", conf=0.99),
+        _photo(1, "IMG_0002.JPG", has_card=True, lot="", conf=0.0),  # smudged unreadable
+        _photo(2, "IMG_0003.JPG", has_card=True, lot="", conf=0.0, multi=True),  # AJ2+AJ3 conflict
+        _photo(3, "IMG_0004.JPG", has_card=True, lot="4", conf=0.98),
+    ]
+    lots = group_photos_into_lots(photos)
+    assert [l["lot_number"] for l in lots] == ["AJ1", "UNASSIGNED", "UNASSIGNED", "4"]
+    assert lots[1]["photo_seqs"] == [1]
+    assert lots[1]["sequence_warnings"] == ["unreadable_lot_card"]
+    assert lots[2]["photo_seqs"] == [2]
+    assert lots[2]["sequence_warnings"] == ["multiple_cards_in_frame"]
+
+    # Defense-in-depth: even if merged into one group, renaming to AJ5 keeps conflict warning & review flag!
+    merged, _, _, _ = apply_lot_mutation(
+        lots,
+        photos,
+        "merge_with_prev",
+        {"lot_doc_id": lots[2]["lot_doc_id"]},
+    )
+    assert merged[1]["photo_seqs"] == [1, 2]
+    renamed_multi, _, _, _ = apply_lot_mutation(
+        merged,
+        photos,
+        "rename_lot",
+        {"lot_doc_id": merged[1]["lot_doc_id"], "new_lot_number": "AJ5"},
+    )
+    multi_lot = renamed_multi[1]
+    assert multi_lot["lot_number"] == "AJ5"
+    assert multi_lot["needs_boundary_review"] is True
+    assert "multiple_cards_in_frame" in multi_lot["sequence_warnings"]
+    assert "unreadable_lot_card" in multi_lot["sequence_warnings"]
+
+    # Requirement 2b: Split without new_lot_number names the new bucket "Group A" (NEVER "1")
+    # and preserves the conflict warning until individually resolved!
+    after_split, _, _, _ = apply_lot_mutation(
+        renamed_multi,
+        photos,
+        "split_at_seq",
+        {"lot_doc_id": multi_lot["lot_doc_id"], "seq_index": 2},
+    )
+    assert [l["lot_number"] for l in after_split] == ["AJ1", "AJ5", "UNASSIGNED", "4"]
+    split_bucket = after_split[2]
+    assert split_bucket["display_group_name"] == "Group A"
+    assert split_bucket["lot_doc_id"].startswith("lot_unassigned_")
+    assert split_bucket["needs_boundary_review"] is True
+    assert "multiple_cards_in_frame" in split_bucket["sequence_warnings"]
+
+    # Now resolving the individual split bucket clears its flag cleanly
+    resolved_split, _, _, _ = apply_lot_mutation(
+        after_split,
+        photos,
+        "rename_lot",
+        {"lot_doc_id": split_bucket["lot_doc_id"], "new_lot_number": "AJ6"},
+    )
+    assert resolved_split[2]["lot_number"] == "AJ6"
+    assert resolved_split[2]["display_group_name"] == ""
+    assert resolved_split[2]["needs_boundary_review"] is False
+    assert "multiple_cards_in_frame" not in resolved_split[2]["sequence_warnings"]
+
+

@@ -4,9 +4,9 @@ services/sd_lot_qr_service.py
 Deterministic OpenCV QR code decoder for Thermal Lot Labels (`AJLOT:<PREFIX><N>`).
 
 Reads the already-oriented RGB/JPEG image in memory before Stage 1 Gemini Vision:
-- Strict payload allowlist: `^AJLOT:([A-Z]{0,4})([1-9]\\d{0,3})$`
-  (accepts AJLOT:AJ42, AJLOT:AJ1000, AJLOT:42; rejects 0, leading zeros,
-  reserved LOT/NO prefixes, >9999, AJBATCH:..., URLs, and slab QRs).
+- Strict payload allowlist: `^AJLOT:([A-Z]{0,4})([1-9]\\d{0,4})$`
+  (accepts AJLOT:AJ42, AJLOT:AJ1000, AJLOT:AJ10000, AJLOT:42; rejects 0, leading zeros,
+  reserved LOT/NO prefixes, >99999, AJBATCH:..., URLs, and slab QRs).
 - Single unique AJLOT: QR -> deterministic Stage 1 hit (skips Gemini & rate cap).
 - 2+ distinct AJLOT: QRs -> flagged as multiple conflict (never guesses).
 - 0 AJLOT: QRs -> hands off to Gemini 4 Neon / Hydrogen Stage 1 fallback.
@@ -27,7 +27,7 @@ def _load_cv2():
 
     return cv2
 
-AJLOT_QR_RE = re.compile(r"^AJLOT:([A-Z]{0,4})([1-9]\d{0,3})$")
+AJLOT_QR_RE = re.compile(r"^AJLOT:([A-Z]{0,4})([1-9]\d{0,4})$")
 RESERVED_LOT_PREFIXES = frozenset({"LOT", "NO"})
 _SHARPEN_KERNEL = np.array([[0, -1, 0], [-1, 5, -1], [0, -1, 0]], dtype=np.float32)
 

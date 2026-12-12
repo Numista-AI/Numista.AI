@@ -85,8 +85,8 @@ _MINT_MARK_TO_FACILITY = {
 }
 _LOT_PREFIX_RE = re.compile(r"^(?:(?:lot|no\.?)\s*[:#-]?\s*|#\s*)", re.IGNORECASE)
 _LOT_NUMBER_VALID_RE = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
-_LOT_PREF_NUM_RE = re.compile(r"^([A-Za-z]{1,4})0*([1-9]\d{0,3})$")
-_LOT_SEQ_RE = re.compile(r"^([A-Z]{0,4})([1-9]\d{0,3})$")
+_LOT_PREF_NUM_RE = re.compile(r"^([A-Za-z]{1,4})0*([1-9]\d{0,4})$")
+_LOT_SEQ_RE = re.compile(r"^([A-Z]{0,4})([1-9]\d{0,4})$")
 _YEAR_4_RE = re.compile(r"^(\d{4})")
 _RAW_NUMERIC_GRADE_RE = re.compile(
     r"\b(MS|PR|PF|AU|XF|EF|VF|F|VG|G|AG|FR|PO|SP|PL|DMPL|CU|EPQ|PPQ)[- ]?\d{1,2}(?:\+|★|\s*UCAM|\s*CAM|\s*DCAM|\s*Details)?\b",
@@ -319,6 +319,37 @@ def category_to_item_type(category: str) -> str:
     return "collectible"
 
 
+def _photo_problem_warnings(p: Dict[str, Any]) -> List[str]:
+    """Return active per-photo Stage 1 warning codes that require explicit human resolution."""
+    warns: List[str] = []
+    if p.get("stage1_status") == "error":
+        warns.append("stage1_detection_failed")
+    if p.get("multiple_cards_in_frame"):
+        warns.append("multiple_cards_in_frame")
+    elif p.get("has_lot_card") and not str(p.get("detected_lot_number") or "").strip():
+        warns.append("unreadable_lot_card")
+    if p.get("has_lot_card") and str(p.get("detected_lot_number") or "").strip() and float(p.get("lot_card_confidence") or 0.0) < LOT_CARD_CONFIDENCE_THRESHOLD:
+        warns.append("low_confidence_lot_card")
+    if p.get("card_orientation_ambiguous"):
+        warns.append("possible_upside_down_6_or_9")
+    return warns
+
+
+def _next_split_group_label(lots: Sequence[Dict[str, Any]]) -> str:
+    """Return the next unused neutral split label ('Group A', 'Group B', ...) that cannot be mistaken for a Lot #."""
+    used = {
+        str(l.get("display_group_name") or "").strip().lower()
+        for l in lots
+        if str(l.get("display_group_name") or "").strip()
+    }
+    idx = 0
+    while True:
+        candidate = f"Group {index_to_sub_item(idx).upper()}"
+        if candidate.lower() not in used:
+            return candidate
+        idx += 1
+
+
 def infer_currency_type(title: str, program_series: str = "", country: str = "") -> str:
     """Map currency items to exact 5 US keys in currency_collection_screen.dart:217-223."""
     hay = f"{title} {program_series}".lower()
@@ -390,19 +421,28 @@ def recompute_lot_warnings(lots: List[Dict[str, Any]], photos_by_seq: Dict[int, 
     # Collect photo-level warnings & reset sequence warnings
     seen_lot_numbers: Dict[str, int] = {}
     for lot in ordered:
+        lot.setdefault("display_group_name", "")
+        resolved_set = {int(x) for x in (lot.get("resolved_problem_seqs") or [])}
         warnings: List[str] = []
         needs_review = False
         lot["suggested_lot_number"] = ""
         lot_num = str(lot.get("lot_number") or "").strip()
 
         if is_unassigned_lot(lot):
-            has_card_issue = any(
-                bool((photos_by_seq.get(s) or {}).get("has_lot_card"))
+            has_multi = any(
+                bool((photos_by_seq.get(s) or {}).get("multiple_cards_in_frame"))
                 for s in lot["photo_seqs"]
             )
-            if lot.get("lot_doc_id") == "lot_unassigned" and lot["sort_order"] == 0 and not has_card_issue:
+            has_non_multi_card_issue = any(
+                bool((photos_by_seq.get(s) or {}).get("has_lot_card"))
+                and not bool((photos_by_seq.get(s) or {}).get("multiple_cards_in_frame"))
+                for s in lot["photo_seqs"]
+            )
+            if lot.get("lot_doc_id") == "lot_unassigned" and lot["sort_order"] == 0 and not has_multi and not has_non_multi_card_issue:
                 warnings.append("leading_unassigned_photos")
-            else:
+            elif str(lot.get("display_group_name") or "").strip() and not has_multi and not has_non_multi_card_issue:
+                warnings.append("unassigned_split_group")
+            elif has_non_multi_card_issue or not has_multi:
                 warnings.append("unreadable_lot_card")
             needs_review = True
         else:
@@ -416,32 +456,28 @@ def recompute_lot_warnings(lots: List[Dict[str, Any]], photos_by_seq: Dict[int, 
             warnings.append("lot_exceeds_30_photos")
             needs_review = True
 
-        # Propagate per-photo Stage 1 flags unless collector has already confirmed/edited this lot
+        # Propagate per-photo Stage 1 problem flags until each problem photo is resolved individually
         tentative = ""
-        if not lot.get("user_edited"):
-            for s in lot["photo_seqs"]:
-                p = photos_by_seq.get(s) or {}
-                if p.get("stage1_status") == "error":
-                    if "stage1_detection_failed" not in warnings:
-                        warnings.append("stage1_detection_failed")
-                    needs_review = True
-                if p.get("multiple_cards_in_frame"):
-                    if "multiple_cards_in_frame" not in warnings:
-                        warnings.append("multiple_cards_in_frame")
-                    needs_review = True
-                if p.get("has_lot_card") and float(p.get("lot_card_confidence") or 0.0) < LOT_CARD_CONFIDENCE_THRESHOLD:
-                    if "low_confidence_lot_card" not in warnings:
-                        warnings.append("low_confidence_lot_card")
-                    needs_review = True
-                    if not tentative and p.get("detected_lot_number"):
-                        tentative = str(p["detected_lot_number"])
-                if p.get("card_orientation_ambiguous"):
-                    if "possible_upside_down_6_or_9" not in warnings:
-                        warnings.append("possible_upside_down_6_or_9")
-                    needs_review = True
-                    alt = normalize_lot_number(p.get("alternative_lot_number") or "")
-                    if alt:
-                        lot["suggested_lot_number"] = alt
+        for s in lot["photo_seqs"]:
+            p = photos_by_seq.get(s) or {}
+            photo_warns = _photo_problem_warnings(p)
+            if not photo_warns:
+                continue
+            if int(s) in resolved_set:
+                continue
+            if lot.get("user_edited") and "resolved_problem_seqs" not in lot and not p.get("multiple_cards_in_frame"):
+                # Preserve legacy single-warning dismissal behavior on pre-fix manually edited lots
+                continue
+            for w in photo_warns:
+                if w not in warnings:
+                    warnings.append(w)
+            needs_review = True
+            if "low_confidence_lot_card" in photo_warns and not tentative and p.get("detected_lot_number"):
+                tentative = str(p["detected_lot_number"])
+            if "possible_upside_down_6_or_9" in photo_warns:
+                alt = normalize_lot_number(p.get("alternative_lot_number") or "")
+                if alt:
+                    lot["suggested_lot_number"] = alt
 
         lot["tentative_lot_number"] = tentative
         lot["sequence_warnings"] = warnings
@@ -530,7 +566,9 @@ def group_photos_into_lots(photos: Sequence[Dict[str, Any]]) -> List[Dict[str, A
                     "sort_order": len(lots),
                     "first_seq_index": seq,
                     "lot_number": det_num,
+                    "display_group_name": "",
                     "photo_seqs": [seq],
+                    "resolved_problem_seqs": [],
                     "source_filenames": [],
                     "anchor_seq": seq,
                     "needs_boundary_review": False,
@@ -546,31 +584,32 @@ def group_photos_into_lots(photos: Sequence[Dict[str, Any]]) -> List[Dict[str, A
                 lots.append(new_lot)
                 current_lot = new_lot
         elif has_card:
-            # Unreadable, glared, low-confidence, or multiple-QR card: NEVER guess and NEVER absorb into prior Lot!
-            if current_lot is not None and is_unassigned_lot(current_lot):
-                current_lot["photo_seqs"].append(seq)
-            else:
-                unassigned_lid = "lot_unassigned" if not lots else f"lot_unassigned_{uuid.uuid4().hex[:8]}"
-                unassigned = {
-                    "lot_doc_id": unassigned_lid,
-                    "sort_order": len(lots),
-                    "first_seq_index": seq,
-                    "lot_number": "UNASSIGNED",
-                    "photo_seqs": [seq],
-                    "source_filenames": [],
-                    "anchor_seq": seq,
-                    "needs_boundary_review": True,
-                    "sequence_warnings": ["unreadable_lot_card"],
-                    "tentative_lot_number": "",
-                    "suggested_lot_number": "",
-                    "user_edited": False,
-                    "extraction_status": "pending",
-                    "lease_expires_at": None,
-                    "next_window_index": 0,
-                    "extraction_error": "",
-                }
-                lots.append(unassigned)
-                current_lot = unassigned
+            # Unreadable, glared, low-confidence, or multiple-QR card: NEVER guess, NEVER absorb into prior Lot,
+            # and keep each distinct problem card in its own separate UNASSIGNED review bucket!
+            unassigned_lid = "lot_unassigned" if not lots else f"lot_unassigned_{uuid.uuid4().hex[:8]}"
+            initial_warning = "multiple_cards_in_frame" if multi else "unreadable_lot_card"
+            unassigned = {
+                "lot_doc_id": unassigned_lid,
+                "sort_order": len(lots),
+                "first_seq_index": seq,
+                "lot_number": "UNASSIGNED",
+                "display_group_name": "",
+                "photo_seqs": [seq],
+                "resolved_problem_seqs": [],
+                "source_filenames": [],
+                "anchor_seq": seq,
+                "needs_boundary_review": True,
+                "sequence_warnings": [initial_warning],
+                "tentative_lot_number": "",
+                "suggested_lot_number": "",
+                "user_edited": False,
+                "extraction_status": "pending",
+                "lease_expires_at": None,
+                "next_window_index": 0,
+                "extraction_error": "",
+            }
+            lots.append(unassigned)
+            current_lot = unassigned
         else:
             if current_lot is None:
                 unassigned = {
@@ -578,7 +617,9 @@ def group_photos_into_lots(photos: Sequence[Dict[str, Any]]) -> List[Dict[str, A
                     "sort_order": 0,
                     "first_seq_index": seq,
                     "lot_number": "UNASSIGNED",
+                    "display_group_name": "",
                     "photo_seqs": [seq],
+                    "resolved_problem_seqs": [],
                     "source_filenames": [],
                     "anchor_seq": seq,
                     "needs_boundary_review": True,
@@ -605,9 +646,11 @@ def _build_undo_snapshot(lots: Sequence[Dict[str, Any]], photos: Sequence[Dict[s
             {
                 "lot_doc_id": l["lot_doc_id"],
                 "lot_number": l["lot_number"],
+                "display_group_name": str(l.get("display_group_name") or ""),
                 "first_seq_index": l["first_seq_index"],
                 "anchor_seq": l["anchor_seq"],
                 "photo_seqs": list(l["photo_seqs"]),
+                "resolved_problem_seqs": list(l.get("resolved_problem_seqs") or []),
                 "user_edited": bool(l.get("user_edited")),
                 "extraction_status": l.get("extraction_status", "pending"),
             }
@@ -658,7 +701,9 @@ def apply_lot_mutation(
                     "sort_order": 0,
                     "first_seq_index": int(snap_lot["first_seq_index"]),
                     "lot_number": str(snap_lot["lot_number"]),
+                    "display_group_name": str(snap_lot.get("display_group_name") or ""),
                     "photo_seqs": list(snap_lot["photo_seqs"]),
+                    "resolved_problem_seqs": list(snap_lot.get("resolved_problem_seqs") or []),
                     "source_filenames": [],
                     "anchor_seq": int(snap_lot["anchor_seq"]),
                     "needs_boundary_review": False,
@@ -687,6 +732,18 @@ def apply_lot_mutation(
         if not new_num:
             raise ValueError("new_lot_number must be 1..16 alphanumeric characters.")
         lot = lots_by_id[lid]
+        resolved_set = {int(x) for x in (lot.get("resolved_problem_seqs") or [])}
+        unresolved_problem_seqs = [
+            int(s)
+            for s in lot.get("photo_seqs", [])
+            if _photo_problem_warnings(photos_by_seq.get(int(s)) or {}) and int(s) not in resolved_set
+        ]
+        # Only auto-resolve when at most 1 unresolved problem photo exists in this bucket.
+        # If 2+ problem photos sit in the same bucket, keep every conflict/unreadable flag active
+        # until a human splits and resolves each photo individually.
+        if len(unresolved_problem_seqs) <= 1:
+            resolved_set.update(unresolved_problem_seqs)
+        lot["resolved_problem_seqs"] = sorted(resolved_set)
         if is_unassigned_lot(lot):
             # Promote leading OR mid-sequence unassigned lot (lot_unassigned / lot_unassigned_<uuid8>) to a real lot ID
             new_lid = f"lot_{uuid.uuid4().hex[:8]}"
@@ -695,6 +752,7 @@ def apply_lot_mutation(
         else:
             invalidated.append(lid)
         lot["lot_number"] = new_num
+        lot["display_group_name"] = ""
         lot["user_edited"] = True
         lot["extraction_status"] = "pending"
         lot["next_window_index"] = 0
@@ -714,28 +772,46 @@ def apply_lot_mutation(
             raise ValueError("seq_index must be a photo inside the lot after its first photo.")
         left_seqs = [s for s in seqs if s < seq_i]
         right_seqs = [s for s in seqs if s >= seq_i]
+        left_set = set(left_seqs)
+        right_set = set(right_seqs)
+        parent_resolved = {int(x) for x in (lot.get("resolved_problem_seqs") or [])}
+        lot["resolved_problem_seqs"] = sorted(s for s in parent_resolved if s in left_set)
+        right_resolved = sorted(s for s in parent_resolved if s in right_set)
+
         raw_new = normalize_lot_number(params.get("new_lot_number") or "")
-        if not raw_new:
-            cur = str(lot.get("lot_number") or "")
-            raw_new = str(int(cur) + 1) if cur.isdigit() else (f"{cur}_b" if cur and cur != "UNASSIGNED" else "1")
         lot["photo_seqs"] = left_seqs
         lot["user_edited"] = True
         lot["extraction_status"] = "pending"
         lot["next_window_index"] = 0
-        new_lid = f"lot_{uuid.uuid4().hex[:8]}"
+
+        if raw_new:
+            new_lid = f"lot_{uuid.uuid4().hex[:8]}"
+            new_lot_number = raw_new
+            new_display_name = ""
+            new_needs_review = False
+            new_user_edited = True
+        else:
+            new_lid = f"lot_unassigned_{uuid.uuid4().hex[:8]}"
+            new_lot_number = "UNASSIGNED"
+            new_display_name = _next_split_group_label(lots_copy)
+            new_needs_review = True
+            new_user_edited = False
+
         new_lot = {
             "lot_doc_id": new_lid,
             "sort_order": int(lot.get("sort_order", 0)) + 1,
             "first_seq_index": right_seqs[0],
-            "lot_number": raw_new,
+            "lot_number": new_lot_number,
+            "display_group_name": new_display_name,
             "photo_seqs": right_seqs,
+            "resolved_problem_seqs": right_resolved,
             "source_filenames": [],
             "anchor_seq": right_seqs[0],
-            "needs_boundary_review": False,
+            "needs_boundary_review": new_needs_review,
             "sequence_warnings": [],
             "tentative_lot_number": "",
             "suggested_lot_number": "",
-            "user_edited": True,
+            "user_edited": new_user_edited,
             "extraction_status": "pending",
             "lease_expires_at": None,
             "next_window_index": 0,
@@ -757,6 +833,10 @@ def apply_lot_mutation(
         _guard_not_committed(lid)
         _guard_not_committed(prev_lot["lot_doc_id"])
         prev_lot["photo_seqs"] = sorted(set(prev_lot["photo_seqs"]) | set(curr_lot["photo_seqs"]))
+        prev_lot["resolved_problem_seqs"] = sorted(
+            {int(x) for x in (prev_lot.get("resolved_problem_seqs") or [])}
+            | {int(x) for x in (curr_lot.get("resolved_problem_seqs") or [])}
+        )
         prev_lot["user_edited"] = True
         prev_lot["extraction_status"] = "pending"
         prev_lot["next_window_index"] = 0
@@ -775,6 +855,10 @@ def apply_lot_mutation(
         src = lots_by_id[src_id]
         tgt = lots_by_id[tgt_id]
         tgt["photo_seqs"] = sorted(set(tgt["photo_seqs"]) | set(src["photo_seqs"]))
+        tgt["resolved_problem_seqs"] = sorted(
+            {int(x) for x in (tgt.get("resolved_problem_seqs") or [])}
+            | {int(x) for x in (src.get("resolved_problem_seqs") or [])}
+        )
         tgt["first_seq_index"] = tgt["photo_seqs"][0]
         tgt["user_edited"] = True
         tgt["extraction_status"] = "pending"
