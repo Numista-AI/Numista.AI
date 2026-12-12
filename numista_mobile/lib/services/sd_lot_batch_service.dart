@@ -141,6 +141,11 @@ class SdLotGroup {
   final int nextWindowIndex;
   final String extractionError;
 
+  bool get isUnassigned =>
+      lotDocId == 'lot_unassigned' ||
+      lotDocId.startsWith('lot_unassigned_') ||
+      lotNumber.trim().toUpperCase() == 'UNASSIGNED';
+
   const SdLotGroup({
     required this.lotDocId,
     required this.sortOrder,

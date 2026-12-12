@@ -15,6 +15,7 @@ All 12 endpoints live under /api/v1/sd_batches and are protected by:
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
@@ -30,8 +31,8 @@ from google.genai import types as genai_types
 from PIL import Image
 from pydantic import BaseModel, Field, field_validator
 
+import config as app_config
 from config import (
-    DEFAULT_VISION_MODEL,
     GEMINI_FLASH_MODEL,
     GEMINI_PRO_MODEL,
     gemini4_thinking_config,
@@ -68,6 +69,7 @@ from services.sd_lot_grouping_service import (
     category_to_item_type,
     group_photos_into_lots,
     infer_currency_type,
+    is_unassigned_lot,
     parse_stage1_response,
     post_validate_extracted_items,
     recompute_lot_warnings,
@@ -76,6 +78,7 @@ from services.sd_lot_grouping_service import (
     strip_greysheet_keys,
     strip_json_fences,
 )
+from services.sd_lot_qr_service import decode_ajlot_qr_from_bytes
 from services.sd_lot_ordering import (
     InvalidImageError,
     MAX_BATCH_PHOTOS,
@@ -538,24 +541,47 @@ def _call_gemini_with_uri_fallback(
         return str(getattr(resp, "text", "") or "")
 
 
+_ALLOWED_STAGE1_PRIMARY_MODELS = frozenset({"gemini-4-neon", "gemini-4-carbon"})
+
+
+def _resolve_stage1_vision_primary() -> str:
+    """
+    Accuracy-first Stage 1 photo fallback primary: gemini-4-neon (high resolution).
+    Never uses retired models or lite fallbacks.
+    """
+    candidate = str(
+        getattr(app_config, "GEMINI_ACCURACY_MODEL", None)
+        or os.getenv("GEMINI_ACCURACY_MODEL")
+        or os.getenv("GEMINI_NEON_MODEL")
+        or "gemini-4-neon"
+    ).strip()
+    if candidate not in _ALLOWED_STAGE1_PRIMARY_MODELS:
+        return "gemini-4-neon"
+    return candidate
+
+
+def _resolve_stage1_vision_retry() -> str:
+    retry = str(GEMINI_FLASH_MODEL or "").strip()
+    return retry if retry == "gemini-4-hydrogen" else "gemini-4-hydrogen"
+
+
 def _detect_stage1_mini_batch(
     photos_chunk: Sequence[Dict[str, Any]],
     owner_key: str,
     batch_id: str,
 ) -> Dict[int, Dict[str, Any]]:
     """
-    Run Stage 1 Lot Card OCR on up to 4 photos.
-    GEM Build Check #1: Primary and retry both stay strictly on Gemini 4
-    (DEFAULT_VISION_MODEL / GEMINI_FLASH_MODEL = gemini-4-hydrogen — ZERO fallback
-    to deprecated/older 3.5 models).
+    Run Stage 1 Lot Card OCR on up to 4 non-QR photos.
+    Accuracy-first primary: gemini-4-neon at high_resolution=True;
+    retry only on gemini-4-hydrogen at high_resolution=True.
     """
     expected_seqs = [int(p["seq_index"]) for p in photos_chunk]
-    # Primary + 1 retry both strictly within Gemini 4 (no 3.5 fallback)
-    primary_model = DEFAULT_VISION_MODEL if str(DEFAULT_VISION_MODEL).startswith("gemini-4-") else GEMINI_FLASH_MODEL
+    primary_model = _resolve_stage1_vision_primary()
+    retry_model = _resolve_stage1_vision_retry()
     attempts = [
         (primary_model, STAGE1_LOT_CARD_PROMPT),
         (
-            GEMINI_FLASH_MODEL,
+            retry_model,
             STAGE1_LOT_CARD_PROMPT
             + "\nIMPORTANT: Return ONLY valid raw JSON matching the exact schema with no commentary.",
         ),
@@ -571,7 +597,7 @@ def _detect_stage1_mini_batch(
                 owner_key=owner_key,
                 batch_id=batch_id,
                 stage="stage1_detect",
-                high_resolution=False,
+                high_resolution=True,
             )
             parsed_map = parse_stage1_response(raw_text, expected_seqs)
             if len(parsed_map) == len(expected_seqs):
@@ -1179,6 +1205,9 @@ async def upload_sd_batch_photo(
     except InvalidImageError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # Non-blocking OpenCV AJLOT QR pre-scan in worker thread (GEM M3)
+    qr_res = await asyncio.to_thread(decode_ajlot_qr_from_bytes, sanitized["display_bytes"])
+
     safe_leaf = sanitize_gcs_leaf_name(clean_filename)
     orig_blob_path = f"users/{owner_key}/sd_batches/{batch_id}/originals/{seq_index:04d}_{safe_leaf}.jpg"
     disp_blob_path = f"users/{owner_key}/sd_batches/{batch_id}/display/{seq_index:04d}_{safe_leaf}.jpg"
@@ -1203,6 +1232,9 @@ async def upload_sd_batch_photo(
         "gcs_display_uri": gcs_disp_uri,
         "exif_captured_at": sanitized["exif_captured_at"],
         "dropped": False,
+        "qr_scan_status": qr_res.get("qr_scan_status", "error"),
+        "qr_status": qr_res.get("qr_status", "none"),
+        "qr_detected_lots": list(qr_res.get("qr_detected_lots") or []),
         "stage1_status": "pending",
         "has_lot_card": False,
         "detected_lot_number": "",
@@ -1336,35 +1368,109 @@ def detect_sd_batch_lots(
         if req.force_redetect or p.get("stage1_status") != "done"
     ]
     if uncached:
-        is_admin = user.get("admin") is True
-        paid = _is_paid_tier(user)
-        detect_limit = SD_BATCH_DETECT_PAID_LIMIT if paid else SD_BATCH_DETECT_FREE_LIMIT
-        check_and_increment_sd_dual_rate_cap(
-            uid=_rate_key(user),
-            endpoint="sd_batch_detect_photos",
-            amount=len(uncached),
-            per_user_limit=detect_limit,
-            global_limit=SD_BATCH_DETECT_GLOBAL_LIMIT,
-            is_admin=is_admin,
-            label="SD Lot Card scan",
-        )
-
-        # Process up to 4 photos per Gemini call with max_workers=2
-        mini_batches = [uncached[i : i + 4] for i in range(0, len(uncached), 4)]
-        merged_results: Dict[int, Dict[str, Any]] = {}
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = [
-                pool.submit(_detect_stage1_mini_batch, mb, owner_key, batch_id)
-                for mb in mini_batches
-            ]
-            for fut in futures:
-                merged_results.update(fut.result())
-
         photos_by_seq = {int(p["seq_index"]): p for p in all_photos}
-        for seq, fields in merged_results.items():
-            batch_ref.collection("photos").document(f"{seq:04d}").set(fields, merge=True)
-            if seq in photos_by_seq:
-                photos_by_seq[seq].update(fields)
+        needs_gemini: List[Dict[str, Any]] = []
+        qr_updates: Dict[int, Dict[str, Any]] = {}
+
+        for p in uncached:
+            seq = int(p["seq_index"])
+            # Fallback OpenCV QR scan once for pre-upgrade photos missing qr_scan_status == "done"
+            if req.force_redetect or p.get("qr_scan_status") != "done":
+                bkt, blb = validate_batch_gcs_uri(str(p.get("gcs_display_uri") or ""), owner_key, batch_id)
+                try:
+                    raw_disp = storage_client.bucket(bkt).blob(blb).download_as_bytes()
+                except Exception:
+                    raw_disp = b""
+                if raw_disp:
+                    qr_res = decode_ajlot_qr_from_bytes(raw_disp)
+                    p["qr_scan_status"] = qr_res.get("qr_scan_status", "error")
+                    p["qr_status"] = qr_res.get("qr_status", "none")
+                    p["qr_detected_lots"] = list(qr_res.get("qr_detected_lots") or [])
+                    qr_updates[seq] = {
+                        "qr_scan_status": p["qr_scan_status"],
+                        "qr_status": p["qr_status"],
+                        "qr_detected_lots": p["qr_detected_lots"],
+                    }
+
+            qr_status = str(p.get("qr_status") or "none")
+            qr_lots = list(p.get("qr_detected_lots") or [])
+            if qr_status == "single" and len(qr_lots) == 1:
+                lot_code = qr_lots[0]
+                fields = {
+                    "qr_scan_status": p.get("qr_scan_status", "done"),
+                    "qr_status": "single",
+                    "qr_detected_lots": [lot_code],
+                    "stage1_status": "done",
+                    "has_lot_card": True,
+                    "detected_lot_number": lot_code,
+                    "lot_card_confidence": 1.0,
+                    "detection_source": "qr_deterministic",
+                    "card_evidence": f"Thermal Lot QR decoded: AJLOT:{lot_code}",
+                    "card_orientation_ambiguous": False,
+                    "alternative_lot_number": "",
+                    "multiple_cards_in_frame": False,
+                    "photo_role": "lot_anchor_overview",
+                    "is_blurry_or_glare": False,
+                    "quality_note": "",
+                }
+                batch_ref.collection("photos").document(f"{seq:04d}").set(fields, merge=True)
+                if seq in photos_by_seq:
+                    photos_by_seq[seq].update(fields)
+            elif qr_status == "multiple" and len(qr_lots) >= 2:
+                fields = {
+                    "qr_scan_status": p.get("qr_scan_status", "done"),
+                    "qr_status": "multiple",
+                    "qr_detected_lots": qr_lots,
+                    "stage1_status": "done",
+                    "has_lot_card": True,
+                    "detected_lot_number": "",
+                    "lot_card_confidence": 0.0,
+                    "detection_source": "qr_multiple_conflict",
+                    "card_evidence": f"Multiple Thermal Lot QR codes in frame ({', '.join(qr_lots)}) — please confirm",
+                    "card_orientation_ambiguous": False,
+                    "alternative_lot_number": "",
+                    "multiple_cards_in_frame": True,
+                    "photo_role": "lot_anchor_overview",
+                    "is_blurry_or_glare": False,
+                    "quality_note": "Multiple Lot QR codes in one frame",
+                }
+                batch_ref.collection("photos").document(f"{seq:04d}").set(fields, merge=True)
+                if seq in photos_by_seq:
+                    photos_by_seq[seq].update(fields)
+            else:
+                if seq in qr_updates:
+                    batch_ref.collection("photos").document(f"{seq:04d}").set(qr_updates[seq], merge=True)
+                needs_gemini.append(p)
+
+        if needs_gemini:
+            is_admin = user.get("admin") is True
+            paid = _is_paid_tier(user)
+            detect_limit = SD_BATCH_DETECT_PAID_LIMIT if paid else SD_BATCH_DETECT_FREE_LIMIT
+            check_and_increment_sd_dual_rate_cap(
+                uid=_rate_key(user),
+                endpoint="sd_batch_detect_photos",
+                amount=len(needs_gemini),
+                per_user_limit=detect_limit,
+                global_limit=SD_BATCH_DETECT_GLOBAL_LIMIT,
+                is_admin=is_admin,
+                label="SD Lot Card scan",
+            )
+
+            # Process up to 4 non-QR photos per Gemini call with max_workers=2
+            mini_batches = [needs_gemini[i : i + 4] for i in range(0, len(needs_gemini), 4)]
+            merged_results: Dict[int, Dict[str, Any]] = {}
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [
+                    pool.submit(_detect_stage1_mini_batch, mb, owner_key, batch_id)
+                    for mb in mini_batches
+                ]
+                for fut in futures:
+                    merged_results.update(fut.result())
+
+            for seq, fields in merged_results.items():
+                batch_ref.collection("photos").document(f"{seq:04d}").set(fields, merge=True)
+                if seq in photos_by_seq:
+                    photos_by_seq[seq].update(fields)
 
     # Determine next_seq
     last_seq = int(window[-1]["seq_index"]) if window else req.start_seq - 1
@@ -1596,9 +1702,9 @@ def extract_sd_batch_lots(
             if req.force_reextract or l.get("extraction_status") != "extracted"
         ]
 
-    # Guard lot_unassigned unless explicitly opted in
+    # Guard unassigned buckets (leading or mid-sequence) unless explicitly opted in
     for lot in selected_pool:
-        if lot["lot_doc_id"] == "lot_unassigned" and not req.include_unassigned:
+        if is_unassigned_lot(lot) and not req.include_unassigned:
             if req.lot_ids or len(selected_pool) == 1:
                 raise HTTPException(
                     status_code=400,
@@ -1608,7 +1714,7 @@ def extract_sd_batch_lots(
                     ),
                 )
     if not req.include_unassigned:
-        selected_pool = [l for l in selected_pool if l["lot_doc_id"] != "lot_unassigned"]
+        selected_pool = [l for l in selected_pool if not is_unassigned_lot(l)]
 
     if not selected_pool:
         all_items = [snap.to_dict() or {} for snap in batch_ref.collection("items").stream()]
@@ -1846,7 +1952,7 @@ def extract_sd_batch_lots(
         l["lot_doc_id"]
         for l in refreshed_lots
         if l.get("extraction_status") != "extracted"
-        and (req.include_unassigned or l["lot_doc_id"] != "lot_unassigned")
+        and (req.include_unassigned or not is_unassigned_lot(l))
     ]
     all_items = [snap.to_dict() or {} for snap in batch_ref.collection("items").stream()]
     done = len(remaining_lot_ids) == 0 and active_lot_next_window is None
