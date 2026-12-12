@@ -781,7 +781,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
                     ),
                     const SizedBox(height: 2),
                     const Text(
-                      'Type a question, or use the buttons. Morgan will help.',
+                      'Pull up a chair — ask me about any coin or value.',
                       style: TextStyle(fontSize: 20, color: Color(0xFF0B1A2E)),
                     ),
                     if (ownedItemCount > 0) ...[

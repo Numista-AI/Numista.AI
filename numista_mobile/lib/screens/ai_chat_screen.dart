@@ -1099,12 +1099,11 @@ class _AiChatScreenState extends State<AiChatScreen> {
                   },
                 ),
 
-                // Suggestion pills (empty state)
-                if (_messages.isEmpty && !_isLoadingHistory && !_isLoadingContext)
-                  _buildSuggestions(),
-
-                // Message list
-                Expanded(child: _buildMessageList()),
+                // Suggestion pills (empty state — scrollable inside Expanded so it never overflows on compact heights/200% zoom)
+                if (_messages.isEmpty && !_isLoading && !_isLoadingHistory && !_isLoadingContext)
+                  Expanded(child: SingleChildScrollView(child: _buildSuggestions()))
+                else
+                  Expanded(child: _buildMessageList()),
 
                 // Input bar
                 _buildInputBar(),
@@ -1290,10 +1289,10 @@ class _AiChatScreenState extends State<AiChatScreen> {
         children: [
           Text(
             _ctx != null && !_ctx!.isEmpty
-                ? 'Hi $_displayName! Try asking:'
-                : 'Try asking:',
+                ? 'Hey $_displayName — Morgan here. Pull up a chair and ask:'
+                : 'Morgan here — pull up a chair and ask:',
             style: TextStyle(
-                color: _sub, fontSize: 13, fontWeight: FontWeight.w600),
+                color: _sub, fontSize: 18, fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 10),
           Wrap(
@@ -2297,7 +2296,7 @@ class _AiChatScreenState extends State<AiChatScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            '${metal.toUpperCase()} MELT VALUE (${oz.toStringAsFixed(4)} oz)',
+            '${metal.toUpperCase()} MELT FLOOR (${oz.toStringAsFixed(4)} oz)',
             style: TextStyle(color: _sub, fontSize: 16, fontWeight: FontWeight.bold, letterSpacing: 0.4),
           ),
           const SizedBox(height: 4),

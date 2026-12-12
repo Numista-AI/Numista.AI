@@ -88,7 +88,13 @@ def test_collector_notices_have_zero_jargon_or_crude_terms():
     ):
         assert validate_morgan_copy(collector_msg) == []
 
-    # Validator catches forbidden tech jargon, crude words, and robotic phrases
+    # Validator catches forbidden tech jargon (including 'model'/'models'), crude words, and robotic phrases
+    assert any(
+        v == "tech_jargon:model"
+        for v in validate_morgan_copy(
+            "Our primary coin-reading model was briefly busy, so I used a backup model."
+        )
+    )
     assert any(
         v.startswith("tech_jargon:")
         for v in validate_morgan_copy("The Gemini API returned invalid JSON from Firestore.")
