@@ -1550,14 +1550,9 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Flexible(child: headerText),
-                          const SizedBox(width: 8),
-                          Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: picker)),
-                        ],
-                      ),
+                      headerText,
+                      const SizedBox(height: 8),
+                      picker,
                       if (_currentTab == 'Coins' && _cachedCoinsDocs.isNotEmpty) ...[
                         const SizedBox(height: 6),
                         HeaderStatsBar(
@@ -5495,46 +5490,73 @@ class MyCollectionSegmentedControl extends StatelessWidget {
       kCollectionTabOther,
     ];
 
+    final isNarrow = MediaQuery.sizeOf(context).width < 720;
+
+    List<Widget> buildTabButtons() {
+      return tabs.map((tab) {
+        final isSelected = selectedTab == tab;
+        return Semantics(
+          button: true,
+          selected: isSelected,
+          label: tab,
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: () => onTabChanged(tab),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48, minWidth: 64),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  alignment: Alignment.center,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: isSelected ? selectedColor : Colors.transparent,
+                    borderRadius: BorderRadius.circular(6),
+                    boxShadow: isSelected
+                        ? [
+                            BoxShadow(
+                              color: Colors.black.withAlpha(20),
+                              blurRadius: 4,
+                              offset: const Offset(0, 2),
+                            )
+                          ]
+                        : [],
+                  ),
+                  child: Text(
+                    tab,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: isSelected ? activeTextColor : textColor,
+                      fontSize: 18,
+                      fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }).toList();
+    }
+
     return Container(
-      padding: EdgeInsets.all(4),
+      key: const Key('my_collection_segmented_control'),
+      padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
         color: bgColor,
         borderRadius: BorderRadius.circular(8),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: tabs.map((tab) {
-          final isSelected = selectedTab == tab;
-          return GestureDetector(
-            onTap: () => onTabChanged(tab),
-            child: AnimatedContainer(
-              duration: Duration(milliseconds: 200),
-              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              decoration: BoxDecoration(
-                color: isSelected ? selectedColor : Colors.transparent,
-                borderRadius: BorderRadius.circular(6),
-                boxShadow: isSelected
-                    ? [
-                        BoxShadow(
-                          color: Colors.black.withAlpha(20),
-                          blurRadius: 4,
-                          offset: Offset(0, 2),
-                        )
-                      ]
-                    : [],
-              ),
-              child: Text(
-                tab,
-                style: TextStyle(
-                  color: isSelected ? activeTextColor : textColor,
-                  fontSize: 13,
-                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                ),
-              ),
+      child: isNarrow
+          ? Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: buildTabButtons(),
+            )
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: buildTabButtons(),
             ),
-          );
-        }).toList(),
-      ),
     );
   }
 }

@@ -2033,6 +2033,12 @@ class PhoneMenuOverlay extends StatelessWidget {
         style: TextStyle(fontSize: 20, color: Color(0xFF0B1A2E)),
       ),
       const SizedBox(height: 12),
+      _buildMenuRow(
+        label: 'Ask Morgan',
+        icon: Icons.auto_awesome_outlined,
+        isActive: activeRoute == 'AI Deepdive' || activeRoute == 'Ask Morgan',
+        onTap: () => onSelectRoute('AI Deepdive'),
+      ),
       ..._kTopLevelNavItems.map((item) => _buildMenuRow(
             label: item.label,
             icon: item.icon,

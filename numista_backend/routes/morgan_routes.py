@@ -1008,7 +1008,7 @@ def is_value_intent(
     query: str,
     prior_coin_context: Optional[Dict[str, Any]] = None,
 ) -> bool:
-    """Detects value asks and E2 condition/grade/mint follow-ups when coin_context exists."""
+    """Detects value asks, bare graded-coin lookups, and E2 condition/grade/mint follow-ups."""
     q = str(query or "").strip().lower()
     if not q:
         return False
@@ -1021,6 +1021,27 @@ def is_value_intent(
             return True
         if re.search(r"\b(au|xf|ef|vf|vg|f|g|bu|ms\d*|pr\d*|pf\d*|[pdso]|cc)\b", q):
             return True
+    # Bare certified/graded coin specification (e.g. '1921 Morgan Dollar PCGS MS64' on a fresh chat)
+    if (
+        re.search(r"\b(1[789]\d{2}|20\d{2})\b", q)
+        and parse_sheldon_grade(q)[0] is not None
+        and any(
+            c_kw in q
+            for c_kw in (
+                "dollar", "morgan", "peace", "eagle", "buffalo", "half", "franklin",
+                "kennedy", "walking", "quarter", "dime", "mercury", "roosevelt",
+                "nickel", "cent", "penny", "lincoln", "indian", "barber", "seated",
+            )
+        )
+        and not any(
+            non_val in q
+            for non_val in (
+                "add ", "save ", "delete ", "remove ", "edit ", "find ", "search ",
+                "where ", "how do ", "tell me", "history", "fact", "open ", "go to ",
+            )
+        )
+    ):
+        return True
     return False
 
 
@@ -1038,8 +1059,8 @@ def _enforce_signed_in_valuation_cap(user: Dict[str, Any]) -> Dict[str, Any]:
 
 
 PUBLIC_VALUE_PREVIEW_MODEL_TIMEOUT_SECONDS = 8.0
-COPILOT_EXTRACT_NEON_TIMEOUT_SECONDS = 10.0
-COPILOT_EXTRACT_FALLBACK_TIMEOUT_SECONDS = 6.0
+COPILOT_EXTRACT_NEON_TIMEOUT_SECONDS = 14.0
+COPILOT_EXTRACT_FALLBACK_TIMEOUT_SECONDS = 8.0
 PUBLIC_PHOTO_NEON_TIMEOUT_SECONDS = 22.0
 PUBLIC_PHOTO_FALLBACK_TIMEOUT_SECONDS = 18.0
 

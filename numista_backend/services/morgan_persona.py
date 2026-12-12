@@ -131,6 +131,8 @@ FORBIDDEN_TECH_JARGON: Tuple[str, ...] = (
     "uvicorn",
     "cloud run",
     "vertex ai",
+    "model",
+    "models",
 )
 
 FORBIDDEN_CRUDE_TERMS: Tuple[str, ...] = (

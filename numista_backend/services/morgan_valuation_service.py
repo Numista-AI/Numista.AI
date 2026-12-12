@@ -47,7 +47,8 @@ CONDITION_OPTIONS: List[str] = [
 ]
 
 NEON_HYDROGEN_FALLBACK_DISCLOSURE = (
-    "Our primary coin-reading model was briefly busy, so I used a backup model for this answer."
+    "Our primary coin-reading assistant was briefly busy, so I used a backup helper "
+    "for this answer. You can tap Refresh anytime for a second look."
 )
 
 PRICE_GUIDE_SOURCE_LABEL = "Numista Market Price Guide (Retail)"
@@ -687,7 +688,10 @@ def value_coin(
             melt_value=melt_block,
             unconfirmed=False,
             spot_unavailable_note=spot_note,
-            follow_up_question=f"What condition is your {coin_label} in so I can give you an accurate collector value range?",
+            follow_up_question=(
+                f"Nice pick — before I quote a collector range on your {coin_label}, "
+                "how does it look: worn from circulation, light wear on the high spots, or shiny and uncirculated?"
+            ),
             condition_options=list(CONDITION_OPTIONS),
             model_fallback_disclosure=model_fallback_disclosure,
             can_add_to_collection=not is_signed_out_preview,
@@ -706,7 +710,7 @@ def value_coin(
             series=query.program_series,
             subject=query.theme_subject,
             mint=query.mint_mark,
-            timeout_ms=3500,
+            timeout_ms=20000,
             grade=query.grade,
             grading_service=query.grading_service,
             has_cac=query.has_cac,
@@ -824,7 +828,8 @@ def compose_value_first_reply(
             mv = p.melt_value
             lines.append(
                 f"{mv.metal} Melt Value: {_format_usd(mv.amount_usd)} "
-                f"({mv.troy_oz:.4f} oz at {_format_usd(mv.spot_price_usd)}/oz — {mv.source_label})."
+                f"({mv.troy_oz:.4f} oz at {_format_usd(mv.spot_price_usd)}/oz — {mv.source_label}; "
+                f"intrinsic melt floor — {mv.metal.lower()} coins generally won't sell below melt)."
             )
         elif p.spot_unavailable_note:
             lines.append(p.spot_unavailable_note)

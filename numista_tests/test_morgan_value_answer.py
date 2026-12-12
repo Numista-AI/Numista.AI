@@ -564,7 +564,9 @@ def test_t13_neon_to_hydrogen_fallback(monkeypatch):
     )
     assert calls == ["gemini-4-neon", "gemini-4-hydrogen"]
     assert used_model == "gemini-4-hydrogen"
-    assert disclosure is not None and "backup model" in disclosure
+    assert disclosure is not None
+    assert "backup helper" in disclosure
+    assert "model" not in disclosure.lower()
 
 
 # T14: History payload sanitizer strips photo_bytes and caps length
@@ -1162,3 +1164,161 @@ def test_t22_signed_out_4th_lookup_with_6_history_entries_returns_friendly_429_n
     assert "sign in free" in msg_low
     assert "reset" in msg_low
     assert call_count["n"] == calls_before_4th
+
+
+# T23: P28 Blocker 1 regression — PermitAccess=False metadata nodes + 1885 AU & 1921 PCGS MS64 Morgan lookup
+def test_t23_greysheet_permit_false_metadata_and_morgan_dollar_resolution(monkeypatch):
+    gs_mod.clear_greysheet_memory_caches()
+    monkeypatch.setenv("GREYSHEET_API_KEY", "synth-key")
+    monkeypatch.setenv("GREYSHEET_API_TOKEN", "synth-token")
+
+    # Synthetic node tree & collectibles mirroring v2 metadata shape (PermitAccess=False with Data; zero real GSIDs/prices)
+    synth_children = {
+        1: [
+            {"Id": 10, "Name": "Half Dollars", "CollectibleChildrenCountLive": 0, "NodeChildrenCountLive": 1},
+            {"Id": 20, "Name": "Dollars", "CollectibleChildrenCountLive": 0, "NodeChildrenCountLive": 3},
+        ],
+        10: [
+            {"Id": 101, "Name": "Franklin Half Dollars (1948–1963)", "CollectibleChildrenCountLive": 2, "NodeChildrenCountLive": 0},
+        ],
+        20: [
+            {"Id": 201, "Name": "Morgan Dollars (1878–1921)", "CollectibleChildrenCountLive": 9, "NodeChildrenCountLive": 0},
+            {"Id": 202, "Name": "Morgan Dollars, Proof (1878–1921)", "CollectibleChildrenCountLive": 2, "NodeChildrenCountLive": 0},
+            {"Id": 203, "Name": "Peace Dollars (1921–1935)", "CollectibleChildrenCountLive": 2, "NodeChildrenCountLive": 0},
+        ],
+    }
+    synth_collectibles = {
+        201: [
+            {"Gsid": 90001, "Name": "Morgan $1 Pre-1921 MS [Type]", "IsType": True, "MintMark": None},
+            {"Gsid": 90002, "Name": "1885 $1 VAM-5 MS", "MintMark": None},
+            {"Gsid": 90003, "Name": "1885 $1 MS PL", "MintMark": None},
+            {"Gsid": 90004, "Name": "1885-CC $1 MS", "MintMark": "CC"},
+            {"Gsid": 90005, "Name": "1885-O $1 MS", "MintMark": "O"},
+            {"Gsid": 90006, "Name": "1885 $1 MS", "MintMark": None},
+            {"Gsid": 90007, "Name": "1921 $1 Zerbe Special Strike SP", "MintMark": None},
+            {"Gsid": 90008, "Name": "1921 $1 Morgan, Pitted Reverse, VAM-41A MS", "MintMark": None},
+            {"Gsid": 90009, "Name": "1921 $1 Morgan MS", "MintMark": None},
+            {"Gsid": 90010, "Name": "1921-D $1 MS", "MintMark": "D"},
+        ],
+        202: [
+            {"Gsid": 90020, "Name": "1921 $1 Chapman PR", "MintMark": None},
+        ],
+        203: [
+            {"Gsid": 90030, "Name": "1921 $1 Peace MS", "MintMark": None},
+        ],
+    }
+    synth_pricing = {
+        90006: [{"PricingData": [
+            {"Grade": 50, "CpgVal": "52.00", "GreyVal": "40.00", "IsCac": False},
+            {"Grade": 55, "CpgVal": "58.00", "GreyVal": "44.00", "IsCac": False},
+            {"Grade": 58, "CpgVal": "64.00", "GreyVal": "48.00", "IsCac": False},
+            {"Grade": 63, "CpgVal": "85.00", "GreyVal": "66.00", "IsCac": False},
+        ]}],
+        90004: [{"PricingData": [
+            {"Grade": 50, "CpgVal": "700.00", "GreyVal": "560.00", "IsCac": False},
+            {"Grade": 58, "CpgVal": "780.00", "GreyVal": "620.00", "IsCac": False},
+        ]}],
+        90009: [{"PricingData": [
+            {"Grade": 50, "CpgVal": "42.00", "GreyVal": "33.00", "IsCac": False},
+            {"Grade": 64, "CpgVal": "80.00", "GreyVal": "62.00", "IsCac": False},
+        ]}],
+    }
+
+    def _fake_http_get(url, headers=None, params=None, verify=True, timeout=15):
+        resp = MagicMock()
+        resp.status_code = 200
+        nid = (params or {}).get("NodeId")
+        gsid = (params or {}).get("Gsid")
+        if url.endswith("/GetNodeChildrenRequest"):
+            resp.json.return_value = {
+                "PermitAccess": False,
+                "AccessDeniedMessage": "",
+                "Data": synth_children.get(nid, []),
+            }
+        elif url.endswith("/GetCollectibleByNodeRequest"):
+            resp.json.return_value = {
+                "PermitAccess": False,
+                "AccessDeniedMessage": "",
+                "Data": synth_collectibles.get(nid, []),
+            }
+        elif url.endswith("/GetPricingRequest"):
+            if gsid == 99999:
+                resp.json.return_value = {
+                    "PermitAccess": False,
+                    "AccessDeniedMessage": "Subscription required",
+                    "Data": [],
+                }
+            else:
+                resp.json.return_value = {
+                    "PermitAccess": True,
+                    "AccessDeniedMessage": "",
+                    "Data": synth_pricing.get(gsid, []),
+                }
+        else:
+            resp.json.return_value = {"PermitAccess": False, "Data": []}
+        return resp
+
+    monkeypatch.setattr("requests.get", _fake_http_get)
+    fake_db = _FakeFirestore()
+    svc = GreysheetService(db=fake_db)
+
+    # Denied empty Data still returns None
+    assert svc._get("GetPricingRequest", {"Gsid": 99999}) is None
+
+    # Turn 1 -> Turn 2 E2 flow for 'What is my 1885 Morgan dollar worth?' -> 'Light Wear (AU)'
+    monkeypatch.setattr(morgan_routes, "db", fake_db)
+    monkeypatch.setattr(morgan_routes, "genai_client", None)
+
+    t1 = client.post("/api/morgan/copilot", json={"query": "What is my 1885 Morgan dollar worth?"})
+    assert t1.status_code == 200
+    d1 = t1.json()
+    assert d1["valuations"][0]["status"] == "needs_condition"
+    assert len(d1["valuations"][0]["condition_options"]) == 4
+
+    t2 = client.post(
+        "/api/morgan/copilot",
+        json={
+            "query": "Light Wear (AU)",
+            "chat_history": [
+                {"role": "user", "content": "What is my 1885 Morgan dollar worth?"},
+                {"role": "assistant", "content": d1["response"], "coin_context": d1["coin_context"]},
+            ],
+        },
+    )
+    assert t2.status_code == 200
+    d2 = t2.json()
+    v2 = d2["valuations"][0]
+    assert v2["status"] == "valued"
+    assert v2["collector_value"]["low_usd"] == 52.0
+    assert v2["collector_value"]["high_usd"] == 64.0
+    assert "AU50" in v2["collector_value"]["assumed_grade"]
+    assert "melt floor" in d2["response"].lower()
+    assert "model" not in d2["response"].lower()
+
+    # Certified 1921 Morgan Dollar PCGS MS64 -> picks 90009 ('1921 $1 Morgan MS'), NOT Peace/Chapman/Zerbe/VAM
+    for cert_q in ("What is a 1921 Morgan Dollar PCGS MS64 worth?", "1921 Morgan Dollar PCGS MS64"):
+        t_cert = client.post("/api/morgan/copilot", json={"query": cert_q})
+        assert t_cert.status_code == 200
+        d_cert = t_cert.json()
+        vc = d_cert["valuations"][0]
+        assert vc["status"] == "valued"
+        assert vc["collector_value"]["assumed_grade"] == "PCGS MS64"
+        assert vc["collector_value"]["low_usd"] == 72.0
+        assert vc["collector_value"]["high_usd"] == 88.0
+
+    # Branch-mint 1885-CC picks 90004 ('1885-CC $1 MS'), NOT Philadelphia 90006
+    cc_val = value_coin(
+        CoinValueQuery(
+            year="1885",
+            mint_mark="CC",
+            denomination="Dollar",
+            program_series="Morgan Dollar",
+            condition="Light Wear (AU)",
+            is_silver=True,
+        ),
+        gs_service=svc,
+        spot_meta=SYNTH_SPOT,
+    )
+    assert cc_val.status == "valued"
+    assert cc_val.collector_value.low_usd == 700.0
+    gs_mod.clear_greysheet_memory_caches()

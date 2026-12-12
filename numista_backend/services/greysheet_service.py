@@ -25,6 +25,23 @@ logger = logging.getLogger("greysheet_service")
 DEFAULT_BASE_URL = "https://cpgpublicapiv2.greysheet.com/api"
 BASE_URL = os.environ.get("GREYSHEET_BASE_URL") or DEFAULT_BASE_URL
 
+# Module-level process caches shared across GreysheetService(db=...) instances so
+# per-request service instantiation in Morgan valuation routes reuses warm catalog data.
+_GLOBAL_LEAF_NODES_CACHE: Optional[List[Dict[str, Any]]] = None
+_GLOBAL_COLLECTIBLES_CACHE: Dict[int, List[Dict[str, Any]]] = {}
+_GLOBAL_PRICING_CACHE: Dict[int, List[Dict[str, Any]]] = {}
+_GLOBAL_PRICING_AS_OF: Dict[int, str] = {}
+
+
+def clear_greysheet_memory_caches() -> None:
+    """Reset module-level Greysheet in-memory caches (for deterministic unit tests)."""
+    global _GLOBAL_LEAF_NODES_CACHE
+    _GLOBAL_LEAF_NODES_CACHE = None
+    _GLOBAL_COLLECTIBLES_CACHE.clear()
+    _GLOBAL_PRICING_CACHE.clear()
+    _GLOBAL_PRICING_AS_OF.clear()
+
+
 class GreysheetService:
     def __init__(self, db: Optional[firestore.Client] = None):
         self._db = db
@@ -32,10 +49,12 @@ class GreysheetService:
         self._api_key = None
         self._api_token = None
         self._headers = None
-        self._leaf_nodes_cache = None  # In-memory cache of leaf nodes
-        self._collectibles_cache = {}  # Cache of node_id -> collectibles list
-        self._pricing_cache = {}       # Cache of gsid -> pricing data list
-        self._pricing_as_of = {}       # Cache of gsid -> ISO UTC timestamp
+        # Share warm process caches when backed by Firestore; keep db=None unit tests isolated.
+        self._use_shared_cache = db is not None
+        self._leaf_nodes_cache = _GLOBAL_LEAF_NODES_CACHE if self._use_shared_cache else None
+        self._collectibles_cache = _GLOBAL_COLLECTIBLES_CACHE if self._use_shared_cache else {}
+        self._pricing_cache = _GLOBAL_PRICING_CACHE if self._use_shared_cache else {}
+        self._pricing_as_of = _GLOBAL_PRICING_AS_OF if self._use_shared_cache else {}
         self._quota_service = GreysheetQuotaService(db=db)
         
     def _lazy_init(self) -> bool:
@@ -78,10 +97,13 @@ class GreysheetService:
             if response.status_code == 200:
                 payload = response.json()
                 if isinstance(payload, dict) and payload.get("PermitAccess") is False:
-                    logger.warning(
-                        f"[Greysheet] API access denied for {endpoint}: {payload.get('AccessDeniedMessage', '')}"
-                    )
-                    return None
+                    data_items = payload.get("Data")
+                    has_non_empty_data = isinstance(data_items, list) and len(data_items) > 0
+                    if not has_non_empty_data:
+                        logger.warning(
+                            f"[Greysheet] API access denied for {endpoint}: {payload.get('AccessDeniedMessage', '')}"
+                        )
+                        return None
                 # Increment atomic call count on successful response
                 self._quota_service.increment_call_count()
                 return payload
@@ -225,9 +247,37 @@ class GreysheetService:
         """
         Recursively crawl U.S. Coins (NodeId=1) to retrieve all leaf nodes.
         Leaf nodes are nodes with CollectibleChildrenCountLive > 0 or NodeChildrenCountLive == 0.
+        Uses process-memory + 7-day Firestore cache (greysheet_cache/us_leaf_nodes_v1) so cold
+        Cloud Run instances resolve leaf nodes in one Firestore read rather than 31 HTTP calls.
         """
-        if self._leaf_nodes_cache and not force_refresh:
-            return self._leaf_nodes_cache
+        global _GLOBAL_LEAF_NODES_CACHE
+        if not force_refresh:
+            if self._leaf_nodes_cache:
+                return self._leaf_nodes_cache
+            if self._use_shared_cache and _GLOBAL_LEAF_NODES_CACHE:
+                self._leaf_nodes_cache = _GLOBAL_LEAF_NODES_CACHE
+                return self._leaf_nodes_cache
+            if self._db:
+                try:
+                    doc_ref = self._db.collection("greysheet_cache").document("us_leaf_nodes_v1")
+                    doc = doc_ref.get()
+                    if doc.exists:
+                        cache_data = doc.to_dict() or {}
+                        updated_at = cache_data.get("updated_at")
+                        cached_nodes = cache_data.get("data") or []
+                        if cached_nodes and len(cached_nodes) > 5 and (
+                            self._quota_service.is_cache_valid(updated_at, ttl_hours=168)
+                            or self._quota_service.is_hard_cap_engaged()
+                        ):
+                            logger.info(
+                                f"[Greysheet Cache] Hit (168h TTL) for us_leaf_nodes_v1 ({len(cached_nodes)} nodes)"
+                            )
+                            self._leaf_nodes_cache = cached_nodes
+                            if self._use_shared_cache:
+                                _GLOBAL_LEAF_NODES_CACHE = cached_nodes
+                            return cached_nodes
+                except Exception as e:
+                    logger.warning(f"[Greysheet Cache] Error reading us_leaf_nodes_v1: {e}")
 
         logger.info("[Greysheet] Crawling U.S. Coins catalog nodes...")
         leaf_nodes = []
@@ -267,6 +317,17 @@ class GreysheetService:
                         leaf_nodes.append(child_info)
 
         self._leaf_nodes_cache = leaf_nodes
+        if self._use_shared_cache and len(leaf_nodes) > 5:
+            _GLOBAL_LEAF_NODES_CACHE = leaf_nodes
+        if self._db and len(leaf_nodes) > 5:
+            try:
+                self._db.collection("greysheet_cache").document("us_leaf_nodes_v1").set({
+                    "data": leaf_nodes,
+                    "updated_at": datetime.now(timezone.utc),
+                })
+                logger.info(f"[Greysheet Cache] Wrote us_leaf_nodes_v1 ({len(leaf_nodes)} nodes)")
+            except Exception as e:
+                logger.warning(f"[Greysheet Cache] Error writing us_leaf_nodes_v1: {e}")
         logger.info(f"[Greysheet] Found {len(leaf_nodes)} U.S. Coins leaf nodes.")
         return leaf_nodes
 
@@ -363,12 +424,62 @@ class GreysheetService:
             return yr in years_in_name
         return True  # no year present in name — allow
 
+    @staticmethod
+    def _year_matches_node_name(node_name_lower: str, coin_year: str) -> bool:
+        """
+        Return True if coin_year is compatible with parenthetical year ranges in a Greysheet
+        leaf-node name, including open-ended ranges like '(1986–)' or '(2021– )' and multi-part
+        ranges like '(2007–2016, 2020)'.
+        """
+        import re as _re
+        if not coin_year or not coin_year.isdigit():
+            return True
+        yr = int(coin_year)
+        paren = _re.search(r"\(([^)]*\d{4}[^)]*)\)", node_name_lower)
+        if not paren:
+            return True
+        span_txt = paren.group(1)
+        has_constraint = False
+        # Closed ranges: 1878-1921 or 1878–1921
+        for m in _re.finditer(r"(\d{4})\s*[-\u2013]\s*(\d{4})", span_txt):
+            has_constraint = True
+            if int(m.group(1)) <= yr <= int(m.group(2)):
+                return True
+        # Open-ended ranges: 1986– or 2021-
+        for m in _re.finditer(r"(\d{4})\s*[-\u2013]\s*(?!\d)", span_txt):
+            has_constraint = True
+            if yr >= int(m.group(1)):
+                return True
+        # Standalone 4-digit years inside parens
+        closed_spans = _re.sub(r"\d{4}\s*[-\u2013]\s*\d{0,4}", " ", span_txt)
+        single_yrs = [int(x) for x in _re.findall(r"\b(\d{4})\b", closed_spans)]
+        if single_yrs:
+            has_constraint = True
+            if yr in single_yrs:
+                return True
+        return not has_constraint
+
+    @staticmethod
+    def _extract_cand_mint(cand: Dict[str, Any]) -> str:
+        """Extract normalized branch mint mark ('', 'P', 'D', 'S', 'O', 'CC', 'W') from collectible."""
+        import re as _re
+        raw_mm = str(cand.get("MintMark") or cand.get("Mint") or "").strip().upper()
+        if raw_mm and raw_mm not in ("NONE", "NULL"):
+            return raw_mm
+        nm = str(cand.get("Name") or "")
+        m = _re.search(r"\b(?:1[789]\d{2}|20\d{2})\s*-\s*(CC|[PDSOW])(?:/[A-Z]+)?\b", nm, _re.IGNORECASE)
+        if m:
+            return m.group(1).upper()
+        return ""
+
     def validate_match(
         self,
         greysheet_name: str,
         coin_data: Dict[str, Any],
         genai_client: Optional[Any] = None,
         primary_model: Optional[str] = None,
+        *,
+        node_name: str = "",
     ) -> tuple:  # (is_valid: bool, reason: str)
         """
         Plain-language cross-check: does the Greysheet collectible name make sense
@@ -379,8 +490,8 @@ class GreysheetService:
 
         Checks (in order, no AI required for the first three):
           1. Year consistency
-          2. Mint-mark consistency
-          3. Series/denomination family cross-check via _SERIES_FAMILIES
+          2. Mint-mark consistency (including Philadelphia vs branch-mint guard)
+          3. Series/denomination family cross-check via _SERIES_FAMILIES (using collectible + node context)
           4. Gemini semantic check (optional, only when coin_data has a genai_client)
         """
         import re as _re
@@ -393,6 +504,8 @@ class GreysheetService:
             return False, "greysheet_name is empty"
 
         gs_lower = greysheet_name.lower()
+        node_lower = str(node_name or "").lower()
+        combined_gs_lower = f"{gs_lower} {node_lower}".strip()
         year = str(coin_data.get("Year") or coin_data.get("year") or "").strip()
         mint = read_mint_mark(coin_data).upper()
         series = str(coin_data.get("Program/Series") or coin_data.get("series") or
@@ -408,23 +521,38 @@ class GreysheetService:
             )
 
         # ── Check 2: Mint mark ────────────────────────────────────────────────
-        # Only flag when the name contains a specific mint and it doesn't match.
         mint_kw_map = {"P": ["philadelphia", "-p "], "D": ["-d "], "S": ["-s "],
                        "O": ["-o "], "CC": ["carson city", "-cc"], "W": ["-w "]}
-        if mint and mint in mint_kw_map:
-            # Does the name assert a different mint?
+        explicit_branch_m = _re.search(
+            r"\b(?:1[789]\d{2}|20\d{2})\s*-\s*(cc|[pdsow])(?:/[a-z]+)?\b", gs_lower
+        )
+        cand_explicit_mint = explicit_branch_m.group(1).upper() if explicit_branch_m else ""
+        is_range_title = bool(_re.search(r"\d{4}\s*[-\u2013]\s*\d{4}", gs_lower))
+
+        if mint in ("", "P"):
+            if cand_explicit_mint and cand_explicit_mint != "P":
+                return False, (
+                    f"Mint mismatch: coin is Philadelphia/no-mint-mark but greysheet name "
+                    f"'{greysheet_name}' is {cand_explicit_mint}."
+                )
+        elif mint in mint_kw_map:
             for other_mint, other_kws in mint_kw_map.items():
                 if other_mint == mint:
                     continue
-                if any(kw in gs_lower for kw in other_kws):
+                if cand_explicit_mint == other_mint or any(kw in gs_lower for kw in other_kws):
                     return False, (
                         f"Mint mismatch: coin is {mint} but greysheet name "
                         f"'{greysheet_name}' appears to be {other_mint}."
                     )
+            if not is_range_title and year and year in gs_lower:
+                expected_kws = mint_kw_map[mint]
+                if cand_explicit_mint != mint and not any(kw in gs_lower for kw in expected_kws):
+                    return False, (
+                        f"Mint mismatch: coin requires mint '{mint}' but single-issue greysheet name "
+                        f"'{greysheet_name}' has no '{mint}' mint mark."
+                    )
 
         # ── Check 2b (AI-8 Founder Decision): Proof-only strike enforcement ──
-        # Proof coins MUST match a Greysheet Proof (PR/PF) row and NEVER fall back to MS.
-        # If no Proof row exists, return False so lookup yields None (no price) rather than MS price.
         if self._is_proof_coin(coin_data) and not self._is_proof_greysheet_name(gs_lower):
             return False, (
                 f"Strike mismatch (AI-8): Proof coin requires a Proof (PR/PF) row; "
@@ -432,18 +560,25 @@ class GreysheetService:
             )
 
         # ── Check 3: Series family ─────────────────────────────────────────────
+        # Greysheet individual collectibles often omit the series word from Name (e.g. '1885 $1 MS'
+        # inside leaf node 'Morgan Dollars (1878–1921)'), so check combined_gs_lower for gs_must_have.
         for series_kw, gs_must_have, gs_must_not_have in self._SERIES_FAMILIES:
             if series_kw in coin_desc:
-                if gs_must_have and gs_must_have not in gs_lower:
+                if gs_must_have and gs_must_have not in combined_gs_lower:
                     return False, (
                         f"Series mismatch: coin is '{series_kw}' but "
-                        f"greysheet name '{greysheet_name}' does not contain '{gs_must_have}'."
+                        f"greysheet name '{greysheet_name}' (node '{node_name}') does not contain '{gs_must_have}'."
                     )
                 for bad_kw in gs_must_not_have:
                     if bad_kw in gs_lower:
                         return False, (
                             f"Series mismatch: coin is '{series_kw}' but "
                             f"greysheet name '{greysheet_name}' contains '{bad_kw}' — wrong series."
+                        )
+                    if bad_kw in node_lower and (not gs_must_have or gs_must_have not in node_lower):
+                        return False, (
+                            f"Series mismatch: coin is '{series_kw}' but "
+                            f"greysheet node '{node_name}' contains '{bad_kw}' — wrong series."
                         )
                 break  # matched a family, no need to check further
 
@@ -630,6 +765,13 @@ class GreysheetService:
                 if primary_kw == "half dollar":
                     if "half dollar" in node_name_lower or "halves" in node_name_lower:
                         matched_nodes.append(node)
+                elif primary_kw == "dollar":
+                    if "half dollar" in node_name_lower or "halves" in node_name_lower:
+                        continue
+                    if "so-called" in node_name_lower and "so-called" not in series.lower():
+                        continue
+                    if ("dollar" in node_name_lower or "$1 " in node_name_lower or node_name_lower.startswith("$1")):
+                        matched_nodes.append(node)
                 elif primary_kw in node_name_lower:
                     matched_nodes.append(node)
 
@@ -647,12 +789,56 @@ class GreysheetService:
                         matched_nodes.append(node)
                         break
 
+        # Narrow matched_nodes by strike (Proof vs MS), year span, and series keyword
+        # so we fetch only relevant leaf nodes instead of 40+ unrelated denomination buckets.
+        if len(matched_nodes) > 1:
+            wants_proof = self._is_proof_coin(coin_data)
+            strike_filtered = [
+                n for n in matched_nodes
+                if (", proof" in n["Name"].lower() or "proof &" in n["Name"].lower()) == wants_proof
+            ]
+            if strike_filtered:
+                matched_nodes = strike_filtered
+
+        if len(matched_nodes) > 1 and year and year.isdigit():
+            yr_filtered = [
+                n for n in matched_nodes
+                if self._year_matches_node_name(n["Name"].lower(), year)
+            ]
+            if yr_filtered:
+                matched_nodes = yr_filtered
+
+        if len(matched_nodes) > 1 and series:
+            ser_lower = series.lower()
+            series_Filter_kws = []
+            if "silver eagle" in ser_lower:
+                series_Filter_kws.append("silver eagle")
+            elif "gold eagle" in ser_lower:
+                series_Filter_kws.append("gold eagle")
+            elif "gold buffalo" in ser_lower:
+                series_Filter_kws.append("gold buffalo")
+            else:
+                for series_kw, gs_must_have, _ in self._SERIES_FAMILIES:
+                    if series_kw in ser_lower and gs_must_have:
+                        series_Filter_kws.append(gs_must_have)
+                        break
+            if series_Filter_kws:
+                ser_filtered = [
+                    n for n in matched_nodes
+                    if any(kw in n["Name"].lower() for kw in series_Filter_kws)
+                ]
+                if ser_filtered:
+                    matched_nodes = ser_filtered
+
         # ── Step 2: Fetch candidates under matched nodes ──────────────────────
         candidates = []
         for node in matched_nodes:
             node_id = node["Id"]
-            logger.info(f"[Greysheet] Fetching collectibles for node: {node['Name']} (NodeId={node_id})")
-            candidates.extend(self.get_collectible_by_node(node_id))
+            node_name = node.get("Name", "")
+            logger.info(f"[Greysheet] Fetching collectibles for node: {node_name} (NodeId={node_id})")
+            for c in self.get_collectible_by_node(node_id):
+                if isinstance(c, dict):
+                    candidates.append({**c, "_node_name": node_name})
 
         if not candidates:
             logger.warning("[Greysheet] No candidate collectibles found.")
@@ -665,7 +851,9 @@ class GreysheetService:
                 if str(cand.get("PcgsNumber", "")).strip() == pcgs_str:
                     name = cand["Name"]
                     gsid = cand["Gsid"]
-                    valid, reason = self.validate_match(name, coin_data, genai_client, primary_model)
+                    valid, reason = self.validate_match(
+                        name, coin_data, genai_client, primary_model, node_name=cand.get("_node_name", "")
+                    )
                     if valid:
                         logger.info(f"[Greysheet] PCGS match: '{name}' (GSID={gsid})")
                         return (int(gsid), name)
@@ -675,8 +863,8 @@ class GreysheetService:
         if genai_client:
             logger.info(f"[Greysheet] Invoking Gemini to select from {len(candidates)} candidates.")
             candidate_list_str = "".join(
-                f"- GSID: {c['Gsid']} | Name: {c['Name']} | PCGS No: {c.get('PcgsNumber', 'N/A')}\n"
-                for c in candidates
+                f"- GSID: {c['Gsid']} | Name: {c['Name']} | Node: {c.get('_node_name', '')} | PCGS No: {c.get('PcgsNumber', 'N/A')}\n"
+                for c in candidates[:250]
             )
             theme = str(coin_data.get("Theme/Subject") or "")
             prompt = f"""You are an expert numismatic data mapper. Select the single best Greysheet collectible for this coin.
@@ -712,10 +900,12 @@ Set gsid to null if no candidate is a good match. Do not output markdown."""
                 confidence = res_json.get("confidence", 0.0)
                 logger.info(f"[Greysheet AI] Gemini response: {res_json}")
                 if gsid and confidence >= 0.7:
-                    # Find the collectible name for the chosen GSID
                     chosen = next((c for c in candidates if c["Gsid"] == gsid), None)
                     name = chosen["Name"] if chosen else f"GSID {gsid}"
-                    valid, reason = self.validate_match(name, coin_data, genai_client, primary_model)
+                    chosen_node = chosen.get("_node_name", "") if chosen else ""
+                    valid, reason = self.validate_match(
+                        name, coin_data, genai_client, primary_model, node_name=chosen_node
+                    )
                     if valid:
                         logger.info(f"[Greysheet AI] Validated: '{name}' (GSID={gsid}, confidence={confidence})")
                         return (int(gsid), name)
@@ -733,57 +923,113 @@ Set gsid to null if no candidate is a good match. Do not output markdown."""
         import re as _re
         name_val  = coin_data.get("Name") or coin_data.get("name")
         theme_val = coin_data.get("Theme/Subject") or coin_data.get("theme")
+        cond_val  = str(coin_data.get("Condition") or coin_data.get("condition") or "")
         descriptive_terms = []
-        for src in [name_val, theme_val, variety]:
+        for src in [name_val, theme_val, variety, series]:
             if src:
                 descriptive_terms.extend(str(src).lower().replace("&", " ").replace("-", " ").split())
-        stop_words = {"&", "and", "or", "the", "a", "an", "of", "in", "on", "at", "to", "with", "couple", "compact"}
-        descriptive_terms = [t for t in descriptive_terms if t not in stop_words and len(t) > 2]
+        stop_words = {
+            "&", "and", "or", "the", "a", "an", "of", "in", "on", "at", "to", "with",
+            "couple", "compact", "dollar", "dollars", "coin", "coins", "half", "quarter", "dime", "cent", "cents",
+        }
+        descriptive_terms = list(dict.fromkeys(t for t in descriptive_terms if t not in stop_words and len(t) > 2))
 
-        best_cand, best_score = None, 0
+        wants_proof = self._is_proof_coin(coin_data)
+        coin_desc = f"{name_val or ''} {variety or ''} {theme_val or ''} {series or ''} {denomination or ''} {cond_val}".lower()
+        coin_is_set = any(x in coin_desc for x in ["roll", "set", "bag", "box", "case", "folder", "tribute"])
+        wants_type = "type" in coin_desc
+        wants_variety = bool(variety.strip()) or any(
+            k in coin_desc for k in ("vam", "gsa", "repunched", "doubled", "overdate", "zerbe", "chapman")
+        )
+        wants_pl = bool(_re.search(r"\b(?:dmpl|pl|prooflike|deep\s+mirror)\b", coin_desc))
+        norm_target_mint = "" if mint_mark in ("", "P", "NONE") else mint_mark
+
+        scored_candidates: List[Tuple[int, Dict[str, Any]]] = []
         for cand in candidates:
-            cand_name = cand["Name"].lower()
-            # Skip rolls/sets for individual coins
-            cand_is_set = any(x in cand_name for x in ["roll", "set", "bag", "box", "case", "folder", "tribute"])
-            coin_desc   = f"{name_val or ''} {variety or ''} {theme_val or ''} {series or ''} {denomination or ''}".lower()
-            coin_is_set = any(x in coin_desc for x in ["roll", "set", "bag", "box", "case", "folder", "tribute"])
+            cand_name = str(cand.get("Name") or "").lower()
+            cand_node = str(cand.get("_node_name") or "").lower()
+            cand_combined = f"{cand_name} {cand_node}"
+
+            if (cand.get("IsType") or "[type]" in cand_name) and not wants_type:
+                continue
+            cand_is_set = bool(cand.get("IsSet")) or any(
+                x in cand_name for x in ["roll", "set", "bag", "box", "case", "folder", "tribute"]
+            )
             if cand_is_set and not coin_is_set:
                 continue
+
+            if not wants_proof:
+                if self._is_proof_greysheet_name(cand_name):
+                    continue
+                if _re.search(r"\bsp\b|special\s+strike|zerbe|chapman", cand_name) and not any(
+                    k in coin_desc for k in ("sp", "special strike", "zerbe", "chapman")
+                ):
+                    continue
+
             # Year guardrail
             if year and year.isdigit():
-                cand_years = [int(y) for y in _re.findall(r'\b\d{4}\b', cand_name)]
+                cand_years = [int(y) for y in _re.findall(r"\b\d{4}\b", cand_name)]
                 if cand_years:
-                    range_m = _re.search(r'(\d{4})\s*[-\u2013to\s]+\s*(\d{4})', cand_name)
+                    range_m = _re.search(r"(\d{4})\s*[-\u2013to\s]+\s*(\d{4})", cand_name)
                     if range_m:
                         if not (int(range_m.group(1)) <= int(year) <= int(range_m.group(2))):
                             continue
                     elif int(year) not in cand_years:
                         continue
+
+            # Strict mint alignment on single-year issues (prevents 1885 matching 1885-CC/O/S!)
+            cand_mint_raw = self._extract_cand_mint(cand)
+            norm_cand_mint = "" if cand_mint_raw in ("", "P", "NONE") else cand_mint_raw
+            is_single_year_row = bool(year and year in cand_name and not _re.search(r"\d{4}\s*[-\u2013]\s*\d{4}", cand_name))
+            if is_single_year_row and norm_target_mint != norm_cand_mint:
+                continue
+
             score = 0
             if year and year in cand_name:
                 score += 10
-            if mint_mark and f"-{mint_mark.lower()}" in cand_name:
-                score += 5
-            elif mint_mark and f" {mint_mark.lower()} " in cand_name:
-                score += 3
-            elif not mint_mark and ("no mint mark" in cand_name or "philadelphia" in cand_name):
-                score += 2
+            if norm_target_mint == norm_cand_mint:
+                score += 15
             for term in descriptive_terms:
-                if term in cand_name:
+                if term in cand_combined:
                     score += 15
-            if score > best_score:
-                best_score, best_cand = score, cand
 
-        if best_cand and best_score >= 10:
+            has_variety_marker = any(
+                v_kw in cand_name
+                for v_kw in (
+                    "vam-", "vam ", "gsa hoard", "repunched", "doubled", "pitted",
+                    "clashed", "scribbl", "thorn head", "alligator", "gouge", "cud",
+                )
+            )
+            has_pl_marker = bool(_re.search(r"\b(?:dmpl|pl)\b", cand_name))
+
+            if has_variety_marker and not wants_variety:
+                score -= 30
+            if has_pl_marker and not wants_pl:
+                score -= 25
+            if not has_variety_marker and not has_pl_marker:
+                score += 10
+
+            scored_candidates.append((score, cand))
+
+        scored_candidates.sort(key=lambda item: item[0], reverse=True)
+        for best_score, best_cand in scored_candidates[:5]:
+            if best_score < 10:
+                break
             name = best_cand["Name"]
             gsid = best_cand["Gsid"]
-            valid, reason = self.validate_match(name, coin_data, genai_client, primary_model)
+            valid, reason = self.validate_match(
+                name,
+                coin_data,
+                genai_client,
+                primary_model,
+                node_name=best_cand.get("_node_name", ""),
+            )
             if valid:
                 logger.info(f"[Greysheet] Text-score match: '{name}' (GSID={gsid}, score={best_score})")
                 return (int(gsid), name)
             logger.warning(
                 f"[Greysheet] Text-score match '{name}' (GSID={gsid}) "
-                f"failed validation: {reason}. Discarding."
+                f"failed validation: {reason}. Trying next candidate."
             )
 
         logger.warning("[Greysheet] Could not resolve a validated GSID.")
@@ -1133,7 +1379,27 @@ def select_pricing_for_grade(
             band_rows.append((g, cpg_v, bid_v, ask_v))
 
     if not band_rows:
-        return None
+        # Modern bullion / MS-only Greysheet tables (e.g. Silver Eagles or unstated condition="")
+        # often begin at Grade 60 with zero <60 circulated rows. Fall back to non-CAC MS60–MS65
+        # ONLY for non-numeric raw/unstated requests (numeric grade misses already returned None above).
+        for r in rows:
+            if bool(r.get("IsCac")):
+                continue
+            try:
+                g = int(r.get("Grade")) if r.get("Grade") is not None else None
+            except (TypeError, ValueError):
+                g = None
+            if g is None or not (60 <= g <= 65):
+                continue
+            cpg_v = _parse_pos_float(r.get("CpgVal"))
+            if cpg_v > 0:
+                bid_v = _parse_pos_float(r.get("GreyVal") or r.get("GreyVal1"))
+                ask_v = _parse_pos_float(r.get("GreyAskVal"))
+                band_rows.append((g, cpg_v, bid_v, ask_v))
+        if band_rows:
+            band_label = "Raw (Mint-State Baseline MS60–MS65; circulated grades not listed)"
+        else:
+            return None
 
     cpg_vals = [x[1] for x in band_rows]
     mid_row = band_rows[len(band_rows) // 2]

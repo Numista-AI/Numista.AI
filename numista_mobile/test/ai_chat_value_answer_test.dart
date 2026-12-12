@@ -232,7 +232,8 @@ void main() {
     await tester.binding.setSurfaceSize(null);
     MorganProactiveRescueObserver.instance.resetForTesting();
     await tester.pump();
-    expect(overflows, isEmpty);
+    FlutterError.onError = prevOnError;
+    expect(overflows, isEmpty, reason: 'T11 overflows: $overflows');
   });
 
   testWidgets(
