@@ -89,49 +89,86 @@ void main() {
             // Secondary buttons >= 48px tall and cleanly visible above fold
             final googleRect = tester.getRect(find.widgetWithText(OutlinedButton, 'Continue with Google'));
             final demoRect = tester.getRect(find.widgetWithText(OutlinedButton, 'Explore Demo Vault'));
+            // ignore: avoid_print
+            print(
+              'MEASURE_LOGIN_${size.width.toInt()}x${size.height.toInt()}_FLAG_${flagOn ? "ON" : "OFF"}: '
+              'signin=${rect.top.toStringAsFixed(1)}-${rect.bottom.toStringAsFixed(1)} '
+              'google=${googleRect.top.toStringAsFixed(1)}-${googleRect.bottom.toStringAsFixed(1)} '
+              'demo=${demoRect.top.toStringAsFixed(1)}-${demoRect.bottom.toStringAsFixed(1)}',
+            );
             expect(googleRect.height, greaterThanOrEqualTo(48.0));
             expect(demoRect.height, greaterThanOrEqualTo(48.0));
+            expect((googleRect.top - demoRect.top).abs(), lessThan(1.0));
+            expect(googleRect.right, lessThanOrEqualTo(demoRect.left));
             expect(googleRect.bottom, lessThanOrEqualTo(size.height));
             expect(demoRect.bottom, lessThanOrEqualTo(size.height));
+            if (size.width <= 1280) {
+              expect(googleRect.bottom, lessThanOrEqualTo(700.0));
+              expect(demoRect.bottom, lessThanOrEqualTo(700.0));
+            }
           },
         );
       }
 
-      testWidgets(
-        'Desktop 1024x700 Create Account Flag=${flagOn ? "ON" : "OFF"}: '
-        'Create My Account and Vault whole button <= 700px and height >= 56px',
-        (tester) async {
-          if (flagOn) {
-            SbaVetCertConfig.instance.resetForTest(
-              nowUtc: DateTime.utc(2026, 12, 10, 12),
-              isWebOverride: true,
+      for (final size in desktopCases) {
+        testWidgets(
+          'Desktop ${size.width.toInt()}x${size.height.toInt()} Create Account (root /) Flag=${flagOn ? "ON" : "OFF"}: '
+          'Create My Account and Vault, Continue with Google, AND Explore Demo Vault all <= 700px & <= ${size.height.toInt()}px',
+          (tester) async {
+            if (flagOn) {
+              SbaVetCertConfig.instance.resetForTest(
+                nowUtc: DateTime.utc(2026, 12, 10, 12),
+                isWebOverride: true,
+              );
+            } else {
+              SbaVetCertConfig.instance.setStateForTest(
+                SbaVetCertState.off,
+                isWebOverride: true,
+              );
+            }
+
+            tester.view.physicalSize = size;
+            tester.view.devicePixelRatio = 1.0;
+            addTearDown(tester.view.resetPhysicalSize);
+            addTearDown(tester.view.resetDevicePixelRatio);
+
+            // Default LoginScreen() simulates root `/` (initialTab = 1)
+            await tester.pumpWidget(_wrapApp(const LoginScreen()));
+            await tester.pumpAndSettle();
+
+            final createBtn = find.byKey(const Key('login_create_account_submit_button'));
+            expect(createBtn, findsOneWidget, reason: 'Root / must default to Create Account tab');
+            final rect = tester.getRect(createBtn);
+            final googleRect = tester.getRect(find.widgetWithText(OutlinedButton, 'Continue with Google'));
+            final demoRect = tester.getRect(find.widgetWithText(OutlinedButton, 'Explore Demo Vault'));
+
+            // ignore: avoid_print
+            print(
+              'MEASURE_ROOT_${size.width.toInt()}x${size.height.toInt()}_FLAG_${flagOn ? "ON" : "OFF"}: '
+              'create=${rect.top.toStringAsFixed(1)}-${rect.bottom.toStringAsFixed(1)} '
+              'google=${googleRect.top.toStringAsFixed(1)}-${googleRect.bottom.toStringAsFixed(1)} '
+              'demo=${demoRect.top.toStringAsFixed(1)}-${demoRect.bottom.toStringAsFixed(1)}',
             );
-          } else {
-            SbaVetCertConfig.instance.setStateForTest(
-              SbaVetCertState.off,
-              isWebOverride: true,
-            );
-          }
 
-          tester.view.physicalSize = const Size(1024, 700);
-          tester.view.devicePixelRatio = 1.0;
-          addTearDown(tester.view.resetPhysicalSize);
-          addTearDown(tester.view.resetDevicePixelRatio);
+            expect(rect.height, greaterThanOrEqualTo(56.0));
+            expect(googleRect.height, greaterThanOrEqualTo(48.0));
+            expect(demoRect.height, greaterThanOrEqualTo(48.0));
+            // Side-by-side check on >= 1024px
+            expect((googleRect.top - demoRect.top).abs(), lessThan(1.0));
+            expect(googleRect.right, lessThanOrEqualTo(demoRect.left));
 
-          await tester.pumpWidget(_wrapApp(const LoginScreen(initialTab: 1)));
-          await tester.pumpAndSettle();
-
-          final createBtn = find.byKey(const Key('login_create_account_submit_button'));
-          expect(createBtn, findsOneWidget);
-          final rect = tester.getRect(createBtn);
-          expect(
-            rect.bottom,
-            lessThanOrEqualTo(700.0),
-            reason: 'Create Account button bottom (${rect.bottom}) dropped below 700px!',
-          );
-          expect(rect.height, greaterThanOrEqualTo(56.0));
-        },
-      );
+            // CoS Option 2 requirement: all 3 buttons sit 100% above y=700 at 1024x700 and 1280x720 (and <= viewport height on all desktop sizes)
+            expect(rect.bottom, lessThanOrEqualTo(size.height));
+            expect(googleRect.bottom, lessThanOrEqualTo(size.height));
+            expect(demoRect.bottom, lessThanOrEqualTo(size.height));
+            if (size.width <= 1280) {
+              expect(rect.bottom, lessThanOrEqualTo(700.0));
+              expect(googleRect.bottom, lessThanOrEqualTo(700.0));
+              expect(demoRect.bottom, lessThanOrEqualTo(700.0));
+            }
+          },
+        );
+      }
 
       testWidgets(
         'Phone 390x844 Flag=${flagOn ? "ON" : "OFF"}: SBA 2nd in reading order, '
@@ -192,17 +229,19 @@ void main() {
         nowUtc: DateTime.utc(2026, 12, 10, 12),
         isWebOverride: true,
       );
-      for (final size in [...desktopCases, const Size(390, 844)]) {
-        tester.view.physicalSize = size;
-        tester.view.devicePixelRatio = 1.0;
-        await tester.pumpWidget(
-          MediaQuery(
-            data: MediaQueryData(size: size, textScaler: const TextScaler.linear(2.0)),
-            child: _wrapApp(const LoginScreen(initialTab: 0)),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull, reason: 'Overflow/exception at 200% scale on $size');
+      for (final tab in [0, 1]) {
+        for (final size in [...desktopCases, const Size(390, 844)]) {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1.0;
+          await tester.pumpWidget(
+            MediaQuery(
+              data: MediaQueryData(size: size, textScaler: const TextScaler.linear(2.0)),
+              child: _wrapApp(LoginScreen(initialTab: tab)),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'Overflow/exception at 200% scale on $size tab=$tab');
+        }
       }
       tester.view.resetPhysicalSize();
       tester.view.resetDevicePixelRatio();

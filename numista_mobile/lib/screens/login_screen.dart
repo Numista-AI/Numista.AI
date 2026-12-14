@@ -243,6 +243,7 @@ class _LoginScreenState extends State<LoginScreen>
         builder: (context, constraints) {
           // Wide screen (tablet / desktop): side-by-side panels (SU-7: full-height brand panel & compact card padding)
           if (constraints.maxWidth >= 800) {
+            final isDesktop1024 = constraints.maxWidth >= 1024;
             return Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -254,11 +255,17 @@ class _LoginScreenState extends State<LoginScreen>
                     child: Align(
                       alignment: Alignment.topCenter,
                       child: SingleChildScrollView(
-                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 24,
+                          vertical: isDesktop1024 ? 8 : 12,
+                        ),
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 440),
                           child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                            padding: EdgeInsets.symmetric(
+                              horizontal: 20,
+                              vertical: isDesktop1024 ? 10 : 16,
+                            ),
                             decoration: BoxDecoration(
                               color: _surface,
                               borderRadius: BorderRadius.circular(16),
@@ -271,7 +278,9 @@ class _LoginScreenState extends State<LoginScreen>
                                 ),
                               ],
                             ),
-                            child: _showResetForm ? _buildResetForm() : _buildAuthForm(),
+                            child: _showResetForm
+                                ? _buildResetForm()
+                                : _buildAuthForm(isDesktop1024: isDesktop1024),
                           ),
                         ),
                       ),
@@ -505,7 +514,10 @@ class _LoginScreenState extends State<LoginScreen>
   }
 
   // ─── Auth Form ────────────────────────────────────────────────────────────
-  Widget _buildAuthForm({bool showNarrowMiniStats = false}) {
+  Widget _buildAuthForm({
+    bool showNarrowMiniStats = false,
+    bool isDesktop1024 = false,
+  }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -546,22 +558,24 @@ class _LoginScreenState extends State<LoginScreen>
             ],
           ),
         ),
-        const SizedBox(height: 12),
+        SizedBox(height: isDesktop1024 ? 8 : 12),
 
         // Error / success banners
         if (_error != null) ...[ _banner(_error!, isError: true), const SizedBox(height: 10) ],
         if (_successMsg != null) ...[ _banner(_successMsg!, isError: false), const SizedBox(height: 10) ],
 
         // SU-7: Render only active tab so Create Account does not inherit PIN keypad height
-        _tabCtrl.index == 0 ? _buildSignInTab() : _buildCreateTab(),
+        _tabCtrl.index == 0
+            ? _buildSignInTab()
+            : _buildCreateTab(isDesktop1024: isDesktop1024),
 
-        const SizedBox(height: 8),
+        SizedBox(height: isDesktop1024 ? 4 : 8),
         SizedBox(width: double.infinity, child: _divider('or')),
-        const SizedBox(height: 8),
+        SizedBox(height: isDesktop1024 ? 4 : 8),
 
         // Responsive secondary auth actions: Google + Explore Demo Vault side-by-side
-        // (stacks automatically on narrow widths < 340px or textScale > 1.35 for 200% zoom safety)
-        _buildSecondaryAuthActions(),
+        // on screens >= 1024px wide (or >= 340px card width at normal text scale; stacks at 200% zoom)
+        _buildSecondaryAuthActions(isDesktop1024: isDesktop1024),
 
         if (showNarrowMiniStats) ...[
           const SizedBox(height: 16),
@@ -577,11 +591,12 @@ class _LoginScreenState extends State<LoginScreen>
     );
   }
 
-  Widget _buildSecondaryAuthActions() {
+  Widget _buildSecondaryAuthActions({bool isDesktop1024 = false}) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final textScale = MediaQuery.textScalerOf(context).scale(1.0);
-        final sideBySide = constraints.maxWidth >= 340 && textScale <= 1.35;
+        final sideBySide =
+            (isDesktop1024 || constraints.maxWidth >= 340) && textScale <= 1.35;
         if (sideBySide) {
           return Row(
             children: [
@@ -776,24 +791,42 @@ class _LoginScreenState extends State<LoginScreen>
     );
   }
 
-  Widget _buildCreateTab() {
+  Widget _buildCreateTab({bool isDesktop1024 = false}) {
+    final labelGap = isDesktop1024 ? 2.0 : 4.0;
+    final fieldGap = isDesktop1024 ? 6.0 : 8.0;
+    final sectionGap = isDesktop1024 ? 4.0 : 6.0;
     return AutofillGroup(
       child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
           _label('Your Name (optional)'),
-          const SizedBox(height: 4),
-          _textField(controller: _nameCtrl, hint: 'e.g. Alex', keyboardType: TextInputType.name),
-          const SizedBox(height: 8),
+          SizedBox(height: labelGap),
+          _textField(
+            controller: _nameCtrl,
+            hint: 'e.g. Alex',
+            keyboardType: TextInputType.name,
+            compactVertical: isDesktop1024,
+          ),
+          SizedBox(height: fieldGap),
           _label('Email Address'),
-          const SizedBox(height: 4),
-          _textField(controller: _emailCreateCtrl, hint: 'your@email.com', keyboardType: TextInputType.emailAddress, autofillHints: const [AutofillHints.username, AutofillHints.email]),
-          const SizedBox(height: 8),
+          SizedBox(height: labelGap),
+          _textField(
+            controller: _emailCreateCtrl,
+            hint: 'your@email.com',
+            keyboardType: TextInputType.emailAddress,
+            autofillHints: const [AutofillHints.username, AutofillHints.email],
+            compactVertical: isDesktop1024,
+          ),
+          SizedBox(height: fieldGap),
           _label(_usePasswordCreate ? 'Choose a Password' : 'Choose a 6-Digit PIN'),
-          const SizedBox(height: 4),
+          SizedBox(height: labelGap),
           _usePasswordCreate
-              ? _passwordField(_pinCreateCtrl, _pinCreateVisible,
-                  () => setState(() => _pinCreateVisible = !_pinCreateVisible))
+              ? _passwordField(
+                  _pinCreateCtrl,
+                  _pinCreateVisible,
+                  () => setState(() => _pinCreateVisible = !_pinCreateVisible),
+                  compactVertical: isDesktop1024,
+                )
               : _pinField(_pinCreateCtrl, _pinCreateVisible,
                   () => setState(() => _pinCreateVisible = !_pinCreateVisible)),
           // ── Password strength hint (password mode only) ───────────────────
@@ -802,10 +835,11 @@ class _LoginScreenState extends State<LoginScreen>
               padding: const EdgeInsets.only(top: 6),
               child: _strengthHint(_pinCreateCtrl.text),
             ),
-          const SizedBox(height: 6),
+          SizedBox(height: sectionGap),
           // ── SU-4: Explicit Password / 6-Digit PIN segmented toggle ────────
           _buildAuthModeToggle(
             usePassword: _usePasswordCreate,
+            compactVertical: isDesktop1024,
             onSelectPassword: (usePwd) => setState(() {
               _usePasswordCreate = usePwd;
               if (!_usePasswordCreate) {
@@ -815,13 +849,13 @@ class _LoginScreenState extends State<LoginScreen>
               _error = null;
             }),
           ),
-          const SizedBox(height: 6),
+          SizedBox(height: sectionGap),
           // Terms of Use + Privacy Policy acceptance (48x48 minimum hit target)
           InkWell(
             onTap: () => setState(() => _termsAccepted = !_termsAccepted),
             borderRadius: BorderRadius.circular(6),
             child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2),
+              padding: EdgeInsets.symmetric(vertical: isDesktop1024 ? 0 : 2),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
@@ -838,7 +872,11 @@ class _LoginScreenState extends State<LoginScreen>
                   Expanded(
                     child: RichText(
                       text: TextSpan(
-                        style: const TextStyle(color: Color(0xFF334155), fontSize: NumistaTheme.textLg, height: 1.35),
+                        style: TextStyle(
+                          color: const Color(0xFF334155),
+                          fontSize: NumistaTheme.textLg,
+                          height: isDesktop1024 ? 1.2 : 1.35,
+                        ),
                         children: [
                           const TextSpan(text: 'I agree to the Numista.AI '),
                           WidgetSpan(
@@ -877,24 +915,32 @@ class _LoginScreenState extends State<LoginScreen>
               ),
             ),
           ),
-          const SizedBox(height: 8),
+          SizedBox(height: isDesktop1024 ? 6 : 8),
           _primaryButton(
             key: const Key('login_create_account_submit_button'),
             label: _loading ? 'Setting up your vault...' : 'Create My Account and Vault',
             onTap: (_loading || !_termsAccepted) ? null : _createAccount,
           ),
-          const SizedBox(height: 6),
+          SizedBox(height: sectionGap),
           // SU-6: Vault explanation helper line
-          const Text(
+          Text(
             'Your Vault is your private workspace for collections, valuations, and estate records.',
-            style: TextStyle(color: Color(0xFF334155), fontSize: NumistaTheme.textLg, height: 1.3),
+            style: TextStyle(
+              color: const Color(0xFF334155),
+              fontSize: NumistaTheme.textLg,
+              height: isDesktop1024 ? 1.2 : 1.3,
+            ),
             textAlign: TextAlign.center,
           ),
-          const SizedBox(height: 6),
+          SizedBox(height: isDesktop1024 ? 2 : 6),
           if (!_termsAccepted)
-            const Text(
+            Text(
               'Please accept the Terms of Use and Privacy Policy above to create your account.',
-              style: TextStyle(color: Color(0xFF475569), fontSize: NumistaTheme.textLg),
+              style: TextStyle(
+                color: const Color(0xFF475569),
+                fontSize: NumistaTheme.textLg,
+                height: isDesktop1024 ? 1.2 : null,
+              ),
               textAlign: TextAlign.center,
             ),
         ],
@@ -906,6 +952,7 @@ class _LoginScreenState extends State<LoginScreen>
   Widget _buildAuthModeToggle({
     required bool usePassword,
     required ValueChanged<bool> onSelectPassword,
+    bool compactVertical = false,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -924,7 +971,7 @@ class _LoginScreenState extends State<LoginScreen>
                   borderRadius: BorderRadius.circular(6),
                   onTap: () => onSelectPassword(true),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 7),
+                    padding: EdgeInsets.symmetric(vertical: compactVertical ? 5 : 7),
                     decoration: BoxDecoration(
                       color: usePassword ? _surface : Colors.transparent,
                       borderRadius: BorderRadius.circular(6),
@@ -952,7 +999,7 @@ class _LoginScreenState extends State<LoginScreen>
                   borderRadius: BorderRadius.circular(6),
                   onTap: () => onSelectPassword(false),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 7),
+                    padding: EdgeInsets.symmetric(vertical: compactVertical ? 5 : 7),
                     decoration: BoxDecoration(
                       color: !usePassword ? _surface : Colors.transparent,
                       borderRadius: BorderRadius.circular(6),
@@ -978,7 +1025,7 @@ class _LoginScreenState extends State<LoginScreen>
             ],
           ),
         ),
-        const SizedBox(height: 4),
+        SizedBox(height: compactVertical ? 2 : 4),
         const Text(
           'Optional 6-digit PIN for fast keypad sign-in',
           style: TextStyle(color: Color(0xFF475569), fontSize: 11.5),
@@ -1062,7 +1109,13 @@ class _LoginScreenState extends State<LoginScreen>
         letterSpacing: 0.3,
       ));
 
-  Widget _textField({required TextEditingController controller, required String hint, TextInputType? keyboardType, List<String>? autofillHints}) =>
+  Widget _textField({
+    required TextEditingController controller,
+    required String hint,
+    TextInputType? keyboardType,
+    List<String>? autofillHints,
+    bool compactVertical = false,
+  }) =>
       TextField(
         controller: controller,
         keyboardType: keyboardType,
@@ -1073,7 +1126,10 @@ class _LoginScreenState extends State<LoginScreen>
           hintStyle: TextStyle(color: _grey.withAlpha(180), fontSize: NumistaTheme.textLg),
           filled: true,
           fillColor: _inputBg,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          contentPadding: EdgeInsets.symmetric(
+            horizontal: 14,
+            vertical: compactVertical ? 9 : 11,
+          ),
           border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: _border)),
           enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: _border)),
           focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Color(0xFF1D4F91), width: 2.0)),
@@ -1135,16 +1191,13 @@ class _LoginScreenState extends State<LoginScreen>
   Widget _googleButton() => OutlinedButton.icon(
         onPressed: _loading ? null : _googleSignIn,
         icon: const Text('G', style: TextStyle(color: Color(0xFF4285F4), fontSize: 18, fontWeight: FontWeight.bold)),
-        label: const FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text('Continue with Google', maxLines: 1),
-        ),
+        label: const Text('Continue with Google', maxLines: 1, softWrap: false),
         style: OutlinedButton.styleFrom(
           minimumSize: const Size(0, 50),
           foregroundColor: _text,
           side: const BorderSide(color: _border),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
           textStyle: const TextStyle(fontSize: NumistaTheme.textLg, fontWeight: FontWeight.w600),
         ),
       );
@@ -1152,7 +1205,7 @@ class _LoginScreenState extends State<LoginScreen>
   Widget _demoButton() => OutlinedButton.icon(
         style: OutlinedButton.styleFrom(
           minimumSize: const Size(0, 50),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
           side: const BorderSide(color: Color(0xFF8C7355), width: 1.5),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
           backgroundColor: const Color(0xFFFBF8F3),
@@ -1164,10 +1217,7 @@ class _LoginScreenState extends State<LoginScreen>
         ),
         onPressed: _loading ? null : _browseDemo,
         icon: const Icon(Icons.explore_outlined, size: 18, color: Color(0xFF8C7355)),
-        label: const FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text('Explore Demo Vault', maxLines: 1),
-        ),
+        label: const Text('Explore Demo Vault', maxLines: 1, softWrap: false),
       );
 
   Widget _divider(String label) => Row(children: [
@@ -1198,7 +1248,12 @@ class _LoginScreenState extends State<LoginScreen>
       );
 
   // ─── Password field (full text, no digit restriction) ────────────────────
-  Widget _passwordField(TextEditingController ctrl, bool visible, VoidCallback onToggle) =>
+  Widget _passwordField(
+    TextEditingController ctrl,
+    bool visible,
+    VoidCallback onToggle, {
+    bool compactVertical = false,
+  }) =>
       TextField(
         controller: ctrl,
         obscureText: !visible,
@@ -1209,7 +1264,10 @@ class _LoginScreenState extends State<LoginScreen>
           hintStyle: TextStyle(color: _grey.withAlpha(180), fontSize: NumistaTheme.textLg),
           filled: true,
           fillColor: _inputBg,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          contentPadding: EdgeInsets.symmetric(
+            horizontal: 14,
+            vertical: compactVertical ? 9 : 11,
+          ),
           border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: _border)),
           enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: _border)),
           focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: _blue, width: 1.5)),
