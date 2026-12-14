@@ -97,6 +97,8 @@ class _BaseLayoutState extends State<BaseLayout> {
   String? _addCoinsInitialTabName;
   String? _programManagerInitialId;
   String? _pendingInventoryContainerId;
+  String? _pendingScanCode;
+  String? _pendingMyCollectionSearchQuery;
   bool _isMorganPopoutOpen = false;
   bool _isMorganDocked = true;
   String? _popoutInitialQuery;
@@ -287,6 +289,21 @@ class _BaseLayoutState extends State<BaseLayout> {
     } else if (pendingContainerId != null && pendingContainerId.isNotEmpty) {
       _activeRoute = 'Inventory';
       _pendingInventoryContainerId = pendingContainerId;
+      _routeHistory
+        ..clear()
+        ..addAll(AppHistoryHelper.buildInitialRouteHistory('Inventory'));
+    }
+
+    // M1: Support /scan?code=... or ?route=Scan&code=... deep links strictly after sign-in
+    final baseUri = Uri.base;
+    final basePath = baseUri.path.toLowerCase();
+    final routeParam = (baseUri.queryParameters['route'] ?? '').trim().toLowerCase();
+    final codeParam = (baseUri.queryParameters['code'] ?? '').trim();
+    if (basePath == '/scan' || routeParam == 'scan') {
+      _activeRoute = 'Inventory';
+      if (codeParam.isNotEmpty) {
+        _pendingScanCode = codeParam;
+      }
       _routeHistory
         ..clear()
         ..addAll(AppHistoryHelper.buildInitialRouteHistory('Inventory'));
@@ -580,8 +597,11 @@ class _BaseLayoutState extends State<BaseLayout> {
           onExpandMorganToFullChat: () => _navigateTo('AI Deepdive'),
         );
       case 'My Collection':
+        final initSearch = _pendingMyCollectionSearchQuery;
+        _pendingMyCollectionSearchQuery = null;
         return MyCollectionScreen(
           initialTab: _myCollectionTab,
+          initialSearchQuery: initSearch,
           onNavigate: _navigateTo,
           onNavigateWithQuery: (route, query) =>
               _navigateTo(route, aiInitialQuery: query),
@@ -699,12 +719,25 @@ class _BaseLayoutState extends State<BaseLayout> {
         return const SupportPortalScreen();
 
       case 'Inventory':
+        final scanCode = _pendingScanCode;
+        _pendingScanCode = null;
         return PhysicalInventoryScreen(
           initialContainerId: _pendingInventoryContainerId,
+          initialScanCode: scanCode,
           onClearInitialContainer: () {
             if (_pendingInventoryContainerId != null && mounted) {
               setState(() => _pendingInventoryContainerId = null);
             }
+          },
+          onOpenCollectionSearch: (q) {
+            if (!mounted) return;
+            setState(() => _pendingMyCollectionSearchQuery = q);
+            _navigateTo('My Collection');
+          },
+          onOpenSdBatch: (_) {
+            if (!mounted) return;
+            setState(() => _addCoinsInitialTabName = 'sd_card');
+            _navigateTo('Add New Coins');
           },
         );
       case 'Catalog of American Numismatics':

@@ -591,6 +591,7 @@ class PhysicalInventoryService {
     String? newStorageLocation,
     String? sealedByRaw,
     String note = '',
+    String? handReceiptId,
   }) async {
     final cleanSerial = sealSerial.trim();
     if (cleanSerial.isEmpty) {
@@ -607,6 +608,7 @@ class PhysicalInventoryService {
       storageLocation: loc,
       at: nowIso,
       note: note.trim(),
+      handReceiptId: handReceiptId,
     );
     final updatedHistory = [...container.sealHistory, newEntry];
     final ts = _store.serverTimestampSentinel();
@@ -672,7 +674,20 @@ class PhysicalInventoryService {
       notes: container.notes,
       createdAt: container.createdAt,
       updatedAt: container.updatedAt,
+      lastReceiptId: container.lastReceiptId,
+      lastReceiptNumber: container.lastReceiptNumber,
+      lastReceiptRevision: container.lastReceiptRevision,
+      lastVerifiedBy: container.lastVerifiedBy,
+      lastVerifiedAt: container.lastVerifiedAt,
     );
+  }
+
+  Future<InventoryContainer?> fetchContainerByCodeOrId(String codeOrId) async {
+    final snap = await _store.fetchSingleContainerSnapshot(
+      userDocPath: _userDocPath,
+      containerId: codeOrId,
+    );
+    return snap.container;
   }
 
   Future<InventoryContainer> archiveContainer({

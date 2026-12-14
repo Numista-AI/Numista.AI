@@ -3,10 +3,14 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../models/hand_receipt_model.dart';
+import '../services/box_hand_receipt_pdf_generator.dart';
+import '../services/hand_receipt_service.dart';
 import '../services/lot_card_pdf_generator.dart';
 import '../services/sd_lot_batch_service.dart';
 import '../widgets/lot_label_print_dialog.dart';
 import '../utils/sd_folder_picker.dart';
+import '../widgets/scan_lookup_bar.dart';
 import '../widgets/signed_storage_image.dart';
 
 /// Guided 4-step 60+-friendly SD Card + Numbered Lot Card workflow screen.
@@ -83,6 +87,7 @@ class _SdCardLotBatchScreenState extends State<SdCardLotBatchScreen> {
   // Step 3 Review Items state
   List<SdBatchItem> _items = const <SdBatchItem>[];
   bool _onlyReviewItems = false;
+  String? _tierFilter;
 
   // Step 4 Backup & Save state
   bool _applySessionLocationIfBlank = false;
@@ -233,9 +238,16 @@ class _SdCardLotBatchScreenState extends State<SdCardLotBatchScreen> {
     }
     if (missingSeqs.isEmpty) return;
     try {
-      final urls = await _service.signThumbs(bid, missingSeqs);
+      final res = await _service.signThumbsWithEmbed(
+        bid,
+        missingSeqs,
+        embedJpegB64: true,
+      );
       if (mounted) {
-        setState(() => _signedThumbUrls.addAll(urls));
+        setState(() {
+          _signedThumbUrls.addAll(res.signedUrls);
+          _localThumbCache.addAll(res.embeddedThumbs);
+        });
       }
     } catch (_) {
       // Non-fatal; cards still show filenames cleanly
@@ -851,12 +863,30 @@ class _SdCardLotBatchScreenState extends State<SdCardLotBatchScreen> {
     }
   }
 
+  static int? _seqFromPhotoMap(Map<String, dynamic> photo, String url) {
+    final idStr = (photo['id'] ?? '').toString();
+    final idMatch = RegExp(r'_(\d{4})$').firstMatch(idStr);
+    if (idMatch != null) return int.tryParse(idMatch.group(1)!);
+    final urlMatch = RegExp(r'/(\d{4})_').firstMatch(url);
+    if (urlMatch != null) return int.tryParse(urlMatch.group(1)!);
+    return null;
+  }
+
   Widget _buildSmartPhoto(
     String url, {
+    int? seqIndex,
     double width = 96,
     double height = 96,
     BoxFit fit = BoxFit.cover,
   }) {
+    if (seqIndex != null && _localThumbCache.containsKey(seqIndex)) {
+      return Image.memory(
+        _localThumbCache[seqIndex]!,
+        width: width,
+        height: height,
+        fit: fit,
+      );
+    }
     final clean = url.trim();
     if (clean.isEmpty) {
       return Container(
@@ -1845,10 +1875,21 @@ class _SdCardLotBatchScreenState extends State<SdCardLotBatchScreen> {
 
   Widget _buildStep3ReviewItems() {
     final reviewCount = _items.where((i) => i.needsReview).length;
-    final visibleItems = _onlyReviewItems
-        ? _items.where((i) => i.needsReview).toList()
-        : _items;
+    final visibleItems = _items.where((i) {
+      if (_onlyReviewItems && !i.needsReview) return false;
+      if (_tierFilter != null && i.reconciliationStatus != _tierFilter) {
+        return false;
+      }
+      return true;
+    }).toList();
     final checkedCount = _items.where((i) => !i.excludedFromCommit).length;
+    const tierOptions = <(String, String)>[
+      ('CONFIRMED', 'Confirmed'),
+      ('ADD_TO_COLLECTION', 'Add New'),
+      ('PROBABLE_MATCH', 'Probable'),
+      ('POSSIBLE_MATCH', 'Possible'),
+      ('UNKNOWN', 'Unknown'),
+    ];
 
     return Column(
       children: [
@@ -1879,12 +1920,36 @@ class _SdCardLotBatchScreenState extends State<SdCardLotBatchScreen> {
                   label: Text('Show only $reviewCount needing review'),
                   onSelected: (v) => setState(() => _onlyReviewItems = v),
                 ),
+              for (final opt in tierOptions)
+                if (_items.any((i) => i.reconciliationStatus == opt.$1))
+                  FilterChip(
+                    key: Key('sd_tier_chip_${opt.$1}'),
+                    selected: _tierFilter == opt.$1,
+                    label: Text(
+                      '${opt.$2} (${_items.where((i) => i.reconciliationStatus == opt.$1).length})',
+                    ),
+                    onSelected: (v) =>
+                        setState(() => _tierFilter = v ? opt.$1 : null),
+                  ),
+              OutlinedButton.icon(
+                key: const Key('sd_step3_print_hand_receipt_btn'),
+                onPressed: _items.isEmpty ? null : _printBatchHandReceipt,
+                icon: const Icon(Icons.assignment_outlined, size: 18),
+                style: OutlinedButton.styleFrom(minimumSize: const Size(140, 48)),
+                label: const Text('Box Hand Receipt'),
+              ),
               OutlinedButton(
                 onPressed: () => setState(() => _step = 1),
                 style: OutlinedButton.styleFrom(minimumSize: const Size(110, 48)),
                 child: const Text('Back to Lots'),
               ),
             ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+          child: ScanLookupBar(
+            onJumpToBatch: (_) {},
           ),
         ),
         Expanded(
@@ -1943,6 +2008,10 @@ class _SdCardLotBatchScreenState extends State<SdCardLotBatchScreen> {
                       borderRadius: BorderRadius.circular(8),
                       child: _buildSmartPhoto(
                         (item.ownerPhotos[i]['url'] ?? '').toString(),
+                        seqIndex: _seqFromPhotoMap(
+                          item.ownerPhotos[i],
+                          (item.ownerPhotos[i]['url'] ?? '').toString(),
+                        ),
                         width: 112,
                         height: 92,
                       ),
@@ -1999,6 +2068,11 @@ class _SdCardLotBatchScreenState extends State<SdCardLotBatchScreen> {
               label: Text('${item.confidenceLevel} confidence'),
               visualDensity: VisualDensity.compact,
             ),
+            if (item.reconciliationStatus.isNotEmpty)
+              Chip(
+                label: Text('${item.reconciliationStatus} (${item.matchScore}%)'),
+                visualDensity: VisualDensity.compact,
+              ),
           ],
         ),
         const SizedBox(height: 8),
@@ -2212,6 +2286,60 @@ class _SdCardLotBatchScreenState extends State<SdCardLotBatchScreen> {
     );
   }
 
+  Future<void> _printBatchHandReceipt() async {
+    try {
+      final batchId = _batchId ?? 'pending';
+      final lineItems = HandReceiptService.fromSdBatchItems(_items);
+      final preloaded = <String, Uint8List>{};
+      for (final item in _items) {
+        for (final p in item.ownerPhotos) {
+          final url = (p['url'] ?? '').toString();
+          final seq = _seqFromPhotoMap(p, url);
+          if (seq != null && _localThumbCache.containsKey(seq)) {
+            preloaded[url] = _localThumbCache[seq]!;
+          }
+        }
+      }
+      final thumbPairs = await HandReceiptService().fetchBoundedThumbnails(
+        lineItems,
+        preloadedBytesByRef: preloaded,
+      );
+      final lotHeader = LotCardPdfGenerator.formatBoxLotHeader(
+        _lots
+            .where((l) => !l.isUnassigned && l.lotNumber.trim().isNotEmpty)
+            .map((l) => l.lotNumber.trim())
+            .toList(),
+      );
+      final now = DateTime.now().toUtc();
+      final record = HandReceiptRecord(
+        receiptId: 'HR-$batchId-R1_${now.millisecondsSinceEpoch}',
+        receiptNumber: HandReceiptService.formatReceiptNumber(batchId, 1),
+        revision: 1,
+        receiptType: 'initial',
+        sdBatchId: batchId,
+        lotHeader: lotHeader,
+        storageLocation: _locationCtrl.text.trim(),
+        mmYy: HandReceiptService.formatMmYy(now),
+        includeValues: false,
+        itemsSnapshot: lineItems,
+        createdAtIso: now.toIso8601String(),
+      );
+      final bytes = await BoxHandReceiptPdfGenerator.buildPdfBytes(
+        record: record,
+        thumbnails: thumbPairs,
+      );
+      await BoxHandReceiptPdfGenerator.printReceipt(
+        bytes: bytes,
+        receiptNumber: record.receiptNumber,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not build Box Hand Receipt: $e')),
+      );
+    }
+  }
+
   Future<void> _printBoxSummaryLabel() async {
     try {
       final batchId = _batchId ?? 'pending';
@@ -2329,6 +2457,18 @@ class _SdCardLotBatchScreenState extends State<SdCardLotBatchScreen> {
                           ),
                           style: OutlinedButton.styleFrom(
                             minimumSize: const Size(240, 54),
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          key: const Key('sd_print_hand_receipt_btn'),
+                          onPressed: (_busy || _items.isEmpty) ? null : _printBatchHandReceipt,
+                          icon: const Icon(Icons.assignment_outlined),
+                          label: const Text(
+                            'Print Box Hand Receipt (8.5" x 11")',
+                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(260, 54),
                           ),
                         ),
                       ],

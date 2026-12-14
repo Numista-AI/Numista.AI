@@ -1154,3 +1154,107 @@ def test_thermal_qr_short_circuits_stage1_and_fallback_uses_gemini_4_neon_only(e
     assert ext_block.status_code == 400
 
 
+def test_sign_thumbs_embed_jpeg_b64_and_tampered_uri_block(env):
+    import base64
+    raw_jpg = _make_tiny_jpeg(color=(90, 120, 160), size=(320, 240))
+
+    cr = env.client.post(
+        "/api/v1/sd_batches",
+        json={"session_label": "Embed Thumb Test", "expected_photo_count": 1},
+    )
+    assert cr.status_code == 201
+    bid = cr.json()["batch_id"]
+    up = env.client.post(
+        f"/api/v1/sd_batches/{bid}/photos",
+        data={"seq_index": "0", "source_filename": "IMG_0001.JPG"},
+        files={"file": ("IMG_0001.JPG", raw_jpg, "image/jpeg")},
+    )
+    assert up.status_code == 200
+
+    res = env.client.post(
+        f"/api/v1/sd_batches/{bid}/sign_thumbs",
+        json={"seqs": [0], "embed_jpeg_b64": True},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert "0" in body["embedded_thumbs"]
+    decoded = base64.b64decode(body["embedded_thumbs"]["0"])
+    with Image.open(io.BytesIO(decoded)) as out_im:
+        assert max(out_im.size) <= 120
+
+    # Zero-trust: tampered GCS URI in photo doc -> 403
+    env.db.store[f"users/collector_paid@example.com/sd_lot_batches/{bid}/photos/0000"][
+        "gcs_display_uri"
+    ] = "gs://numista-uploads-studio-9101802118-8c9a8/users/victim@example.com/coins/secret.jpg"
+    tampered = env.client.post(
+        f"/api/v1/sd_batches/{bid}/sign_thumbs",
+        json={"seqs": [0], "embed_jpeg_b64": True},
+    )
+    assert tampered.status_code == 403
+
+
+def test_commit_split_add_new_and_link_existing_and_skip_hold(env):
+    # Seed existing owned coin to link onto
+    env.db.store["users/collector_paid@example.com/coins/existing_coin_pcgs"] = {
+        "Year": "1922",
+        "Denomination": "Dollar",
+        "Program/Series": "Peace Dollar",
+        "Certification Number": "25651776",
+        "Storage Location": "",
+        "owner_photos": [],
+    }
+    cr = env.client.post(
+        "/api/v1/sd_batches",
+        json={"session_label": "Split Commit", "location_label": "Safe #2", "expected_photo_count": 2},
+    )
+    bid = cr.json()["batch_id"]
+    for i in range(2):
+        env.client.post(
+            f"/api/v1/sd_batches/{bid}/photos",
+            data={"seq_index": str(i), "source_filename": f"IMG_000{i+1}.JPG"},
+            files={"file": (f"IMG_000{i+1}.JPG", _make_tiny_jpeg(), "image/jpeg")},
+        )
+
+    disp_0 = f"gs://numista-uploads-studio-9101802118-8c9a8/users/collector_paid@example.com/sd_batches/{bid}/display/0000_IMG_0001.JPG"
+    disp_1 = f"gs://numista-uploads-studio-9101802118-8c9a8/users/collector_paid@example.com/sd_batches/{bid}/display/0001_IMG_0002.JPG"
+    items_base = f"users/collector_paid@example.com/sd_lot_batches/{bid}/items"
+    env.db.store[f"{items_base}/item_link"] = {
+        "id": "item_link",
+        "lot_number": "AJ1",
+        "lot_item_id": "AJ1",
+        "category": "coin",
+        "title": "1922 Peace Dollar",
+        "matched_doc_id": "existing_coin_pcgs",
+        "matched_collection": "coins",
+        "commit_action": "link_existing",
+        "owner_photos": [{"id": "sd_0", "url": disp_0, "original_url": disp_0}],
+        "source_filenames": ["IMG_0001.JPG"],
+    }
+    env.db.store[f"{items_base}/item_hold"] = {
+        "id": "item_hold",
+        "lot_number": "AJ2",
+        "lot_item_id": "AJ2",
+        "category": "coin",
+        "title": "Unreadable Reverse Coin",
+        "commit_action": "skip_hold",
+        "owner_photos": [{"id": "sd_1", "url": disp_1, "original_url": disp_1}],
+        "source_filenames": ["IMG_0002.JPG"],
+    }
+
+    res = env.client.post(
+        f"/api/v1/sd_batches/{bid}/commit",
+        json={"apply_session_location_if_blank": True},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["linked_existing_count"] == 1
+    assert body["skipped_hold_count"] == 1
+    assert body["collections_written"] == {"coins": 0, "currency": 0, "world_items": 0}
+    updated_coin = env.db.store["users/collector_paid@example.com/coins/existing_coin_pcgs"]
+    assert updated_coin["Storage Location"] == "Safe #2"
+    assert len(updated_coin["sd_lot_links"]) == 1
+    assert len(updated_coin["owner_photos"]) == 1
+    assert "storage_path" not in updated_coin["owner_photos"][0]
+    assert "users/collector_paid@example.com/coins/item_hold" not in env.db.store
+
+

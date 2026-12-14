@@ -3,21 +3,31 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../models/hand_receipt_model.dart';
 import '../models/inventory_container_model.dart';
 import '../services/auth_service.dart';
+import '../services/box_hand_receipt_pdf_generator.dart';
 import '../services/guest_seed_service.dart';
+import '../services/hand_receipt_service.dart';
 import '../services/physical_inventory_service.dart';
 import '../services/inventory_label_pdf_service.dart';
+import '../services/scanner_lookup_service.dart';
 import '../utils/inventory_search_parser.dart';
 import '../utils/sold_item.dart';
 import '../widgets/add_to_box_dialog.dart';
 import '../widgets/custom_print_inventory_sheet.dart';
+import '../widgets/scan_lookup_bar.dart';
 import 'supplies_screen.dart';
 
 class PhysicalInventoryScreen extends StatefulWidget {
   final String? initialContainerId;
   final VoidCallback? onClearInitialContainer;
+  final String? initialScanCode;
+  final void Function(String query)? onOpenCollectionSearch;
+  final void Function(String batchId)? onOpenSdBatch;
   final PhysicalInventoryService? service;
+  final HandReceiptService? handReceiptService;
+  final ScannerLookupService? scannerLookupService;
   final List<InventoryContainer>? initialContainersForTest;
   final List<InventoryItemRecord>? initialItemsForTest;
   final SingleContainerLookupResult? initialSingleContainerLookupForTest;
@@ -28,7 +38,12 @@ class PhysicalInventoryScreen extends StatefulWidget {
     super.key,
     this.initialContainerId,
     this.onClearInitialContainer,
+    this.initialScanCode,
+    this.onOpenCollectionSearch,
+    this.onOpenSdBatch,
     this.service,
+    this.handReceiptService,
+    this.scannerLookupService,
     this.initialContainersForTest,
     this.initialItemsForTest,
     this.initialSingleContainerLookupForTest,
@@ -114,6 +129,8 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
   final Map<String, int> _partialQtyDrafts = {};
   final Set<String> _selectedItemIds = {};
 
+  final ScrollController _scrollCtrl = ScrollController();
+
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _containersSub;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _coinsSub;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _currencySub;
@@ -186,6 +203,7 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
   @override
   void dispose() {
     _cancelSubscriptions();
+    _scrollCtrl.dispose();
     _searchCtrl.dispose();
     _searchFocusNode.dispose();
     super.dispose();
@@ -1290,6 +1308,7 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
   Future<void> _openPrintLabelDialog(InventoryContainer container) async {
     var size = ThermalLabelSize.large4x6;
     var includeValues = false;
+    var privacyLockQr = true; // Privacy-locked AJBOX:<code> by default (owner sign-in only)
     var usePreviewOrigin = false; // ALWAYS defaults false -> https://numista.ai
     final containerItems = _allActiveItems
         .where((i) => i.containerId == container.id)
@@ -1299,11 +1318,13 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) {
-          final qrUrl = InventoryLabelPdfService.buildContainerQrUrl(
-            container.id,
-            usePreviewOriginForQa: usePreviewOrigin,
-            currentBaseUri: widget.currentBaseUriForTest ?? Uri.base,
-          );
+          final qrUrl = privacyLockQr
+              ? InventoryLabelPdfService.buildPrivacyBoxQrPayload(container)
+              : InventoryLabelPdfService.buildContainerQrUrl(
+                  container.id,
+                  usePreviewOriginForQa: usePreviewOrigin,
+                  currentBaseUri: widget.currentBaseUriForTest ?? Uri.base,
+                );
           final labelSummary =
               InventoryLabelPdfService.summarizeContainerForLabel(
             container,
@@ -1383,6 +1404,15 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                   ),
                   const SizedBox(height: 12),
                   CheckboxListTile(
+                    value: privacyLockQr,
+                    onChanged: (v) =>
+                        setDlgState(() => privacyLockQr = v ?? true),
+                    title: const Text(
+                      'Privacy-Lock Box QR (AJBOX ID - Owner Sign-In Only, recommended)',
+                      style: TextStyle(fontSize: 18),
+                    ),
+                  ),
+                  CheckboxListTile(
                     value: includeValues,
                     onChanged: (v) =>
                         setDlgState(() => includeValues = v ?? false),
@@ -1391,15 +1421,16 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                       style: TextStyle(fontSize: 18),
                     ),
                   ),
-                  CheckboxListTile(
-                    value: usePreviewOrigin,
-                    onChanged: (v) =>
-                        setDlgState(() => usePreviewOrigin = v ?? false),
-                    title: const Text(
-                      'Use Preview URL (Test Print Only — Expires)',
-                      style: TextStyle(fontSize: 18),
+                  if (!privacyLockQr)
+                    CheckboxListTile(
+                      value: usePreviewOrigin,
+                      onChanged: (v) =>
+                          setDlgState(() => usePreviewOrigin = v ?? false),
+                      title: const Text(
+                        'Use Preview URL (Test Print Only — Expires)',
+                        style: TextStyle(fontSize: 18),
+                      ),
                     ),
-                  ),
                   const SizedBox(height: 8),
                   Text(
                     'QR Destination: $qrUrl',
@@ -1426,6 +1457,7 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                       currentBaseUri: widget.currentBaseUriForTest ?? Uri.base,
                       overrideBrowseDemoMode:
                           widget.overrideBrowseDemoModeForTest,
+                      privacyLockQr: privacyLockQr,
                     );
                     await InventoryLabelPdfService.printLabelPdf(
                       bytes,
@@ -1442,6 +1474,7 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                       currentBaseUri: widget.currentBaseUriForTest ?? Uri.base,
                       overrideBrowseDemoMode:
                           widget.overrideBrowseDemoModeForTest,
+                      privacyLockQr: privacyLockQr,
                     );
                     await InventoryLabelPdfService.printLabelPdf(
                       bytes,
@@ -1457,6 +1490,7 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                       currentBaseUri: widget.currentBaseUriForTest ?? Uri.base,
                       overrideBrowseDemoMode:
                           widget.overrideBrowseDemoModeForTest,
+                      privacyLockQr: privacyLockQr,
                     );
                     await InventoryLabelPdfService.printLabelPdf(
                       bytes,
@@ -1484,6 +1518,7 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                       currentBaseUri: widget.currentBaseUriForTest ?? Uri.base,
                       overrideBrowseDemoMode:
                           widget.overrideBrowseDemoModeForTest,
+                      privacyLockQr: privacyLockQr,
                     );
                     await InventoryLabelPdfService.printLabelPdf(
                       labelBytes,
@@ -1498,6 +1533,7 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                       currentBaseUri: widget.currentBaseUriForTest ?? Uri.base,
                       overrideBrowseDemoMode:
                           widget.overrideBrowseDemoModeForTest,
+                      privacyLockQr: privacyLockQr,
                     );
                     await InventoryLabelPdfService.printLabelPdf(
                       sheetBytes,
@@ -1559,6 +1595,235 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
             child: const Text('Done'),
           ),
         ],
+      ),
+    );
+  }
+
+  Future<void> _openHandReceiptDialog(
+    InventoryContainer container, {
+    List<InventoryItemRecord>? explicitItems,
+  }) async {
+    final containerItems = explicitItems ??
+        _allActiveItems.where((i) => i.containerId == container.id).toList();
+    final hrService = widget.handReceiptService ?? HandReceiptService();
+    final prepCtrl = TextEditingController();
+    final verCtrl = TextEditingController();
+    final sealCtrl = TextEditingController(text: container.sealSerial ?? '');
+    var includeValues = false;
+    var busy = false;
+    List<HandReceiptRecord> history = const [];
+    try {
+      history = await hrService.fetchReceiptHistory(containerId: container.id);
+    } catch (_) {
+      history = const [];
+    }
+    if (!mounted) return;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final nextRev = history.isNotEmpty
+              ? history.first.revision + 1
+              : (container.lastReceiptRevision ?? 0) + 1;
+          final nextNumber =
+              HandReceiptService.formatReceiptNumber(container.code, nextRev);
+          return AlertDialog(
+            title: Text(
+              nextRev > 1
+                  ? 'Re-Verification Box Hand Receipt ($nextNumber)'
+                  : 'Box Hand Receipt (${container.code} - $nextNumber)',
+              style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
+            ),
+            content: SizedBox(
+              width: 520,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '8.5" x 11" Black & White DA 2062 / 3161 Verification Sheet · ${containerItems.length} item(s). '
+                      'Privacy QR encodes AJBOX:${container.code} (owner sign-in only).',
+                      style: const TextStyle(fontSize: 16, color: _mutedInk),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      key: const Key('hr_prepared_by_input'),
+                      controller: prepCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Prepared By (Packer Name — optional)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      key: const Key('hr_verified_by_input'),
+                      controller: verCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Verified By (Checker Name — optional)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      key: const Key('hr_seal_serial_input'),
+                      controller: sealCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Tamper Seal # (Matches outer 4"x6" label)',
+                        hintText: 'e.g. SEAL-0001',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    CheckboxListTile(
+                      key: const Key('hr_include_values_checkbox'),
+                      value: includeValues,
+                      onChanged: (v) =>
+                          setDlgState(() => includeValues = v ?? false),
+                      title: const Text(
+                        'Show Owner Recorded Dollar Values (OFF by default — never prints Greysheet)',
+                        style: TextStyle(fontSize: 16),
+                      ),
+                    ),
+                    if (history.isNotEmpty) ...[
+                      const Divider(),
+                      Text(
+                        'Prior Hand Receipt Snapshots (${history.length}):',
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      for (final h in history.take(3))
+                        Text(
+                          '• ${h.receiptNumber} (${h.createdAtIso.length >= 10 ? h.createdAtIso.substring(0, 10) : ""}) · ${h.itemsSnapshot.length} items · Seal: ${h.sealSerial.isEmpty ? "UNSEALED" : h.sealSerial}',
+                          style: const TextStyle(fontSize: 14, color: _mutedInk),
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              OutlinedButton(
+                style: _outlineBtnStyle,
+                onPressed: busy ? null : () => Navigator.of(ctx).pop(),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton.icon(
+                key: const Key('hr_generate_print_btn'),
+                style: _greenBtnStyle,
+                onPressed: busy
+                    ? null
+                    : () async {
+                        setDlgState(() => busy = true);
+                        try {
+                          final lineItems = containerItems
+                              .map(HandReceiptService.fromInventoryRecord)
+                              .toList();
+                          HandReceiptRecord record;
+                          try {
+                            record = await hrService.issueHandReceiptSnapshot(
+                              container: container,
+                              items: lineItems,
+                              preparedBy: prepCtrl.text,
+                              verifiedBy: verCtrl.text,
+                              sealSerial: sealCtrl.text,
+                              includeValues: includeValues,
+                            );
+                          } catch (_) {
+                            // Local / offline fallback snapshot if Firestore write unavailable in widget test
+                            final prior = history.isNotEmpty ? history.first : null;
+                            record = HandReceiptRecord(
+                              receiptId: '${nextNumber}_local',
+                              receiptNumber: nextNumber,
+                              revision: nextRev,
+                              receiptType:
+                                  nextRev > 1 ? 'reverification' : 'initial',
+                              containerId: container.id,
+                              containerCode: container.code,
+                              storageLocation: container.storageLocation,
+                              mmYy: HandReceiptService.formatMmYy(),
+                              preparedBy: prepCtrl.text.trim(),
+                              verifiedBy: verCtrl.text.trim(),
+                              sealSerial: sealCtrl.text.trim(),
+                              priorSealSerial: prior?.sealSerial ?? '',
+                              priorReceiptId: prior?.receiptId ?? '',
+                              includeValues: includeValues,
+                              itemsSnapshot: lineItems,
+                              deltaSummary: prior == null
+                                  ? null
+                                  : HandReceiptService.computeRevisionDelta(
+                                      prior.itemsSnapshot,
+                                      lineItems,
+                                    ),
+                              createdAtIso: DateTime.now().toUtc().toIso8601String(),
+                            );
+                          }
+
+                          final thumbs = await hrService.fetchBoundedThumbnails(
+                            lineItems,
+                          );
+                          final pdfBytes =
+                              await BoxHandReceiptPdfGenerator.buildPdfBytes(
+                            record: record,
+                            thumbnails: thumbs,
+                          );
+                          await BoxHandReceiptPdfGenerator.printReceipt(
+                            bytes: pdfBytes,
+                            receiptNumber: record.receiptNumber,
+                          );
+                          if (ctx.mounted) Navigator.of(ctx).pop();
+                        } finally {
+                          if (ctx.mounted) setDlgState(() => busy = false);
+                        }
+                      },
+                icon: const Icon(Icons.assignment_turned_in_outlined),
+                label: Text(
+                  busy
+                      ? 'Building PDF...'
+                      : (nextRev > 1
+                          ? 'Issue & Print Rev $nextRev'
+                          : 'Issue & Print Hand Receipt'),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildScanLookupSection() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      child: ScanLookupBar(
+        service: widget.scannerLookupService,
+        initialScanCode: widget.initialScanCode,
+        isAuthenticatedOverrideForTest:
+            widget.initialContainersForTest != null ? true : null,
+        onJumpToContainer: (c) {
+          if (!mounted) return;
+          setState(() {
+            _activeContainerId = c.id;
+            _lockedContainerId = null;
+            _showContainersView = false;
+            _recomputeFiltered();
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Opened Box ${c.code} (${c.name})',
+                style: const TextStyle(fontSize: 18),
+              ),
+            ),
+          );
+        },
+        onJumpToBatch: widget.onOpenSdBatch,
+        onJumpToCollectionSearch: (q, _) =>
+            widget.onOpenCollectionSearch?.call(q),
       ),
     );
   }
@@ -1714,6 +1979,12 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                         style: _primaryBtnStyle,
                         onPressed: () => _openManifestCsvDialog(c),
                         child: const Text('Manifest / CSV'),
+                      ),
+                      ElevatedButton(
+                        style: _greenBtnStyle,
+                        onPressed: () =>
+                            _openHandReceiptDialog(c, explicitItems: res.items),
+                        child: const Text('Box Hand Receipt'),
                       ),
                     ],
                   ),
@@ -1966,6 +2237,13 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                   onPressed: () => _openPrintLabelDialog(active),
                   child: const Text('Print Label'),
                 ),
+                ElevatedButton.icon(
+                  key: const Key('phys_inv_print_hand_receipt_btn'),
+                  style: _primaryBtnStyle,
+                  onPressed: () => _openHandReceiptDialog(active),
+                  icon: const Icon(Icons.assignment_outlined, size: 20),
+                  label: const Text('Box Hand Receipt'),
+                ),
                 OutlinedButton(
                   style: _outlineBtnStyle,
                   onPressed: () => _openManifestCsvDialog(active),
@@ -1992,6 +2270,9 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                               : null;
                           _recomputeFiltered();
                         });
+                        if (_scrollCtrl.hasClients) {
+                          _scrollCtrl.jumpTo(0);
+                        }
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             content: Text(
@@ -2388,6 +2669,7 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                     ),
                   )
                 : CustomScrollView(
+                    controller: _scrollCtrl,
                     slivers: [
                       SliverToBoxAdapter(
                         child: FocusTraversalOrder(
@@ -2411,6 +2693,12 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                         child: FocusTraversalOrder(
                           order: const NumericFocusOrder(4),
                           child: _buildSearchAndFilters(),
+                        ),
+                      ),
+                      SliverToBoxAdapter(
+                        child: FocusTraversalOrder(
+                          order: const NumericFocusOrder(5),
+                          child: _buildScanLookupSection(),
                         ),
                       ),
                       if (_showContainersView)

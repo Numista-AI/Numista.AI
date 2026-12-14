@@ -55,6 +55,7 @@ import '../widgets/batch_valuation_confirm_dialog.dart';
 import '../widgets/custom_print_inventory_sheet.dart';
 import '../models/inventory_container_model.dart';
 import '../services/physical_inventory_service.dart';
+import '../services/scanner_lookup_service.dart';
 import '../widgets/add_to_box_dialog.dart';
 
 /// Same title the coin cards use: year, mint, and the design name.
@@ -127,6 +128,7 @@ enum CollectionLimitMode { all, last50, last100 }
 
 class MyCollectionScreen extends StatefulWidget {
   final String? initialTab;
+  final String? initialSearchQuery;
   final Function(String)? onNavigate;
   /// Navigate to a screen AND pass an initial query (used for AI Deep Dive).
   final Function(String route, String query)? onNavigateWithQuery;
@@ -141,6 +143,7 @@ class MyCollectionScreen extends StatefulWidget {
   const MyCollectionScreen({
     super.key,
     this.initialTab,
+    this.initialSearchQuery,
     this.onNavigate,
     this.onNavigateWithQuery,
     this.onTabChanged,
@@ -150,7 +153,7 @@ class MyCollectionScreen extends StatefulWidget {
   });
 
   /// Matches both PascalCase/snake_case coin fields and normalized Retailer Item
-  /// No. / SKU / Invoice tokens (e.g. "ST78", "#ST-78", "st646a").
+  /// No. / SKU / Invoice / PCGS & NGC barcode tokens.
   static bool matchesCollectionSearchQuery(
     Map<String, dynamic> m,
     String rawQuery,
@@ -159,6 +162,7 @@ class MyCollectionScreen extends StatefulWidget {
     if (queryLower.isEmpty) return true;
     final trimmedQuery = queryLower.trim();
     if (trimmedQuery.isEmpty) return true;
+    if (ScannerCodeParser.matchesCertToken(m, trimmedQuery)) return true;
 
     final denomCanonical = DenominationCanon.colloquialMap[trimmedQuery];
     const searchFields = [
@@ -367,6 +371,11 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
   void initState() {
     super.initState();
     _isCardView = widget.initialIsCardViewForTest;
+    final initQ = (widget.initialSearchQuery ?? '').trim();
+    if (initQ.isNotEmpty) {
+      _searchCtrl.text = initQ;
+      _searchQuery = initQ.toLowerCase();
+    }
     if (widget.initialTab != null) {
       _currentTab = widget.initialTab!;
     } else {

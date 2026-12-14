@@ -479,7 +479,6 @@ class LotCardPdfGenerator {
   /// - Single lot: 'LOT AJ1'
   /// - Strictly contiguous same-prefix integers: 'LOTS AJ1-AJ4'
   /// - Mixed prefixes or gaps (e.g. ['4', 'AJ1', 'AJ5']): 'LOTS 4, AJ1, AJ5'
-  @visibleForTesting
   static String formatBoxLotHeader(List<String> lotNumbers) {
     final unique = <String>[];
     final seen = <String>{};
@@ -934,6 +933,7 @@ class LotCardPdfGenerator {
     required List<SdBatchItem> items,
     DateTime? printedAt,
     bool showBrandMark = true,
+    String tamperSealSerial = '',
   }) async {
     final dt = printedAt ?? DateTime.now();
     final mmYy =
@@ -950,6 +950,7 @@ class LotCardPdfGenerator {
     final rawLoc = locationLabel.contains('@') ? '' : locationLabel.trim();
     final cleanLocation =
         rawLoc.isEmpty ? 'Unassigned' : truncateWithEllipsis(rawLoc, 28);
+    final cleanSeal = sanitizePdfAscii(tamperSealSerial.trim());
 
     final assignedLotNums = lots
         .where((l) => !l.isUnassigned && l.lotNumber.trim().isNotEmpty)
@@ -1032,7 +1033,7 @@ class LotCardPdfGenerator {
                           ),
                           pw.SizedBox(height: 2),
                           pw.Text(
-                            lotSpanText,
+                            sanitizePdfAscii(lotSpanText),
                             maxLines: 2,
                             style: pw.TextStyle(
                               fontSize: 11.5,
@@ -1049,6 +1050,16 @@ class LotCardPdfGenerator {
                               color: PdfColors.black,
                             ),
                           ),
+                          if (cleanSeal.isNotEmpty)
+                            pw.Text(
+                              'SEAL #: ${truncateWithEllipsis(cleanSeal, 22)}',
+                              maxLines: 1,
+                              style: pw.TextStyle(
+                                fontSize: 9.0,
+                                fontWeight: pw.FontWeight.bold,
+                                color: PdfColors.black,
+                              ),
+                            ),
                           pw.Text(
                             'ID: ${truncateWithEllipsis(cleanBatchId, 20)} | $mmYy',
                             maxLines: 1,
@@ -1320,10 +1331,14 @@ class LotCardPdfGenerator {
       case LotLabelFormat.thermal4x6:
         return buildThermalSheet4x6Pdf(options);
       case LotLabelFormat.letter85x11:
+        final cleanPrefix = options.prefix.trim().toUpperCase();
         return buildPdfBytes(
           startNumber: start,
           endNumber: end,
           includeCheatSheet: options.includeCheatSheet,
+          prefix: LotLabelOptions.validatePrefix(cleanPrefix) == null
+              ? cleanPrefix
+              : '',
         );
     }
   }

@@ -15,6 +15,7 @@ class SealHistoryEntry {
   final String storageLocation;
   final String at;
   final String note;
+  final String? handReceiptId;
 
   const SealHistoryEntry({
     required this.action,
@@ -23,6 +24,7 @@ class SealHistoryEntry {
     required this.storageLocation,
     required this.at,
     this.note = '',
+    this.handReceiptId,
   });
 
   factory SealHistoryEntry.fromMap(Map<String, dynamic> map) {
@@ -33,6 +35,7 @@ class SealHistoryEntry {
       storageLocation: (map['storage_location'] ?? '').toString(),
       at: (map['at'] ?? '').toString(),
       note: (map['note'] ?? '').toString(),
+      handReceiptId: map['hand_receipt_id']?.toString(),
     );
   }
 
@@ -43,6 +46,8 @@ class SealHistoryEntry {
         'storage_location': storageLocation,
         'at': at,
         'note': note,
+        if (handReceiptId != null && handReceiptId!.isNotEmpty)
+          'hand_receipt_id': handReceiptId,
       };
 }
 
@@ -129,6 +134,11 @@ class InventoryContainer {
   final String notes;
   final DateTime? createdAt;
   final DateTime? updatedAt;
+  final String? lastReceiptId;
+  final String? lastReceiptNumber;
+  final int? lastReceiptRevision;
+  final String? lastVerifiedBy;
+  final String? lastVerifiedAt;
 
   const InventoryContainer({
     required this.id,
@@ -144,6 +154,11 @@ class InventoryContainer {
     this.notes = '',
     this.createdAt,
     this.updatedAt,
+    this.lastReceiptId,
+    this.lastReceiptNumber,
+    this.lastReceiptRevision,
+    this.lastVerifiedBy,
+    this.lastVerifiedAt,
   });
 
   bool get isSealed => status.toLowerCase().trim() == 'sealed';
@@ -194,6 +209,13 @@ class InventoryContainer {
       notes: (data['notes'] ?? '').toString(),
       createdAt: _parseDate(data['created_at']),
       updatedAt: _parseDate(data['updated_at']),
+      lastReceiptId: data['last_receipt_id']?.toString(),
+      lastReceiptNumber: data['last_receipt_number']?.toString(),
+      lastReceiptRevision: (data['last_receipt_revision'] is num)
+          ? (data['last_receipt_revision'] as num).toInt()
+          : int.tryParse(data['last_receipt_revision']?.toString() ?? ''),
+      lastVerifiedBy: data['last_verified_by']?.toString(),
+      lastVerifiedAt: data['last_verified_at']?.toString(),
     );
   }
 
@@ -224,6 +246,11 @@ class InventoryContainer {
     String? notes,
     DateTime? createdAt,
     DateTime? updatedAt,
+    String? lastReceiptId,
+    String? lastReceiptNumber,
+    int? lastReceiptRevision,
+    String? lastVerifiedBy,
+    String? lastVerifiedAt,
   }) {
     return InventoryContainer(
       id: id ?? this.id,
@@ -239,6 +266,11 @@ class InventoryContainer {
       notes: notes ?? this.notes,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      lastReceiptId: lastReceiptId ?? this.lastReceiptId,
+      lastReceiptNumber: lastReceiptNumber ?? this.lastReceiptNumber,
+      lastReceiptRevision: lastReceiptRevision ?? this.lastReceiptRevision,
+      lastVerifiedBy: lastVerifiedBy ?? this.lastVerifiedBy,
+      lastVerifiedAt: lastVerifiedAt ?? this.lastVerifiedAt,
     );
   }
 }

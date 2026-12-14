@@ -216,6 +216,14 @@ class InventoryLabelPdfService {
     return int.tryParse(m.group(1)!);
   }
 
+  /// Privacy-locked box QR payload (`AJBOX:<code >`). Carries zero URLs,
+  /// zero dollar values, zero PII — scanning requires signing in as owner.
+  static String buildPrivacyBoxQrPayload(InventoryContainer container) {
+    final code = container.code.trim();
+    final key = code.isNotEmpty ? code : container.id.trim();
+    return 'AJBOX:$key';
+  }
+
   static String buildContainerQrUrl(
     String containerId, {
     bool usePreviewOriginForQa = false,
@@ -482,15 +490,18 @@ class InventoryLabelPdfService {
     Uri? currentBaseUri,
     bool? overrideBrowseDemoMode,
     bool compressPdf = true,
+    bool privacyLockQr = false,
   }) async {
     _guardDemoMode(overrideBrowseDemoMode);
 
     final activeItems = items.where((i) => !i.isVoided).toList();
-    final qrUrl = buildContainerQrUrl(
-      container.id,
-      usePreviewOriginForQa: usePreviewOriginForQa,
-      currentBaseUri: currentBaseUri,
-    );
+    final qrUrl = privacyLockQr
+        ? buildPrivacyBoxQrPayload(container)
+        : buildContainerQrUrl(
+            container.id,
+            usePreviewOriginForQa: usePreviewOriginForQa,
+            currentBaseUri: currentBaseUri,
+          );
 
     final doc = pw.Document(compress: compressPdf);
     const format = PdfPageFormat(
@@ -694,6 +705,7 @@ class InventoryLabelPdfService {
     Uri? currentBaseUri,
     bool? overrideBrowseDemoMode,
     bool compressPdf = true,
+    bool privacyLockQr = false,
   }) async {
     _guardDemoMode(overrideBrowseDemoMode);
 
@@ -701,11 +713,13 @@ class InventoryLabelPdfService {
     final sliced = _sliceGroupsFor4x6(summary);
     final hasOverflow = sliced.remainingLines > 0;
 
-    final qrUrl = buildContainerQrUrl(
-      container.id,
-      usePreviewOriginForQa: usePreviewOriginForQa,
-      currentBaseUri: currentBaseUri,
-    );
+    final qrUrl = privacyLockQr
+        ? buildPrivacyBoxQrPayload(container)
+        : buildContainerQrUrl(
+            container.id,
+            usePreviewOriginForQa: usePreviewOriginForQa,
+            currentBaseUri: currentBaseUri,
+          );
 
     final codeClean = container.code.trim();
     final codeDisplay = truncateWithEllipsis(codeClean, 48);
@@ -969,15 +983,18 @@ class InventoryLabelPdfService {
     Uri? currentBaseUri,
     bool? overrideBrowseDemoMode,
     bool compressPdf = true,
+    bool privacyLockQr = false,
   }) async {
     _guardDemoMode(overrideBrowseDemoMode);
 
     final summary = summarizeContainerForLabel(container, items);
-    final qrUrl = buildContainerQrUrl(
-      container.id,
-      usePreviewOriginForQa: usePreviewOriginForQa,
-      currentBaseUri: currentBaseUri,
-    );
+    final qrUrl = privacyLockQr
+        ? buildPrivacyBoxQrPayload(container)
+        : buildContainerQrUrl(
+            container.id,
+            usePreviewOriginForQa: usePreviewOriginForQa,
+            currentBaseUri: currentBaseUri,
+          );
     final codeDisplay = truncateWithEllipsis(container.code.trim(), 48);
 
     final doc = pw.Document(

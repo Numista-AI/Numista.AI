@@ -219,10 +219,8 @@ class _LotLabelPrintDialogState extends State<LotLabelPrintDialog> {
   int? get _parsedEnd => int.tryParse(_endCtrl.text.trim());
 
   String? get _validationError {
-    if (_isThermal) {
-      final prefixErr = LotLabelOptions.validatePrefix(_prefixCtrl.text);
-      if (prefixErr != null) return prefixErr;
-    }
+    final prefixErr = LotLabelOptions.validatePrefix(_prefixCtrl.text);
+    if (prefixErr != null) return prefixErr;
     final mmYy = _mmYyCtrl.text.trim();
     if (_isThermal && !RegExp(r'^(0[1-9]|1[0-2])/\d{2}$').hasMatch(mmYy)) {
       return 'Date stamp must be MM/YY (for example, 12/26).';
@@ -254,7 +252,7 @@ class _LotLabelPrintDialogState extends State<LotLabelPrintDialog> {
     final end = singleTestOnly ? start : (_parsedEnd ?? 50);
     return LotLabelOptions(
       format: _format,
-      prefix: _isThermal ? _prefixCtrl.text.trim().toUpperCase() : '',
+      prefix: _prefixCtrl.text.trim().toUpperCase(),
       startNumber: start,
       endNumber: end,
       includeQr: _includeQr,
@@ -270,9 +268,7 @@ class _LotLabelPrintDialogState extends State<LotLabelPrintDialog> {
     final start = _parsedStart ?? 1;
     final end = _parsedEnd ?? start;
     final count = (end >= start) ? (end - start + 1) : 0;
-    final prefix = _isThermal
-        ? (_prefixCtrl.text.trim().toUpperCase())
-        : '';
+    final prefix = _prefixCtrl.text.trim().toUpperCase();
     final lastStr =
         _lastPrintedEnd > 0 ? 'Last printed: $prefix$_lastPrintedEnd | ' : '';
     switch (_format) {
@@ -554,23 +550,23 @@ class _LotLabelPrintDialogState extends State<LotLabelPrintDialog> {
                 spacing: 10,
                 runSpacing: 10,
                 children: [
-                  if (_isThermal) ...[
-                    SizedBox(
-                      width: 150,
-                      child: TextField(
-                        key: const Key('lot_label_prefix_field'),
-                        controller: _prefixCtrl,
-                        enabled: !_busy,
-                        textCapitalization: TextCapitalization.characters,
-                        style: const TextStyle(fontSize: 18, color: _kInk),
-                        decoration: const InputDecoration(
-                          labelText: 'Prefix (optional)',
-                          hintText: 'AJ',
-                          border: OutlineInputBorder(),
-                        ),
-                        onChanged: (_) => setState(() {}),
+                  SizedBox(
+                    width: 150,
+                    child: TextField(
+                      key: const Key('lot_label_prefix_field'),
+                      controller: _prefixCtrl,
+                      enabled: !_busy,
+                      textCapitalization: TextCapitalization.characters,
+                      style: const TextStyle(fontSize: 18, color: _kInk),
+                      decoration: const InputDecoration(
+                        labelText: 'Prefix (optional)',
+                        hintText: 'AJ',
+                        border: OutlineInputBorder(),
                       ),
+                      onChanged: (_) => setState(() {}),
                     ),
+                  ),
+                  if (_isThermal) ...[
                     SizedBox(
                       width: 150,
                       child: TextField(

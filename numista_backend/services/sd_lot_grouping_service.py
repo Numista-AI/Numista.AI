@@ -21,6 +21,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
+from PIL import Image
 from pydantic import BaseModel, Field
 
 from services.denomination_normalizer import normalize_denomination
@@ -142,19 +143,25 @@ Return one entry for EVERY input photo in exact seq_index order."""
 STAGE2_LOT_EXTRACTION_PROMPT = """You are cataloging Lot #{lot_number} from sequential high-resolution digital camera photos of an estate/collectibles collection (Coins, Paper Currency, Stamps, Postcards, Depression Glass, Art, and Other Collectibles).
 
 CRITICAL RULES:
-1. SINGLE ITEM vs MULTI-PIECE SET:
+1. SINGLE ITEM vs MULTI-PIECE SET / TRAY NO-ROLLUP:
    - Default to is_multi_item_lot = false (1 item) when all photos show angles/front/back/close-ups of ONE physical item.
-   - Set is_multi_item_lot = true and emit one item entry per distinct physical piece ONLY when the overview clearly shows multiple distinct objects or consecutive photos show separate pieces.
+   - Set is_multi_item_lot = true and emit STRICTLY ONE item entry per physical coin/slab/note when a tray, album page, or group shot shows multiple items. NEVER roll up a multi-item tray into a range summary (e.g., NEVER write "28 Half Dollars 1939-1976").
+   - Record slot_position (e.g., "R1C1", "Slot 3") when items sit in an album page, box row, or 2x2 flip grid.
    - For each item, list ONLY exact filenames from the provided photo headers in source_filenames (never invent filenames).
-2. BLANK-MINT RULE (NON-NEGOTIABLE):
+2. BLANK-MINT & MONOGRAM RULE (NON-NEGOTIABLE):
    - Set mint_mark_visible_in_photo = true ONLY if you can CLEARLY read a mint mark letter on the coin or on a certified slab label in one of the photos.
+   - Distinguish the Walking Liberty Half Dollar reverse designer monogram "AW" (near the Eagle's tail feathers) from the actual mint mark on the lower-left rim near "HALF DOLLAR". NEVER mistake "AW" for a "W" mint mark.
    - If no mint mark is clearly visible, set mint_mark_visible_in_photo = false, mint_mark = "", mint = "", and add "verify_mint_mark" to needs_physical_verification.
    - NEVER guess or invent "Philadelphia" or "P" when no mint mark is visible.
-3. RAW vs CERTIFIED GRADE RULE:
-   - NEVER assign a numeric Sheldon or currency grade (e.g., MS-65, PR-70, EPQ65) unless the item is in a certified holder/slab (PCGS, NGC, ANACS, CACG, ICG, CGC, PMG, PCGS Banknote, PSE) with the grade printed on the label.
-   - For uncertified/raw items, use descriptive condition only ("Uncirculated", "Circulated", "Ungraded / Raw", etc.).
-4. ALLOWED category VALUES: coin, currency, stamp, postcard, depression_glass, art, other.
-5. ALLOWED needs_physical_verification FLAGS: verify_mint_mark, check_watermark_or_perforation, check_uv_uranium_glow, authenticity_check, weigh_or_measure, glare_or_blur_retake, verify_grade_physically.
+3. RAW vs CERTIFIED GRADE & MARKETING HOLDER RULE:
+   - True third-party grading (TPG) slabs ONLY: PCGS, NGC, ANACS, CACG, ICG, CGC, PMG, PCGS Banknote, PSE. Set is_third_party_graded = true and holder_type = "TPG_Slab" (e.g. "PCGS" / "NGC") ONLY for those slabs.
+   - Marketing/promotional holders (e.g., PCS Stamps & Coins, Littleton, Bradford Exchange, US Mint capsule) are NOT TPG slabs: set is_third_party_graded = false, holder_type = "Marketing_Holder" (e.g. "PCS Folder", "2x2 Flip", "Capsule", "Raw"), and NEVER assign a numeric Sheldon/currency grade unless a true TPG cert/grade is printed.
+   - NEVER invent numeric grades for uncertified/raw items.
+4. PHOTO READ QUALITY & BOX ANOMALIES:
+   - Set photo_read_quality = "clear" ONLY when date, denomination, and obverse/reverse identity are legible; otherwise set "needs_review" or "unreadable" and add "glare_or_blur_retake".
+   - If an item visibly conflicts with its box/holder label (e.g., a 1922-D inside a San Francisco box), record it in container_anomaly_note.
+5. ALLOWED category VALUES: coin, currency, stamp, postcard, depression_glass, art, other.
+6. ALLOWED needs_physical_verification FLAGS: verify_mint_mark, check_watermark_or_perforation, check_uv_uranium_glow, authenticity_check, weigh_or_measure, glare_or_blur_retake, verify_grade_physically.
 {prior_context_block}
 Return strict JSON matching:
 {{
@@ -178,6 +185,11 @@ Return strict JSON matching:
       "maker_or_artist": "",
       "grading_service": "",
       "cert_number": "",
+      "slot_position": "",
+      "holder_type": "",
+      "is_third_party_graded": false,
+      "photo_read_quality": "clear",
+      "container_anomaly_note": "",
       "condition": "Ungraded / Raw",
       "condition_notes": "",
       "metal_or_material": "",
@@ -229,6 +241,11 @@ class Stage2ExtractedItem(BaseModel):
     maker_or_artist: str = ""
     grading_service: str = ""
     cert_number: str = ""
+    slot_position: Optional[str] = None
+    holder_type: Optional[str] = None
+    is_third_party_graded: bool = False
+    photo_read_quality: str = "clear"
+    container_anomaly_note: Optional[str] = None
     condition: str = "Ungraded / Raw"
     condition_notes: str = ""
     metal_or_material: str = ""
@@ -1193,6 +1210,14 @@ def post_validate_extracted_items(
         grader = (item.grading_service or "").strip()
         cert = (item.cert_number or "").strip()
 
+        quality_raw = str(getattr(item, "photo_read_quality", "clear") or "clear").strip().lower()
+        if quality_raw not in ("clear", "needs_review", "unreadable"):
+            quality_raw = "needs_review"
+        holder_str = str(getattr(item, "holder_type", "") or "").strip() or None
+        slot_str = str(getattr(item, "slot_position", "") or "").strip() or None
+        anomaly_str = str(getattr(item, "container_anomaly_note", "") or "").strip() or None
+        is_tpg = bool(getattr(item, "is_third_party_graded", False)) and bool(grader)
+
         results.append(
             {
                 "id": str(uuid.uuid4()),
@@ -1219,6 +1244,11 @@ def post_validate_extracted_items(
                 "maker_or_artist": (item.maker_or_artist or "").strip(),
                 "grading_service": grader,
                 "cert_number": cert,
+                "slot_position": slot_str,
+                "holder_type": holder_str,
+                "is_third_party_graded": is_tpg,
+                "photo_read_quality": quality_raw,
+                "container_anomaly_note": anomaly_str,
                 "condition": condition,
                 "condition_notes": (item.condition_notes or "").strip(),
                 "material_or_color": (item.metal_or_material or "").strip(),
@@ -1312,6 +1342,40 @@ def build_batch_export_json(
     }
 
 
+def generate_quadrant_crops_bytes(
+    image_bytes: bytes,
+    overlap: float = 0.10,
+    max_dim: int = 1024,
+) -> List[bytes]:
+    """Split a high-res tray/group overview into 4 (2x2) overlapping JPEG quadrant crops."""
+    if not image_bytes:
+        return []
+    ov = max(0.0, min(0.25, float(overlap)))
+    crops: List[bytes] = []
+    with Image.open(io.BytesIO(image_bytes)) as img:
+        rgb = img.convert("RGB")
+        w, h = rgb.size
+        if w < 64 or h < 64:
+            return []
+        mid_x = w // 2
+        mid_y = h // 2
+        pad_x = int(w * ov * 0.5)
+        pad_y = int(h * ov * 0.5)
+        boxes = [
+            (0, 0, min(w, mid_x + pad_x), min(h, mid_y + pad_y)),
+            (max(0, mid_x - pad_x), 0, w, min(h, mid_y + pad_y)),
+            (0, max(0, mid_y - pad_y), min(w, mid_x + pad_x), h),
+            (max(0, mid_x - pad_x), max(0, mid_y - pad_y), w, h),
+        ]
+        for box in boxes:
+            tile = rgb.crop(box)
+            tile.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            tile.save(buf, format="JPEG", quality=82, exif=b"", icc_profile=None)
+            crops.append(buf.getvalue())
+    return crops[:4]
+
+
 CSV_EXPORT_HEADERS = [
     "Session Label",
     "Lot Number",
@@ -1337,6 +1401,14 @@ CSV_EXPORT_HEADERS = [
     "Collector Notes",
     "Possible Duplicate",
     "Created At",
+    "Reconciliation Status",
+    "Match Score",
+    "Matched Doc ID",
+    "Slot Position",
+    "Holder Type",
+    "Photo Read Quality",
+    "Container Anomaly Note",
+    "Already Staged In Batch",
 ]
 
 
@@ -1392,6 +1464,14 @@ def build_batch_export_csv(
             notes,
             "Yes" if dups else "",
             created,
+            it.get("reconciliation_status", ""),
+            it.get("match_score", ""),
+            it.get("matched_doc_id", "") or "",
+            it.get("slot_position", "") or "",
+            it.get("holder_type", "") or "",
+            it.get("photo_read_quality", "") or "",
+            it.get("container_anomaly_note", "") or "",
+            it.get("already_staged_in_batch_id", "") or "",
         ]
         writer.writerow([clean_csv_cell_hardened(c) for c in row])
 

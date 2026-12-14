@@ -16,6 +16,7 @@ All 12 endpoints live under /api/v1/sd_batches and are protected by:
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
 import os
@@ -67,6 +68,7 @@ from services.sd_lot_grouping_service import (
     build_batch_export_csv,
     build_batch_export_json,
     category_to_item_type,
+    generate_quadrant_crops_bytes,
     group_photos_into_lots,
     infer_currency_type,
     is_unassigned_lot,
@@ -77,6 +79,11 @@ from services.sd_lot_grouping_service import (
     sanitize_mint_fields,
     strip_greysheet_keys,
     strip_json_fences,
+)
+from services.sd_lot_reconciliation_service import (
+    build_link_existing_update,
+    extract_cert_lookup_tokens,
+    reconcile_extracted_item,
 )
 from services.sd_lot_qr_service import decode_ajlot_qr_from_bytes
 from services.sd_lot_ordering import (
@@ -647,7 +654,72 @@ def _detect_stage1_mini_batch(
 
 
 def _normalize_cert(val: Any) -> str:
-    return _CERT_NORM_RE.sub("", str(val or "").strip().lower())
+    primary, _ = extract_cert_lookup_tokens(val)
+    return primary or _CERT_NORM_RE.sub("", str(val or "").strip().lower())
+
+
+def _resolve_stage2_models(paid: bool) -> List[str]:
+    """
+    Accuracy-first Stage 2 model resolution:
+    - Paid / Estate users: gemini-4-neon (primary, high_resolution=True) -> gemini-4-hydrogen (retry)
+    - Free tier: gemini-4-hydrogen
+    NEVER uses gemini-4-argon (retired) or gemini-3.5-flash-lite.
+    """
+    if paid:
+        return ["gemini-4-neon", "gemini-4-hydrogen"]
+    return ["gemini-4-hydrogen"]
+
+
+def _generate_quadrant_parts_for_photo(
+    photo: Dict[str, Any],
+    owner_key: str,
+    batch_id: str,
+    prompt_text: str,
+) -> List[Any]:
+    uri = str(photo.get("gcs_display_uri") or "")
+    if not uri:
+        return []
+    bucket_name, blob_name = validate_batch_gcs_uri(uri, owner_key, batch_id)
+    raw_bytes = storage_client.bucket(bucket_name).blob(blob_name).download_as_bytes()
+    crops = generate_quadrant_crops_bytes(raw_bytes, overlap=0.10, max_dim=1024)
+    if not crops:
+        return []
+    parts: List[Any] = [
+        genai_types.Part.from_text(
+            text=f"{prompt_text}\n[2x2 High-Resolution Quadrant Crops (<=4 tiles) for close-up coin/slab inspection]"
+        )
+    ]
+    labels = ("Top-Left", "Top-Right", "Bottom-Left", "Bottom-Right")
+    for idx, crop_bytes in enumerate(crops[:4]):
+        parts.append(genai_types.Part.from_text(text=f"[Quadrant {idx + 1}/4: {labels[idx]}]"))
+        parts.append(genai_types.Part.from_bytes(data=crop_bytes, mime_type="image/jpeg"))
+    return parts
+
+
+def _read_open_batch_items(owner_key: str, current_batch_id: str, max_batches: int = 20) -> List[Dict[str, Any]]:
+    """Read-only scan of staged items across up to 20 open owner SD batches."""
+    results: List[Dict[str, Any]] = []
+    try:
+        batches_ref = db.collection("users").document(owner_key).collection("sd_lot_batches")
+        snaps = list(batches_ref.stream())
+        seen_batches = 0
+        for b_snap in snaps:
+            if seen_batches >= max_batches:
+                break
+            b_data = b_snap.to_dict() or {}
+            bid = str(b_data.get("batch_id") or b_snap.id or "").strip()
+            if not bid or bid == current_batch_id:
+                continue
+            if str(b_data.get("status") or "").strip().lower() == "committed":
+                continue
+            seen_batches += 1
+            for it_snap in b_snap.reference.collection("items").stream():
+                it_data = it_snap.to_dict() or {}
+                it_data.setdefault("sd_batch_id", bid)
+                results.append(it_data)
+    except Exception as exc:
+        logger.warning("sd_lot_open_batch_scan_skip err=%s", type(exc).__name__)
+    return results
 
 
 def _pick_existing_photo_url(doc: Dict[str, Any]) -> str:
@@ -674,18 +746,22 @@ def _read_existing_collection_summary(owner_key: str) -> Dict[str, List[Tuple[st
     projections = {
         "coins": [
             "Year", "Denomination", "Program/Series", "Title", "mint_mark", "Mint Mark",
-            "mintMark", "MintMark", "Certification Number", "certificationNumber",
-            "cert_number", "Cert #", "certNo", "status", "is_demo", "is_demo_cleared",
+            "mintMark", "MintMark", "Grading Service", "grading_service",
+            "Certification Number", "certificationNumber", "cert_number", "Cert #", "certNo",
+            "PCGS Number", "pcgs_number", "Storage Location", "storage_location",
+            "status", "is_demo", "is_demo_cleared", "sd_lot_links",
             "owner_photos", "image_url_obverse_gcs", "image_url_obverse", "primary_image_url",
         ],
         "currency": [
-            "Year", "Denomination", "Description", "Certification Number", "cert_number",
-            "status", "is_demo", "is_demo_cleared", "owner_photos", "image_url_obverse",
-            "primary_image_url",
+            "Year", "Denomination", "Description", "Grading Service", "grading_service",
+            "Certification Number", "cert_number", "Storage Location", "storage_location",
+            "status", "is_demo", "is_demo_cleared", "sd_lot_links",
+            "owner_photos", "image_url_obverse", "primary_image_url",
         ],
         "world_items": [
-            "name", "Description", "maker_or_artist", "era", "denomination", "status",
-            "is_demo", "is_demo_cleared", "owner_photos", "image_obverse",
+            "name", "Description", "maker_or_artist", "era", "denomination", "storage_location",
+            "status", "is_demo", "is_demo_cleared", "sd_lot_links",
+            "owner_photos", "image_obverse",
         ],
     }
     snapshot: Dict[str, List[Tuple[str, Dict[str, Any]]]] = {"coins": [], "currency": [], "world_items": []}
@@ -848,8 +924,9 @@ class CreateBatchRequest(BaseModel):
 
 
 class SignThumbsRequest(BaseModel):
-    seqs: List[int] = Field(..., min_length=1, max_length=50)
+    seqs: List[int] = Field(..., min_length=1, max_length=60)
     variant: Literal["display", "original"] = "display"
+    embed_jpeg_b64: bool = False
 
 
 class DetectLotsRequest(BaseModel):
@@ -905,6 +982,9 @@ class PatchItemRequest(BaseModel):
     estimated_collector_notes: Optional[str] = Field(default=None, max_length=2000)
     lot_sub_item: Optional[str] = Field(default=None, max_length=3)
     excluded_from_commit: Optional[bool] = None
+    commit_action: Optional[Literal["add_new", "link_existing", "skip_hold"]] = None
+    matched_doc_id: Optional[str] = Field(default=None, max_length=160)
+    matched_collection: Optional[Literal["coins", "currency", "world_items"]] = None
 
     @field_validator("lot_sub_item")
     @classmethod
@@ -920,6 +1000,8 @@ class PatchItemRequest(BaseModel):
 class CommitBatchRequest(BaseModel):
     item_ids: Optional[List[str]] = None
     apply_session_location_if_blank: bool = False
+    item_actions: Optional[Dict[str, Literal["add_new", "link_existing", "skip_hold"]]] = None
+    respect_recommended_actions: bool = False
 
 
 # ── Endpoint #1: POST /api/v1/sd_batches ──────────────────────────────────────
@@ -1275,8 +1357,24 @@ async def upload_sd_batch_photo(
 
 # ── Endpoint #6: POST /api/v1/sd_batches/{batch_id}/sign_thumbs ───────────────
 
+def _embed_thumb_jpeg_b64_sync(bucket_name: str, blob_name: str) -> Optional[str]:
+    """Download validated blob and encode a 120x120 JPEG q70 thumbnail as base64."""
+    blob = storage_client.bucket(bucket_name).blob(blob_name)
+    if not hasattr(blob, "download_as_bytes"):
+        return None
+    raw_bytes = blob.download_as_bytes()
+    if not raw_bytes:
+        return None
+    with Image.open(io.BytesIO(raw_bytes)) as img:
+        rgb = img.convert("RGB")
+        rgb.thumbnail((120, 120), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        rgb.save(buf, format="JPEG", quality=70, exif=b"", icc_profile=None)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
 @router.post("/{batch_id}/sign_thumbs")
-def sign_sd_batch_thumbs(
+async def sign_sd_batch_thumbs(
     batch_id: str,
     req: SignThumbsRequest,
     user: Dict[str, Any] = Depends(require_registered_user),
@@ -1297,6 +1395,7 @@ def sign_sd_batch_thumbs(
 
     uri_field = "gcs_original_uri" if req.variant == "original" else "gcs_display_uri"
     signed_urls: Dict[str, str] = {}
+    embedded_thumbs: Dict[str, str] = {}
     for seq in req.seqs:
         if seq < 0 or seq >= MAX_BATCH_PHOTOS:
             continue
@@ -1307,6 +1406,13 @@ def sign_sd_batch_thumbs(
         raw_uri = str(data.get(uri_field) or data.get("gcs_display_uri") or "")
         # Zero-trust re-validation (403 on tampered URI)
         bucket_name, blob_name = validate_batch_gcs_uri(raw_uri, owner_key, batch_id)
+        if req.embed_jpeg_b64:
+            try:
+                b64_str = await asyncio.to_thread(_embed_thumb_jpeg_b64_sync, bucket_name, blob_name)
+                if b64_str:
+                    embedded_thumbs[str(seq)] = b64_str
+            except Exception as exc:
+                logger.warning("sd_lot_embed_thumb_skip seq=%s err=%s", seq, type(exc).__name__)
         signed_urls[str(seq)] = generate_v4_signed_get_url(
             storage_client,
             bucket_name,
@@ -1314,10 +1420,13 @@ def sign_sd_batch_thumbs(
             expiry_minutes=SIGN_THUMBS_EXPIRY_MINUTES,
         )
 
-    return {
+    out: Dict[str, Any] = {
         "expires_in_seconds": SIGN_THUMBS_EXPIRY_MINUTES * 60,
         "signed_urls": signed_urls,
     }
+    if req.embed_jpeg_b64:
+        out["embedded_thumbs"] = embedded_thumbs
+    return out
 
 
 # ── Endpoint #7: POST /api/v1/sd_batches/{batch_id}/detect_lots ───────────────
@@ -1669,7 +1778,7 @@ def _acquire_lot_lease(lot_ref, now_utc: datetime) -> None:
 
 
 @router.post("/{batch_id}/extract_lots")
-def extract_sd_batch_lots(
+async def extract_sd_batch_lots(
     batch_id: str,
     req: ExtractLotsRequest,
     user: Dict[str, Any] = Depends(require_registered_user),
@@ -1772,10 +1881,11 @@ def extract_sd_batch_lots(
     is_admin = user.get("admin") is True
     paid = _is_paid_tier(user)
     extract_limit = SD_BATCH_EXTRACT_PAID_LIMIT if paid else SD_BATCH_EXTRACT_FREE_LIMIT
-    model_primary = GEMINI_PRO_MODEL if paid else GEMINI_FLASH_MODEL
+    models_to_try = _resolve_stage2_models(paid)
 
-    # Read existing collection once for duplicate candidate detection
+    # Read existing collection + up to 20 open owner batches once for reconciliation
     existing_snapshot = _read_existing_collection_summary(owner_key)
+    open_batch_items = _read_open_batch_items(owner_key, batch_id, max_batches=20)
 
     # Acquire transactional 90s leases BEFORE charging AI quota (so 409 never burns quota)
     now_utc = datetime.now(timezone.utc)
@@ -1848,9 +1958,6 @@ def extract_sd_batch_lots(
         success = False
         try:
             raw_text = ""
-            models_to_try = [model_primary]
-            if model_primary != GEMINI_FLASH_MODEL:
-                models_to_try.append(GEMINI_FLASH_MODEL)
             parsed_resp: Optional[Stage2LotResponse] = None
             last_err: Optional[Exception] = None
             for m_id in models_to_try:
@@ -1879,6 +1986,45 @@ def extract_sd_batch_lots(
                         type(exc).__name__,
                     )
 
+            # Bounded 2x2 Pillow quadrant crop assist (<=4 crops) for single multi-item tray overviews
+            if (
+                parsed_resp is not None
+                and genai_client is not None
+                and len(window_photos) == 1
+                and len(parsed_resp.items) <= 1
+                and int(window_photos[0].get("estimated_item_count") or 1) > 1
+                and str(window_photos[0].get("photo_role") or "") in ("group_overview", "lot_anchor_overview")
+            ):
+                try:
+                    used_count = read_rate_cap_count(_rate_key(user), "sd_batch_extract_photos")
+                    if is_admin or (used_count + 1 <= extract_limit):
+                        q_parts = await asyncio.to_thread(
+                            _generate_quadrant_parts_for_photo,
+                            window_photos[0],
+                            owner_key,
+                            batch_id,
+                            prompt_text,
+                        )
+                        if q_parts:
+                            q_cfg = _make_genai_config(models_to_try[0], high_resolution=True)
+                            q_resp = genai_client.models.generate_content(
+                                model=models_to_try[0],
+                                contents=q_parts,
+                                config=q_cfg,
+                            )
+                            q_parsed = Stage2LotResponse.model_validate(
+                                json.loads(strip_json_fences(str(getattr(q_resp, "text", "") or "")))
+                            )
+                            if len(q_parsed.items) > len(parsed_resp.items):
+                                parsed_resp = q_parsed
+                except Exception as crop_exc:
+                    logger.warning(
+                        "sd_lot_quadrant_crop_skipped batch_id=%s lot=%s err=%s",
+                        batch_id,
+                        lot_doc_id,
+                        type(crop_exc).__name__,
+                    )
+
             if parsed_resp is None:
                 raise RuntimeError(f"Stage 2 extraction failed: {type(last_err).__name__ if last_err else 'unknown'}")
 
@@ -1893,7 +2039,13 @@ def extract_sd_batch_lots(
             )
 
             for it in validated_items:
-                it["duplicate_candidates"] = find_duplicate_candidates(it, existing_snapshot)
+                rec = reconcile_extracted_item(
+                    it,
+                    existing_snapshot,
+                    open_batch_items=open_batch_items,
+                    current_batch_id=batch_id,
+                )
+                it["recommended_action"] = rec["recommended_action"]
 
             # Replace uncommitted items for this lot
             for snap in list(batch_ref.collection("items").stream()):
@@ -2078,6 +2230,35 @@ def patch_sd_batch_item(
     elif not flag_grade and "verify_grade_physically" in flags and (item.get("grading_service") or "").strip():
         flags = [f for f in flags if f != "verify_grade_physically"]
     item["needs_physical_verification"] = flags
+
+    # Live re-score reconciliation when item identity/metadata fields change
+    try:
+        if any(
+            k in updates
+            for k in (
+                "title",
+                "category",
+                "year_or_era",
+                "denomination",
+                "program_series",
+                "variety",
+                "mint",
+                "mint_mark",
+                "mint_user_confirmed",
+                "grading_service",
+                "cert_number",
+                "excluded_from_commit",
+            )
+        ):
+            existing_snapshot = _read_existing_collection_summary(owner_key)
+            reconcile_extracted_item(
+                item,
+                existing_snapshot,
+                open_batch_items=None,
+                current_batch_id=batch_id,
+            )
+    except Exception as exc:
+        logger.warning("sd_lot_patch_rescore_skip err=%s", type(exc).__name__)
 
     item_ref.set(item)
     batch_ref.set(
@@ -2367,9 +2548,31 @@ def commit_sd_batch(
     if not candidates:
         raise HTTPException(status_code=400, detail="No eligible items selected to save.")
 
-    # Pre-validate and project all payloads (zero-trust GCS URI checks run before any write)
+    # Pre-validate and partition items by action: add_new vs link_existing vs skip_hold
+    item_action_overrides = req.item_actions or {}
     prepared: List[Tuple[str, str, Dict[str, Any], bool]] = []
+    link_targets: List[Tuple[str, str, str, Dict[str, Any]]] = []
+    skipped_hold_count = 0
+
     for it in candidates:
+        it_id = str(it["id"])
+        fallback_rec = str(it.get("recommended_action") or "add_new") if req.respect_recommended_actions else "add_new"
+        eff_action = str(item_action_overrides.get(it_id) or it.get("commit_action") or fallback_rec).strip()
+        if eff_action == "skip_hold":
+            skipped_hold_count += 1
+            continue
+        if eff_action == "link_existing":
+            target_id = str(it.get("matched_doc_id") or "").strip()
+            target_col = str(it.get("matched_collection") or "").strip()
+            if not target_id or target_col not in ("coins", "currency", "world_items"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Item {it.get('lot_item_id') or it_id} missing matched_doc_id for link_existing.",
+                )
+            clean_photos, _, _ = _validate_and_clean_owner_photos(strip_greysheet_keys(it), owner_key, batch_id)
+            link_targets.append((it_id, target_col, target_id, {"item": it, "clean_photos": clean_photos}))
+            continue
+
         target_col, payload = _project_commit_payload(
             item=it,
             owner_key=owner_key,
@@ -2378,14 +2581,65 @@ def commit_sd_batch(
             apply_session_location_if_blank=req.apply_session_location_if_blank,
         )
         has_dups = bool(it.get("duplicate_candidates"))
-        prepared.append((str(it["id"]), target_col, payload, has_dups))
+        prepared.append((it_id, target_col, payload, has_dups))
+
+    if not prepared and not link_targets:
+        return {
+            "committed_count": 0,
+            "linked_existing_count": 0,
+            "skipped_hold_count": skipped_hold_count,
+            "already_committed_count": 0,
+            "committed_doc_ids": [],
+            "collections_written": {"coins": 0, "currency": 0, "world_items": 0},
+            "duplicate_flagged_count": 0,
+            "locked_overflow_count": 0,
+        }
 
     user_doc = db.collection("users").document(owner_key)
     committed_doc_ids: List[str] = []
     committed_coin_ids: List[str] = []
     already_committed_count = 0
     duplicate_flagged_count = 0
+    linked_existing_count = 0
     collections_written = {"coins": 0, "currency": 0, "world_items": 0}
+
+    # Execute idempotent link_existing merges (no duplicate docs, no free-tier coin overflow)
+    for it_id, target_col, target_id, meta in link_targets:
+        staged_ref = batch_ref.collection("items").document(it_id)
+        staged_snap = staged_ref.get()
+        staged_data = staged_snap.to_dict() if getattr(staged_snap, "exists", False) else {}
+        if staged_data.get("committed_doc_id"):
+            already_committed_count += 1
+            continue
+        target_ref = user_doc.collection(target_col).document(target_id)
+        target_snap = target_ref.get()
+        if not getattr(target_snap, "exists", False):
+            raise HTTPException(
+                status_code=404,
+                detail=f"Matched collection item '{target_id}' not found for link_existing.",
+            )
+        existing_doc = target_snap.to_dict() or {}
+        upd = build_link_existing_update(
+            existing_doc,
+            clean_photos=meta["clean_photos"],
+            item=meta["item"],
+            batch_id=batch_id,
+            location_label=location_label,
+            target_collection=target_col,
+            apply_session_location_if_blank=req.apply_session_location_if_blank,
+        )
+        target_ref.set(upd, merge=True)
+        staged_ref.set(
+            {
+                "committed_doc_id": target_id,
+                "committed_collection": target_col,
+                "committed_action": "link_existing",
+                "committed_at": firestore.SERVER_TIMESTAMP,
+            },
+            merge=True,
+        )
+        linked_existing_count += 1
+        committed_doc_ids.append(target_id)
 
     # Chunk <=200 items per transaction/batch (<=400 writes, well under Firestore 500-op ceiling)
     for start in range(0, len(prepared), COMMIT_CHUNK_SIZE):
@@ -2466,6 +2720,8 @@ def commit_sd_batch(
 
     return {
         "committed_count": len(committed_doc_ids),
+        "linked_existing_count": linked_existing_count,
+        "skipped_hold_count": skipped_hold_count,
         "already_committed_count": already_committed_count,
         "committed_doc_ids": committed_doc_ids,
         "collections_written": collections_written,

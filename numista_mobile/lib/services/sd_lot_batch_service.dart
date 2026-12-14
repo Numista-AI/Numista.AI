@@ -263,6 +263,17 @@ class SdBatchItem {
   final List<SdDuplicateCandidate> duplicateCandidates;
   final String? committedDocId;
   final String? committedCollection;
+  final String reconciliationStatus;
+  final int matchScore;
+  final String? matchedDocId;
+  final String? matchedCollection;
+  final String recommendedAction;
+  final String commitAction;
+  final String? alreadyStagedInBatchId;
+  final String slotPosition;
+  final String holderType;
+  final String photoReadQuality;
+  final String containerAnomalyNote;
 
   const SdBatchItem({
     required this.id,
@@ -300,6 +311,17 @@ class SdBatchItem {
     this.duplicateCandidates = const <SdDuplicateCandidate>[],
     this.committedDocId,
     this.committedCollection,
+    this.reconciliationStatus = '',
+    this.matchScore = 0,
+    this.matchedDocId,
+    this.matchedCollection,
+    this.recommendedAction = '',
+    this.commitAction = 'add_new',
+    this.alreadyStagedInBatchId,
+    this.slotPosition = '',
+    this.holderType = '',
+    this.photoReadQuality = 'clear',
+    this.containerAnomalyNote = '',
   });
 
   bool get needsReview =>
@@ -366,12 +388,27 @@ class SdBatchItem {
       duplicateCandidates: dups,
       committedDocId: json['committed_doc_id']?.toString(),
       committedCollection: json['committed_collection']?.toString(),
+      reconciliationStatus: (json['reconciliation_status'] ?? '').toString(),
+      matchScore: (json['match_score'] is num)
+          ? (json['match_score'] as num).toInt()
+          : int.tryParse(json['match_score']?.toString() ?? '') ?? 0,
+      matchedDocId: json['matched_doc_id']?.toString(),
+      matchedCollection: json['matched_collection']?.toString(),
+      recommendedAction: (json['recommended_action'] ?? '').toString(),
+      commitAction: (json['commit_action'] ?? 'add_new').toString(),
+      alreadyStagedInBatchId: json['already_staged_in_batch_id']?.toString(),
+      slotPosition: (json['slot_position'] ?? '').toString(),
+      holderType: (json['holder_type'] ?? '').toString(),
+      photoReadQuality: (json['photo_read_quality'] ?? 'clear').toString(),
+      containerAnomalyNote: (json['container_anomaly_note'] ?? '').toString(),
     );
   }
 }
 
 class SdCommitResult {
   final int committedCount;
+  final int linkedExistingCount;
+  final int skippedHoldCount;
   final int alreadyCommittedCount;
   final List<String> committedDocIds;
   final int coinsWritten;
@@ -382,6 +419,8 @@ class SdCommitResult {
 
   const SdCommitResult({
     required this.committedCount,
+    this.linkedExistingCount = 0,
+    this.skippedHoldCount = 0,
     required this.alreadyCommittedCount,
     required this.committedDocIds,
     required this.coinsWritten,
@@ -404,6 +443,8 @@ class SdCommitResult {
 
     return SdCommitResult(
       committedCount: asInt(json, 'committed_count'),
+      linkedExistingCount: asInt(json, 'linked_existing_count'),
+      skippedHoldCount: asInt(json, 'skipped_hold_count'),
       alreadyCommittedCount: asInt(json, 'already_committed_count'),
       committedDocIds: (json['committed_doc_ids'] as List? ?? const [])
           .map((e) => e.toString())
@@ -721,19 +762,31 @@ class SdLotBatchService {
   }
 
   // ── #6 POST /api/v1/sd_batches/{batchId}/sign_thumbs ──────────────────────
-  Future<Map<int, String>> signThumbs(
+  Future<({Map<int, String> signedUrls, Map<int, Uint8List> embeddedThumbs})>
+      signThumbsWithEmbed(
     String batchId,
     List<int> seqs, {
     String variant = 'display',
+    bool embedJpegB64 = true,
   }) async {
-    if (seqs.isEmpty) return const <int, String>{};
-    final out = <int, String>{};
+    if (seqs.isEmpty) {
+      return (
+        signedUrls: const <int, String>{},
+        embeddedThumbs: const <int, Uint8List>{},
+      );
+    }
+    final signedOut = <int, String>{};
+    final embeddedOut = <int, Uint8List>{};
     // Batch strictly in chunks of <= 50 seqs
     for (var i = 0; i < seqs.length; i += 50) {
       final chunk = seqs.sublist(i, i + 50 > seqs.length ? seqs.length : i + 50);
       final resp = await HttpAuthClient.post(
         _uri('/$batchId/sign_thumbs'),
-        body: jsonEncode({'seqs': chunk, 'variant': variant}),
+        body: jsonEncode({
+          'seqs': chunk,
+          'variant': variant,
+          'embed_jpeg_b64': embedJpegB64,
+        }),
         timeout: kDefaultTimeout,
       );
       final data = _decodeJsonOrThrow(resp);
@@ -742,12 +795,40 @@ class SdLotBatchService {
         for (final entry in rawMap.entries) {
           final k = int.tryParse(entry.key.toString());
           if (k != null && entry.value != null) {
-            out[k] = entry.value.toString();
+            signedOut[k] = entry.value.toString();
+          }
+        }
+      }
+      final rawEmbed = data['embedded_thumbs'];
+      if (rawEmbed is Map) {
+        for (final entry in rawEmbed.entries) {
+          final k = int.tryParse(entry.key.toString());
+          final rawB64 = entry.value?.toString() ?? '';
+          if (k != null && rawB64.isNotEmpty) {
+            try {
+              embeddedOut[k] = base64Decode(rawB64);
+            } catch (_) {
+              // Ignore malformed base64 defensively
+            }
           }
         }
       }
     }
-    return out;
+    return (signedUrls: signedOut, embeddedThumbs: embeddedOut);
+  }
+
+  Future<Map<int, String>> signThumbs(
+    String batchId,
+    List<int> seqs, {
+    String variant = 'display',
+  }) async {
+    final res = await signThumbsWithEmbed(
+      batchId,
+      seqs,
+      variant: variant,
+      embedJpegB64: false,
+    );
+    return res.signedUrls;
   }
 
   // ── #7 POST /api/v1/sd_batches/{batchId}/detect_lots ──────────────────────
@@ -939,10 +1020,14 @@ class SdLotBatchService {
     String batchId, {
     List<String>? itemIds,
     bool applySessionLocationIfBlank = false,
+    Map<String, String>? itemActions,
+    bool respectRecommendedActions = false,
   }) async {
     final payload = <String, dynamic>{
       'apply_session_location_if_blank': applySessionLocationIfBlank,
+      'respect_recommended_actions': respectRecommendedActions,
       'item_ids': ?itemIds,
+      if (itemActions != null && itemActions.isNotEmpty) 'item_actions': itemActions,
     };
     final resp = await HttpAuthClient.post(
       _uri('/$batchId/commit'),
