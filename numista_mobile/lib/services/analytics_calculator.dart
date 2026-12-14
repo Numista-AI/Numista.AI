@@ -98,6 +98,10 @@ class AnalyticsSummary {
   final int totalCoins;
   final int pricedCount;
   final int costBasisCount;
+  final int totalItems;
+  final int pricedItemsCount;
+  final int costBasisItemsCount;
+  final int totalPieces;
   final double totalPrimaryValue;
   final double totalNetLiquidation;
   final double totalMeltValue;
@@ -114,6 +118,10 @@ class AnalyticsSummary {
     required this.totalCoins,
     required this.pricedCount,
     required this.costBasisCount,
+    int? totalItems,
+    int? pricedItemsCount,
+    int? costBasisItemsCount,
+    int? totalPieces,
     required this.totalPrimaryValue,
     required this.totalNetLiquidation,
     required this.totalMeltValue,
@@ -124,7 +132,10 @@ class AnalyticsSummary {
     required this.totalFinePdOz,
     required this.duplicateGroups,
     required this.totalDuplicateRecoverable,
-  });
+  })  : totalItems = totalItems ?? totalCoins,
+        pricedItemsCount = pricedItemsCount ?? pricedCount,
+        costBasisItemsCount = costBasisItemsCount ?? costBasisCount,
+        totalPieces = totalPieces ?? totalCoins;
 
   double get unrealizedGainDollars => totalPrimaryValue - totalCostBasis;
   double get unrealizedGainPct =>
@@ -227,7 +238,10 @@ class AnalyticsCalculator {
     double feePct = defaultLiquidationFeePct,
   }) {
     final parentIdsWithChildren = coins
-        .where((c) => (c.parentSetId ?? '').trim().isNotEmpty)
+        .where((c) {
+          final psid = (c.parentSetId ?? '').trim();
+          return psid.isNotEmpty && psid != c.id;
+        })
         .map((c) => c.parentSetId!.trim())
         .toSet();
 
@@ -235,6 +249,10 @@ class AnalyticsCalculator {
     int totalCoins = 0;
     int pricedCount = 0;
     int costBasisCount = 0;
+    int totalItems = 0;
+    int pricedItemsCount = 0;
+    int costBasisItemsCount = 0;
+    int totalPieces = 0;
     double totalPrimary = 0.0;
     double totalNetLiq = 0.0;
     double totalMelt = 0.0;
@@ -245,10 +263,10 @@ class AnalyticsCalculator {
     double finePd = 0.0;
 
     for (final c in coins) {
-      // Anti-double-count guard: skip parent set if its child coins are present
-      if (c.isSet && parentIdsWithChildren.contains(c.id)) {
-        continue;
-      }
+      // Anti-double-count guard: avoid double-counting value/pieces when child
+      // coins of a set are present, while keeping the set item visible in items/CSV.
+      final isSupersededParentSet =
+          c.isSet && parentIdsWithChildren.contains(c.id);
 
       final qty = c.isSet ? 1 : math.max(1, int.tryParse(c.quantity.trim()) ?? 1);
       final aiVal = parseAiValue(c.aiEstimatedValue);
@@ -288,19 +306,19 @@ class AnalyticsCalculator {
         coin: c,
         qty: qty,
         unitPrimary: unitPrimary,
-        totalPrimary: unitPrimary * qty,
+        totalPrimary: isSupersededParentSet ? 0.0 : unitPrimary * qty,
         unitNetLiq: unitNetLiq,
-        totalNetLiq: unitNetLiq * qty,
+        totalNetLiq: isSupersededParentSet ? 0.0 : unitNetLiq * qty,
         unitMelt: unitMelt,
-        totalMelt: unitMelt * qty,
+        totalMelt: isSupersededParentSet ? 0.0 : unitMelt * qty,
         unitCost: unitCost,
-        totalCost: unitCost * qty,
+        totalCost: isSupersededParentSet ? 0.0 : unitCost * qty,
         hasPrice: hasPrice,
         hasCost: hasCost,
-        fineAuOz: oz.au * qty,
-        fineAgOz: oz.ag * qty,
-        finePtOz: oz.pt * qty,
-        finePdOz: oz.pd * qty,
+        fineAuOz: isSupersededParentSet ? 0.0 : oz.au * qty,
+        fineAgOz: isSupersededParentSet ? 0.0 : oz.ag * qty,
+        finePtOz: isSupersededParentSet ? 0.0 : oz.pt * qty,
+        finePdOz: isSupersededParentSet ? 0.0 : oz.pd * qty,
         canonicalDenom: canonicalDenom.isEmpty ? 'Other' : canonicalDenom,
         normalizedGrading:
             c.gradingService.trim().isEmpty ? 'Raw' : c.gradingService.trim(),
@@ -309,19 +327,26 @@ class AnalyticsCalculator {
       );
 
       records.add(r);
-      totalCoins += qty;
-      if (hasPrice) pricedCount += qty;
-      if (hasCost) {
-        costBasisCount += qty;
-        totalCost += r.totalCost;
+      totalItems += 1;
+      if (hasPrice) pricedItemsCount += 1;
+      if (hasCost) costBasisItemsCount += 1;
+
+      if (!isSupersededParentSet) {
+        totalCoins += qty;
+        totalPieces += qty;
+        if (hasPrice) pricedCount += qty;
+        if (hasCost) {
+          costBasisCount += qty;
+          totalCost += r.totalCost;
+        }
+        totalPrimary += r.totalPrimary;
+        totalNetLiq += r.totalNetLiq;
+        totalMelt += r.totalMelt;
+        fineAu += r.fineAuOz;
+        fineAg += r.fineAgOz;
+        finePt += r.finePtOz;
+        finePd += r.finePdOz;
       }
-      totalPrimary += r.totalPrimary;
-      totalNetLiq += r.totalNetLiq;
-      totalMelt += r.totalMelt;
-      fineAu += r.fineAuOz;
-      fineAg += r.fineAgOz;
-      finePt += r.finePtOz;
-      finePd += r.finePdOz;
     }
 
     final dups = computeDuplicates(records);
@@ -333,6 +358,10 @@ class AnalyticsCalculator {
       totalCoins: totalCoins,
       pricedCount: pricedCount,
       costBasisCount: costBasisCount,
+      totalItems: totalItems,
+      pricedItemsCount: pricedItemsCount,
+      costBasisItemsCount: costBasisItemsCount,
+      totalPieces: totalPieces,
       totalPrimaryValue: totalPrimary,
       totalNetLiquidation: totalNetLiq,
       totalMeltValue: totalMelt,

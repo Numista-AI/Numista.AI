@@ -62,7 +62,8 @@ void main() {
     );
 
     expect(find.text('Vault Analytics'), findsOneWidget);
-    expect(find.text('3/3 priced'), findsOneWidget);
+    expect(find.text('2/2 items priced · 3 pieces'), findsOneWidget);
+    expect(find.text('2/2 items with cost (18.4%)'), findsOneWidget);
     expect(find.byKey(const Key('morgan_analytics_panel')), findsOneWidget);
     expect(find.byKey(const Key('duplicate_finder_card')), findsOneWidget);
 

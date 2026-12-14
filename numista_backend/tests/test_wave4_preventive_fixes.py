@@ -324,3 +324,96 @@ def test_fix3b_item_state_excludes_voided_and_undone():
     kept = [d.id for d in unsold_docs(docs)]
     assert kept == ["c1", "c6"]
 
+
+def test_fix3b_collection_count_includes_sets_and_world_items_for_331_parity():
+    class _FakeDoc:
+        def __init__(self, doc_id, data):
+            self.id = doc_id
+            self._data = data
+
+        def to_dict(self):
+            return dict(self._data)
+
+    class _FakeCollection:
+        def __init__(self, docs):
+            self._docs = docs
+
+        def stream(self):
+            return iter(self._docs)
+
+    class _FakeUserDoc:
+        def __init__(self, cols):
+            self._cols = cols
+
+        def collection(self, name):
+            return self._cols.get(name, _FakeCollection([]))
+
+    class _FakeDb:
+        def __init__(self, users_map):
+            self._users = users_map
+
+        def collection(self, name):
+            assert name == "users"
+            return self
+
+        def document(self, owner):
+            return self._users[owner]
+
+    coins_docs = [
+        _FakeDoc(f"c_{i}", {"Year": "1921", "Denomination": "Dollar", "item_type": "coin"})
+        for i in range(326)
+    ] + [
+        _FakeDoc(
+            f"set_{s}",
+            {
+                "Year": "2026",
+                "Denomination": "Set",
+                "Theme/Subject": "2026 US Mint Silver Proof Set",
+                "item_type": "set",
+                "set_contents": [],
+            },
+        )
+        for s in range(3)
+    ] + [
+        _FakeDoc("sold_1", {"Year": "1922", "status": "sold"}),
+        _FakeDoc("voided_1", {"Year": "1899", "status": "voided"}),
+        _FakeDoc("undone_1", {"Year": "1898", "status": "undone"}),
+    ]
+    world_docs = [
+        _FakeDoc("w_0", {"Title": "Medal 1", "item_type": "medal"}),
+        _FakeDoc("w_1", {"Title": "Medal 2", "item_type": "medal"}),
+        _FakeDoc("w_void", {"Title": "Voided Medal", "status": "voided"}),
+    ]
+
+    fake_db = _FakeDb(
+        {
+            "grokbot@numista.ai": _FakeUserDoc(
+                {
+                    "coins": _FakeCollection(coins_docs),
+                    "currency": _FakeCollection([]),
+                    "world_items": _FakeCollection(world_docs),
+                }
+            )
+        }
+    )
+
+    main.app.dependency_overrides[get_current_user] = lambda: {
+        "email": "grokbot@numista.ai",
+        "uid": "uid_grokbot",
+    }
+    try:
+        client = TestClient(main.app, raise_server_exceptions=False)
+        with patch.object(main, "db", fake_db):
+            resp = client.get("/api/collection/count?user_email=grokbot@numista.ai")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["coins"] == 326
+        assert body["sets"] == 3
+        assert body["lots"] == 329
+        assert body["currency"] == 0
+        assert body["world_items"] == 2
+        assert body["active_items"] == 331
+    finally:
+        main.app.dependency_overrides.clear()
+
+

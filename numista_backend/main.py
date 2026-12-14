@@ -10233,10 +10233,16 @@ def collection_count(
         target_owner = user_email.strip().lower() if user_email else owner_key
 
         # --- Expand and count ---
-        coins_ref = db.collection('users').document(target_owner).collection('coins')
-        docs = unsold_docs(coins_ref.stream())   # R3: Sold items are not part of the owned count
+        user_doc = db.collection('users').document(target_owner)
+        coins_ref = user_doc.collection('coins')
+        currency_ref = user_doc.collection('currency')
+        world_ref = user_doc.collection('world_items')
+        docs = unsold_docs(coins_ref.stream())   # R3: Sold & voided/undone items are excluded
+        currency_active = list(unsold_docs(currency_ref.stream()))
+        world_active = list(unsold_docs(world_ref.stream()))
         inventory, stats = expand_collection_inventory(docs)
         counts = count_coins_and_lots(inventory)
+        active_items = counts["total_lots"] + len(currency_active) + len(world_active)
 
         return {
             "owner": target_owner,
@@ -10244,6 +10250,9 @@ def collection_count(
             "coins": counts["total_coins"],
             "lots": counts["total_lots"],
             "sets": counts["set_count"],
+            "currency": len(currency_active),
+            "world_items": len(world_active),
+            "active_items": active_items,
         }
     except HTTPException:
         raise

@@ -2,17 +2,52 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:numista_ai/models/estate_models.dart';
+import 'package:numista_ai/models/inventory_container_model.dart';
 import 'package:numista_ai/screens/ai_chat_screen.dart';
+import 'package:numista_ai/screens/analytics_screen.dart';
 import 'package:numista_ai/screens/coin_detail_screen.dart';
 import 'package:numista_ai/screens/estate_planning_screen.dart';
+import 'package:numista_ai/screens/physical_inventory_screen.dart';
+import 'package:numista_ai/screens/settings_screen.dart';
+import 'package:numista_ai/services/analytics_calculator.dart';
 import 'package:numista_ai/services/collection_stats_service.dart';
 import 'package:numista_ai/services/melt_value_service.dart';
 import 'package:numista_ai/services/morgan_chat_context.dart';
+import 'package:numista_ai/services/physical_inventory_service.dart';
 import 'package:numista_ai/services/portfolio_snapshot_service.dart';
 import 'package:numista_ai/utils/collection_valuation_label.dart';
 import 'package:numista_ai/utils/sold_item.dart';
 import 'package:numista_ai/widgets/collection_card_valuation_row.dart';
 import 'package:numista_ai/widgets/signed_storage_image.dart';
+
+class _StubInventoryDocStore implements InventoryDocStore {
+  @override
+  Object serverTimestampSentinel() => 'SERVER_TIMESTAMP';
+
+  @override
+  Future<String> addDoc(String collectionPath, Map<String, dynamic> data) async =>
+      'stub_doc';
+
+  @override
+  Future<void> updateDoc(
+    String collectionPath,
+    String docId,
+    Map<String, dynamic> data,
+  ) async {}
+
+  @override
+  Future<void> commitUpdateBatches(
+    List<BatchUpdateOp> ops, {
+    int maxOpsPerBatch = 400,
+  }) async {}
+
+  @override
+  Future<SingleContainerLookupResult> fetchSingleContainerSnapshot({
+    required String userDocPath,
+    required String containerId,
+  }) async =>
+      const SingleContainerLookupResult.notFoundOrNotAllowed();
+}
 
 void main() {
   group('D3 — Word-boundary face value parser & lookup priority', () {
@@ -456,6 +491,230 @@ void main() {
       expect(ctx.ownedCoinLots, 2);
       expect(ctx.systemPrompt, isNot(contains('FT-TEST 1899 Morgan Dollar CC')));
       expect(ctx.systemPrompt, isNot(contains('Undone Test Coin')));
+    });
+
+    testWidgets('Fix 4: My Collection, Inventory, Estate, Analytics, and Settings agree on 331 active items & John Doe error is unclipped', (tester) async {
+      // 326 loose coins (27 with Quantity=2 -> 27 extra pieces => 353 coin pieces; + 3 sets + 2 world = 358 pieces across 331 items)
+      final coinsDocs = <Map<String, dynamic>>[
+        for (int i = 0; i < 326; i++)
+          {
+            'id': 'c_$i',
+            'Country': 'USA',
+            'Year': '${1900 + (i % 120)}',
+            'Denomination': 'Dollar',
+            'Program/Series': 'Morgan Dollar',
+            'Quantity': i < 27 ? '2' : '1',
+            if (i < 200) 'cpgRetail': 45.0,
+            if (i < 50) 'Cost': r'$30.00',
+          },
+        for (int s = 0; s < 3; s++)
+          {
+            'id': 'set_2026_$s',
+            'Country': 'USA',
+            'Year': '2026',
+            'Denomination': 'Set',
+            'Program/Series': '2026 US Mint Silver Proof Set',
+            'is_set': true,
+            'item_type': 'set',
+            'Quantity': '1',
+            'cpgRetail': 130.0,
+            'Cost': r'$110.00',
+          },
+        // Excluded inactive items
+        {'id': 'sold_1', 'Year': '1921', 'Denomination': 'Dollar', 'status': 'sold', 'cpgRetail': 99.0},
+        {'id': 'voided_1', 'Year': '1899', 'Denomination': 'Dollar', 'status': 'voided', 'cpgRetail': 99.0},
+        {'id': 'voided_flag', 'Year': '1898', 'Denomination': 'Dollar', 'voided': true, 'cpgRetail': 99.0},
+        {'id': 'undone_1', 'Year': '1897', 'Denomination': 'Dollar', 'status': 'undone', 'cpgRetail': 99.0},
+      ];
+      final worldDocs = <Map<String, dynamic>>[
+        for (int w = 0; w < 2; w++)
+          {
+            'id': 'w_$w',
+            'Country': 'World',
+            'Year': '2024',
+            'Title': 'Silver Commemorative Medal $w',
+            'item_type': 'medal',
+            'cpgRetail': 50.0,
+          },
+        {'id': 'w_voided', 'Country': 'World', 'Title': 'Voided Medal', 'status': 'voided'},
+      ];
+
+      // 1. My Collection
+      final myCollectionCount = CollectionStatsService.countActiveCollectionItems(
+        coinsDocs: coinsDocs,
+        currencyDocs: const [],
+        worldDocs: worldDocs,
+      );
+
+      // 2. Inventory (exact same filtering rules as PhysicalInventoryScreen stream listeners)
+      final inventoryRecords = <InventoryItemRecord>[
+        for (final d in coinsDocs)
+          if (!isInactiveCollectionItem(d))
+            InventoryItemRecord.fromMap(collection: 'coins', id: d['id'].toString(), data: d),
+        for (final d in worldDocs)
+          if (!isInactiveCollectionItem(d))
+            InventoryItemRecord.fromMap(collection: 'world_items', id: d['id'].toString(), data: d),
+      ];
+      final inventoryCount = inventoryRecords.length;
+
+      // 3. Estate Planning
+      final estateCount = EstatePlanningScreen.countActiveEstateItems(
+        coinsDocs: coinsDocs,
+        currencyDocs: const [],
+        worldDocs: worldDocs,
+      );
+
+      // 4. Analytics (includes all 3 "2026 US Mint Silver Proof Set" items & world items)
+      final analyticsCoins = AnalyticsScreen.buildActiveAnalyticsCoins(
+        coinsDocs: coinsDocs,
+        currencyDocs: const [],
+        worldDocs: worldDocs,
+      );
+      final analyticsSummary = AnalyticsCalculator.buildSummary(
+        analyticsCoins,
+        advancedMode: true,
+      );
+      final analyticsItemCount = analyticsSummary.totalItems;
+      final analyticsCsv = AnalyticsCalculator.exportSummaryCsv(analyticsSummary);
+      expect(analyticsCsv.split('\n').where((l) => l.trim().isNotEmpty).length - 1, 331);
+      expect('2026 US Mint Silver Proof Set'.allMatches(analyticsCsv).length, 3);
+
+      // 5. Settings (consumes active_items matching My Collection / Inventory / Estate / Analytics)
+      final settingsCount = SettingsScreen.extractCollectionItemCount({
+        'owner': 'grokbot@numista.ai',
+        'coins': 326,
+        'lots': 329,
+        'sets': 3,
+        'currency': 0,
+        'world_items': 2,
+        'active_items': 331,
+      });
+
+      // Assert all 5 screens agree cleanly on 331 items!
+      expect(myCollectionCount, 331);
+      expect(inventoryCount, 331);
+      expect(estateCount, 331);
+      expect(analyticsItemCount, 331);
+      expect(settingsCount, 331);
+      expect({
+        myCollectionCount,
+        inventoryCount,
+        estateCount,
+        analyticsItemCount,
+        settingsCount,
+      }, equals({331}));
+      expect(analyticsSummary.pricedItemsCount, 205);
+      expect(analyticsSummary.costBasisItemsCount, 53);
+      expect(analyticsSummary.totalPieces, 358);
+
+      // Verify Inventory widget UI displays 331
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: PhysicalInventoryScreen(
+              service: PhysicalInventoryService(store: _StubInventoryDocStore()),
+              initialContainersForTest: const [],
+              initialItemsForTest: inventoryRecords,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('/ 331'), findsWidgets);
+
+      // Verify Analytics widget UI displays 331 items & explicit pieces label
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AnalyticsScreen(
+              initialCoins: analyticsCoins,
+              initialAdvancedMode: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('205/331 items priced · 358 pieces'), findsOneWidget);
+      expect(find.textContaining('53/331 items with cost'), findsOneWidget);
+
+      // Verify Settings widget UI displays 331 items in Danger Zone
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SettingsScreen(
+              testSkipInitialLoad: true,
+              initialClearCountOverride: settingsCount,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.textContaining('Permanently delete 331 items'), findsOneWidget);
+
+      // Verify Estate Planning Generate tab displays 331 AND John Doe error is unclipped at desktop & 390px phone
+      for (final sz in const [Size(1280, 720), Size(390, 844)]) {
+        tester.view.physicalSize = sz;
+        final tierCtrl = StreamController<Map<String, dynamic>>.broadcast();
+        final profileCtrl = StreamController<EstateProfile?>.broadcast();
+        addTearDown(tierCtrl.close);
+        addTearDown(profileCtrl.close);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('estate_mat_${sz.width.toInt()}'),
+            home: EstatePlanningScreen(
+              tierStreamOverride: tierCtrl.stream,
+              userEmailOverride: 'grokbot@numista.ai',
+              userUidOverride: 'uid_grokbot',
+              estateAccessFetcherOverride: (_) async => true,
+              profileStreamOverride: (_) => profileCtrl.stream,
+              coinCountLoaderOverride: (_) async => estateCount,
+              reportHistoryLoaderOverride: (_) async => const [],
+            ),
+          ),
+        );
+        tierCtrl.add({'stripe_tier': 'estate', 'is_lifetime_family_estate': true});
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        await tester.ensureVisible(find.text('Generate Report'));
+        await tester.tap(find.text('Generate Report'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+
+        profileCtrl.add(const EstateProfile(jurisdiction: 'FL'));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+
+        expect(find.textContaining('331 coins in collection'), findsOneWidget);
+
+        final genBtn = find.text('Generate Estate Report');
+        final lv = find.byType(ListView).last;
+        if (genBtn.evaluate().isEmpty) {
+          await tester.dragUntilVisible(genBtn, lv, const Offset(0, -150));
+          await tester.pumpAndSettle();
+        }
+        await tester.ensureVisible(genBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(genBtn);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(find.byType(TextFormField).first, 'John Doe');
+        await tester.tap(find.text('Next'));
+        await tester.pumpAndSettle();
+
+        const fullErr = 'Please enter the real legal name (test/placeholder values are blocked).';
+        final errFinder = find.text(fullErr);
+        expect(errFinder, findsOneWidget);
+        final errText = tester.widget<Text>(errFinder);
+        expect(errText.maxLines, greaterThanOrEqualTo(2));
+        expect(tester.takeException(), isNull, reason: 'No overflow at $sz');
+      }
     });
   });
 }

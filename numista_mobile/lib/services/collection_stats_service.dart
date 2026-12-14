@@ -150,6 +150,22 @@ class CollectionStatsService {
     );
   }
 
+  /// Canonical active item count across coins, currency, and world_items.
+  /// Excludes sold, voided, and undone items via [isInactiveCollectionItem].
+  static int countActiveCollectionItems({
+    required List<Map<String, dynamic>> coinsDocs,
+    List<Map<String, dynamic>> currencyDocs = const [],
+    List<Map<String, dynamic>> worldDocs = const [],
+  }) {
+    final activeWorldCount =
+        worldDocs.where((d) => !isInactiveCollectionItem(d)).length;
+    return computeUnifiedCounts(
+      coinsDocs: coinsDocs,
+      currencyDocs: currencyDocs,
+      worldDocsCount: activeWorldCount,
+    ).totalOwnedItems;
+  }
+
   static double _parseNumber(dynamic val) {
     if (val == null) return 0.0;
     if (val is num) return val.toDouble();

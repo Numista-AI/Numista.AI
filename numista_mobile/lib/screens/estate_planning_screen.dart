@@ -14,6 +14,8 @@ import '../services/estate_report_service.dart';
 import '../services/estate_fiduciary_service.dart';
 import '../services/valuation_mode_service.dart';
 import '../services/stripe_service.dart';
+import '../services/collection_stats_service.dart';
+import '../utils/sold_item.dart';
 import '../widgets/signed_storage_image.dart';
 import 'public_info_screens.dart';
 
@@ -229,6 +231,19 @@ class EstatePlanningScreen extends StatefulWidget {
   final Future<int> Function(String uid)? coinCountLoaderOverride;
   @visibleForTesting
   final Future<List<EstateReportRecord>> Function(String uid)? reportHistoryLoaderOverride;
+
+  /// Canonical active collection count helper shared with My Collection,
+  /// Inventory, Analytics, and Settings.
+  static int countActiveEstateItems({
+    required List<Map<String, dynamic>> coinsDocs,
+    List<Map<String, dynamic>> currencyDocs = const [],
+    List<Map<String, dynamic>> worldDocs = const [],
+  }) =>
+      CollectionStatsService.countActiveCollectionItems(
+        coinsDocs: coinsDocs,
+        currencyDocs: currencyDocs,
+        worldDocs: worldDocs,
+      );
 
   const EstatePlanningScreen({
     super.key,
@@ -1059,8 +1074,8 @@ class _CollectionTabState extends State<_CollectionTab> {
           .orderBy('timestamp', descending: true)
           .get();
       final coins = snap.docs
+          .where((d) => !isInactiveCollectionItem(d.data()))
           .map((d) => CoinModel.fromFirestore(d))
-          .where((c) => !c.isSold)
           .toList();
       if (mounted) setState(() { _coins = coins; _loading = false; });
     } catch (_) {
@@ -1287,8 +1302,8 @@ class _DivisionTabState extends State<_DivisionTab> {
           .orderBy('timestamp', descending: true)
           .get();
       final coins = snap.docs
+          .where((d) => !isInactiveCollectionItem(d.data()))
           .map((d) => CoinModel.fromFirestore(d))
-          .where((c) => !c.isSold)
           .toList();
       if (mounted) {
         setState(() {
@@ -1862,6 +1877,19 @@ class _GenerateTabState extends State<_GenerateTab> {
     });
   }
 
+  Future<List<Map<String, dynamic>>> _safeEstateDocs(String colName) async {
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(widget.uid)
+          .collection(colName)
+          .get();
+      return snap.docs.map((d) => <String, dynamic>{...d.data(), 'id': d.id}).toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
   Future<void> _loadCoinCount() async {
     if (widget.uid.isEmpty) return;
     if (widget.coinCountLoaderOverride != null) {
@@ -1871,20 +1899,19 @@ class _GenerateTabState extends State<_GenerateTab> {
     }
     try {
       if (FirebaseAuth.instance.currentUser == null) return; // demo/signed-out guard — prevents Firestore 403
-      final coinsCol = FirebaseFirestore.instance
-          .collection('users')
-          .doc(widget.uid)
-          .collection('coins');
-      final snaps = await Future.wait([
-        coinsCol.count().get(),
-        coinsCol.where('status', isEqualTo: 'sold').count().get(),
-        coinsCol.where('status', isEqualTo: 'voided').count().get(),
-        coinsCol.where('status', isEqualTo: 'undone').count().get(),
+      final userRef = FirebaseFirestore.instance.collection('users').doc(widget.uid);
+      final results = await Future.wait([
+        userRef.collection('coins').get().then(
+              (s) => s.docs.map((d) => <String, dynamic>{...d.data(), 'id': d.id}).toList(),
+            ),
+        _safeEstateDocs('currency'),
+        _safeEstateDocs('world_items'),
       ]);
-      final activeCount = (snaps[0].count ?? 0) -
-          (snaps[1].count ?? 0) -
-          (snaps[2].count ?? 0) -
-          (snaps[3].count ?? 0);
+      final activeCount = EstatePlanningScreen.countActiveEstateItems(
+        coinsDocs: results[0],
+        currencyDocs: results[1],
+        worldDocs: results[2],
+      );
       if (mounted) setState(() => _coinCount = activeCount < 0 ? 0 : activeCount);
     } catch (_) {}
   }
@@ -3161,13 +3188,15 @@ class _ChecklistCard extends StatelessWidget {
                                 ? Color(0xFFF59E0B)
                                 : _kTextSecondary(context),
                   ),
-                  SizedBox(width: 8),
-                  Text(item.label,
-                      style: TextStyle(
-                          color: item.ok
-                              ? _kTextPrimary(context)
-                              : _kTextSecondary(context),
-                          fontSize: 12)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(item.label,
+                        style: TextStyle(
+                            color: item.ok
+                                ? _kTextPrimary(context)
+                                : _kTextSecondary(context),
+                            fontSize: 12)),
+                  ),
                 ]),
               ))
           .toList(),
@@ -3265,15 +3294,18 @@ class _GenerateButton extends StatelessWidget {
                                   : _kTextSecondary(context),
                               size: 18),
                           SizedBox(width: 10),
-                          Text(
-                            'Generate Estate Report',
-                            style: TextStyle(
-                              color: canGenerate
-                                  ? _kGold
-                                  : _kTextSecondary(context),
-                              fontSize: 16,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 0.5,
+                          Flexible(
+                            child: Text(
+                              'Generate Estate Report',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: canGenerate
+                                    ? _kGold
+                                    : _kTextSecondary(context),
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.5,
+                              ),
                             ),
                           ),
                         ],
@@ -3872,6 +3904,7 @@ Widget _label(BuildContext context, String text) => Text(text,
 InputDecoration _inputDecoration(BuildContext context, {String hint = ''}) => InputDecoration(
       hintText: hint,
       hintStyle: TextStyle(color: _kTextSecondary(context).withAlpha(120), fontSize: 13),
+      errorMaxLines: 4,
       filled: true,
       fillColor: _kNavy(context),
       contentPadding:
@@ -4103,9 +4136,13 @@ class _EphemeralWizardDialogState extends State<_EphemeralWizardDialog> {
                     'Step $_step of 3',
                     style: const TextStyle(color: _kGold, fontSize: 11, fontWeight: FontWeight.bold),
                   ),
-                  Text(
-                    '🔒 Ephemeral RAM-Only',
-                    style: TextStyle(color: _kTextSecondary(context), fontSize: 10),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      '🔒 Ephemeral RAM-Only',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: _kTextSecondary(context), fontSize: 10),
+                    ),
                   ),
                 ],
               ),
@@ -4260,7 +4297,13 @@ class _EphemeralWizardDialogState extends State<_EphemeralWizardDialog> {
       children: [
         Row(
           children: [
-            Text(label, style: TextStyle(color: _kTextPrimary(context), fontSize: 12, fontWeight: FontWeight.w600)),
+            Flexible(
+              child: Text(label,
+                  style: TextStyle(
+                      color: _kTextPrimary(context),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600)),
+            ),
             if (required) const Text(' *', style: TextStyle(color: _kRed, fontSize: 12)),
           ],
         ),
@@ -4271,6 +4314,7 @@ class _EphemeralWizardDialogState extends State<_EphemeralWizardDialog> {
           style: TextStyle(color: _kTextPrimary(context), fontSize: 13),
           decoration: _inputDecoration(context, hint: hint ?? '').copyWith(
             contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            errorMaxLines: 4,
           ),
           validator: (v) {
             if (required && (v == null || v.trim().isEmpty)) {

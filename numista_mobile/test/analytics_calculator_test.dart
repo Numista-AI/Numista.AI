@@ -50,6 +50,37 @@ void main() {
       );
       expect(summary.totalCoins, 1);
       expect(summary.totalPrimaryValue, 60.0);
+      expect(summary.totalItems, 2);
+      expect(summary.records.length, 2);
+    });
+
+    test('standalone sets (is_set=true without children) and self-parented sets stay counted and valued', () {
+      final silverProofSets = [
+        for (int i = 0; i < 3; i++)
+          CoinModel(
+            id: 'proof_set_$i',
+            isSet: true,
+            parentSetId: i == 0 ? 'proof_set_0' : null,
+            year: '2026',
+            programSeries: '2026 US Mint Silver Proof Set',
+            denomination: 'Set',
+            cpgRetail: 120.0,
+            purchaseCost: r'$100.00',
+          ),
+      ];
+      final summary = AnalyticsCalculator.buildSummary(
+        silverProofSets,
+        advancedMode: true,
+      );
+      expect(summary.totalItems, 3);
+      expect(summary.pricedItemsCount, 3);
+      expect(summary.costBasisItemsCount, 3);
+      expect(summary.totalCoins, 3);
+      expect(summary.totalPieces, 3);
+      expect(summary.totalPrimaryValue, closeTo(360.0, 0.01));
+      expect(summary.records.length, 3);
+      final csv = AnalyticsCalculator.exportSummaryCsv(summary);
+      expect('2026 US Mint Silver Proof Set'.allMatches(csv).length, 3);
     });
 
     test('canonical duplicate grouping merges 25C and Quarter Dollar', () {

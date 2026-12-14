@@ -34,6 +34,15 @@ class SettingsScreen extends StatefulWidget {
   final Future<CustomerPortalResult> Function()? portalStarterOverride;
   @visibleForTesting
   final VoidCallback? onOpenPricingOverride;
+  @visibleForTesting
+  final int? initialClearCountOverride;
+
+  /// Canonical Danger Zone active item count extractor matching
+  /// GET /api/collection/count (prefers unified `active_items`, then `lots`, then `coins`).
+  static int extractCollectionItemCount(Map<String, dynamic> data) {
+    final raw = data['active_items'] ?? data['lots'] ?? data['coins'] ?? 0;
+    return raw is num ? raw.toInt() : (int.tryParse(raw.toString()) ?? 0);
+  }
 
   const SettingsScreen({
     super.key,
@@ -41,6 +50,7 @@ class SettingsScreen extends StatefulWidget {
     this.statusFetcherOverride,
     this.portalStarterOverride,
     this.onOpenPricingOverride,
+    this.initialClearCountOverride,
   });
 
   @override
@@ -80,6 +90,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _initialStripeReturnStatus =
         WelcomeScreen.pendingStripeStatus ?? SettingsPlanBillingCard.extractStripeStatus(Uri.base);
     WelcomeScreen.pendingStripeStatus = null;
+    if (widget.initialClearCountOverride != null) {
+      _clearCoinCount = widget.initialClearCountOverride;
+    }
     if (widget.testSkipInitialLoad) {
       _isLoading = false;
       return;
@@ -559,7 +572,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       );
       if (resp.statusCode == 200) {
         final data = jsonDecode(resp.body) as Map<String, dynamic>;
-        if (mounted) setState(() => _clearCoinCount = (data['coins'] as num).toInt());
+        if (mounted) {
+          setState(() => _clearCoinCount = SettingsScreen.extractCollectionItemCount(data));
+        }
       }
     } catch (_) {}
   }
@@ -580,28 +595,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
       child: ValueListenableBuilder<bool>(
         valueListenable: DisplayPreferencesService.instance.showCollectionValue,
         builder: (context, showValue, _) {
-          return SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            secondary: const Icon(
-              Icons.visibility_outlined,
-              color: Color(0xFF1D4F91),
-              size: 28,
-            ),
-            title: Text(
-              'Show Collection Value on Home',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: isDark ? Colors.white : const Color(0xFF0F172A),
+          return Material(
+            type: MaterialType.transparency,
+            child: SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              secondary: const Icon(
+                Icons.visibility_outlined,
+                color: Color(0xFF1D4F91),
+                size: 28,
               ),
+              title: Text(
+                'Show Collection Value on Home',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: isDark ? Colors.white : const Color(0xFF0F172A),
+                ),
+              ),
+              subtitle: Text(
+                'Display your total collection value card on the Home screen by default.',
+                style: TextStyle(fontSize: 13, color: descColor),
+              ),
+              value: showValue,
+              onChanged: (val) =>
+                  DisplayPreferencesService.instance.setShowCollectionValue(val),
             ),
-            subtitle: Text(
-              'Display your total collection value card on the Home screen by default.',
-              style: TextStyle(fontSize: 13, color: descColor),
-            ),
-            value: showValue,
-            onChanged: (val) =>
-                DisplayPreferencesService.instance.setShowCollectionValue(val),
           );
         },
       ),
@@ -786,7 +804,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               children: [
                 Text(
                   'You are about to permanently delete '
-                  '${_clearCoinCount != null ? '$_clearCoinCount coins' : 'all coins'} '
+                  '${_clearCoinCount != null ? '$_clearCoinCount item${_clearCoinCount == 1 ? '' : 's'}' : 'all items'} '
                   'from the collection below. This cannot be undone.',
                   style: TextStyle(color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF5A5C69), fontSize: 14, height: 1.5),
                 ),
@@ -1084,34 +1102,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
               final isSelected =
                   ThemeProvider.instance.textScaleMode == mode;
               // ignore: deprecated_member_use
-              return RadioListTile<TextScaleMode>(
-                title: Text(
-                  mode.label,
-                  style: TextStyle(
-                    color: isSelected
-                        ? const Color(0xFF3B82F6)
-                        : headerColor,
-                    fontWeight: isSelected
-                        ? FontWeight.w600
-                        : FontWeight.normal,
-                    fontSize: 15,
+              return Material(
+                type: MaterialType.transparency,
+                child: RadioListTile<TextScaleMode>(
+                  title: Text(
+                    mode.label,
+                    style: TextStyle(
+                      color: isSelected
+                          ? const Color(0xFF3B82F6)
+                          : headerColor,
+                      fontWeight: isSelected
+                          ? FontWeight.w600
+                          : FontWeight.normal,
+                      fontSize: 15,
+                    ),
                   ),
+                  subtitle: Text(
+                    '${(mode.factor * 100).round()}% text size',
+                    style: TextStyle(color: descColor, fontSize: 12),
+                  ),
+                  value: mode,
+                  // ignore: deprecated_member_use
+                  groupValue: ThemeProvider.instance.textScaleMode,
+                  activeColor: const Color(0xFF3B82F6),
+                  // ignore: deprecated_member_use
+                  onChanged: (val) {
+                    if (val != null) {
+                      ThemeProvider.instance.setTextScaleMode(val);
+                      setState(() {});
+                    }
+                  },
                 ),
-                subtitle: Text(
-                  '${(mode.factor * 100).round()}% text size',
-                  style: TextStyle(color: descColor, fontSize: 12),
-                ),
-                value: mode,
-                // ignore: deprecated_member_use
-                groupValue: ThemeProvider.instance.textScaleMode,
-                activeColor: const Color(0xFF3B82F6),
-                // ignore: deprecated_member_use
-                onChanged: (val) {
-                  if (val != null) {
-                    ThemeProvider.instance.setTextScaleMode(val);
-                    setState(() {});
-                  }
-                },
               );
             }),
           ],
@@ -1669,7 +1690,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _buildDangerZoneCard(BuildContext context) {
 
     final countText = _clearCoinCount != null
-        ? '$_clearCoinCount coin${_clearCoinCount == 1 ? '' : 's'}'
+        ? '$_clearCoinCount item${_clearCoinCount == 1 ? '' : 's'}'
         : 'loading...';
     return Container(
       decoration: BoxDecoration(

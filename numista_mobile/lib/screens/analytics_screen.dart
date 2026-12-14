@@ -31,6 +31,57 @@ class AnalyticsScreen extends StatefulWidget {
     this.onMorganSubmitOverride,
   });
 
+  /// Canonical item loader shared across coins, currency, and world_items so
+  /// Analytics matches My Collection / Inventory / Estate / Settings item counts.
+  static List<CoinModel> buildActiveAnalyticsCoins({
+    required List<Map<String, dynamic>> coinsDocs,
+    List<Map<String, dynamic>> currencyDocs = const [],
+    List<Map<String, dynamic>> worldDocs = const [],
+  }) {
+    final result = <CoinModel>[];
+
+    for (var i = 0; i < coinsDocs.length; i++) {
+      final data = coinsDocs[i];
+      if (isInactiveCollectionItem(data)) continue;
+      final id = (data['id'] ?? 'coin_$i').toString();
+      result.add(CoinModel.fromMap(data, id));
+    }
+
+    for (var i = 0; i < currencyDocs.length; i++) {
+      final data = currencyDocs[i];
+      if (isInactiveCollectionItem(data)) continue;
+      final id = (data['id'] ?? 'currency_$i').toString();
+      final normalized = <String, dynamic>{
+        ...data,
+        if ((data['Denomination'] ?? '').toString().trim().isEmpty)
+          'Denomination': (data['Description'] ?? 'Banknote').toString(),
+        if ((data['Program/Series'] ?? '').toString().trim().isEmpty)
+          'Program/Series':
+              (data['Series'] ?? data['Description'] ?? 'Paper Currency')
+                  .toString(),
+      };
+      result.add(CoinModel.fromMap(normalized, id));
+    }
+
+    for (var i = 0; i < worldDocs.length; i++) {
+      final data = worldDocs[i];
+      if (isInactiveCollectionItem(data)) continue;
+      final id = (data['id'] ?? 'world_$i').toString();
+      final normalized = <String, dynamic>{
+        ...data,
+        if ((data['Denomination'] ?? '').toString().trim().isEmpty)
+          'Denomination':
+              (data['Description'] ?? data['Title'] ?? 'Other Item').toString(),
+        if ((data['Program/Series'] ?? '').toString().trim().isEmpty)
+          'Program/Series':
+              (data['Title'] ?? data['Description'] ?? 'Other Item').toString(),
+      };
+      result.add(CoinModel.fromMap(normalized, id));
+    }
+
+    return result;
+  }
+
   @override
   State<AnalyticsScreen> createState() => _AnalyticsScreenState();
 }
@@ -53,6 +104,15 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     _loadData();
   }
 
+  Future<List<Map<String, dynamic>>> _safeGetDocs(String path) async {
+    try {
+      final snap = await FirebaseFirestore.instance.collection(path).get();
+      return snap.docs.map((d) => <String, dynamic>{...d.data(), 'id': d.id}).toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
   Future<void> _loadData() async {
     try {
       final adv = widget.initialAdvancedMode ??
@@ -69,19 +129,21 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             AuthService.coinsPath.contains('unknown')) {
           coins = const [];
         } else {
-          final snap =
-              await FirebaseFirestore.instance.collection(AuthService.coinsPath).get();
-          coins = snap.docs
-              .where((d) {
-                final data = d.data();
-                final itemType =
-                    (data['item_type'] ?? '').toString().toLowerCase().trim();
-                return data['is_supply'] != true &&
-                    itemType != 'supply' &&
-                    !isInactiveCollectionItem(data);
-              })
-              .map((d) => CoinModel.fromMap(d.data(), d.id))
-              .toList();
+          final results = await Future.wait([
+            FirebaseFirestore.instance
+                .collection(AuthService.coinsPath)
+                .get()
+                .then((snap) => snap.docs
+                    .map((d) => <String, dynamic>{...d.data(), 'id': d.id})
+                    .toList()),
+            _safeGetDocs(AuthService.currencyPath),
+            _safeGetDocs(AuthService.worldItemsPath),
+          ]);
+          coins = AnalyticsScreen.buildActiveAnalyticsCoins(
+            coinsDocs: results[0],
+            currencyDocs: results[1],
+            worldDocs: results[2],
+          );
         }
       }
 
@@ -160,7 +222,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             width: cardWidth,
             title: _advancedMode ? 'Est. Retail Value' : 'Est. Vault Value',
             value: '\$${summary.totalPrimaryValue.toStringAsFixed(2)}',
-            pill: '${summary.pricedCount}/${summary.totalCoins} priced',
+            pill: summary.totalPieces != summary.totalItems
+                ? '${summary.pricedItemsCount}/${summary.totalItems} items priced · ${summary.totalPieces} pieces'
+                : '${summary.pricedItemsCount}/${summary.totalItems} items priced',
             icon: Icons.account_balance_wallet_outlined,
           ),
           _KpiCard(
@@ -185,7 +249,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             title: 'Cost Basis & Gain',
             value: '\$${summary.totalCostBasis.toStringAsFixed(2)}',
             pill:
-                '${summary.costBasisCount}/${summary.totalCoins} with cost (${summary.unrealizedGainPct.toStringAsFixed(1)}%)',
+                '${summary.costBasisItemsCount}/${summary.totalItems} items with cost (${summary.unrealizedGainPct.toStringAsFixed(1)}%)',
             icon: Icons.trending_up_rounded,
           ),
         ];
@@ -360,7 +424,8 @@ class _KpiCard extends StatelessWidget {
                 child: Text(
                   pill,
                   style: theme.textTheme.labelSmall,
-                  overflow: TextOverflow.ellipsis,
+                  maxLines: 2,
+                  softWrap: true,
                 ),
               ),
             ],
