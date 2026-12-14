@@ -4,6 +4,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:numista_ai/config/sba_vetcert_config.dart';
@@ -284,5 +285,106 @@ void main() {
       expect(verifyText.style?.color, equals(const Color(0xFF1D4F91)));
       expect(aboutText.style?.color, equals(const Color(0xFF1D4F91)));
     });
+
+    testWidgets(
+      'v1.3 Labels Guard: Continue with Google and Explore Demo Vault labels never truncate/clip at 390, 1024, 1280, 1366, 1440',
+      (tester) async {
+        SbaVetCertConfig.instance.resetForTest(
+          nowUtc: DateTime.utc(2026, 12, 10, 12),
+          isWebOverride: true,
+        );
+
+        const viewports = <Size>[
+          Size(390, 844),
+          Size(1024, 700),
+          Size(1280, 720),
+          Size(1366, 768),
+          Size(1440, 800),
+        ];
+
+        for (final tab in [1, 0]) {
+          for (final size in viewports) {
+            tester.view.physicalSize = size;
+            tester.view.devicePixelRatio = 1.0;
+
+            await tester.pumpWidget(_wrapApp(LoginScreen(initialTab: tab)));
+            await tester.pumpAndSettle();
+
+            final googleBtnFinder = find.widgetWithText(OutlinedButton, 'Continue with Google');
+            final demoBtnFinder = find.widgetWithText(OutlinedButton, 'Explore Demo Vault');
+            expect(googleBtnFinder, findsOneWidget);
+            expect(demoBtnFinder, findsOneWidget);
+
+            final googleRect = tester.getRect(googleBtnFinder);
+            final demoRect = tester.getRect(demoBtnFinder);
+            expect(googleRect.height, greaterThanOrEqualTo(48.0));
+            expect(demoRect.height, greaterThanOrEqualTo(48.0));
+
+            if (size.width == 390) {
+              expect(
+                demoRect.top,
+                greaterThanOrEqualTo(googleRect.bottom),
+                reason: '390px must stack secondary buttons on tab=$tab',
+              );
+            } else {
+              expect((googleRect.top - demoRect.top).abs(), lessThan(1.0));
+              expect(googleRect.right, lessThanOrEqualTo(demoRect.left));
+              if (size.width <= 1280) {
+                expect(googleRect.bottom, lessThanOrEqualTo(700.0));
+                expect(demoRect.bottom, lessThanOrEqualTo(700.0));
+              }
+            }
+
+            for (final entry in [
+              ('Continue with Google', googleBtnFinder, googleRect),
+              ('Explore Demo Vault', demoBtnFinder, demoRect),
+            ]) {
+              final label = entry.$1;
+              final btnFinder = entry.$2;
+              final btnRect = entry.$3;
+              final textFinder = find.descendant(of: btnFinder, matching: find.text(label));
+              expect(textFinder, findsOneWidget);
+              final textRender = tester.renderObject<RenderParagraph>(textFinder);
+              final style = textRender.text.style!;
+              expect(style.fontSize, greaterThanOrEqualTo(18.0));
+              expect(
+                textRender.didExceedMaxLines,
+                isFalse,
+                reason: '"$label" exceeded maxLines at $size tab=$tab',
+              );
+
+              final painter = TextPainter(
+                text: TextSpan(
+                  text: label,
+                  style: style.copyWith(fontFamily: 'Roboto'),
+                ),
+                textDirection: TextDirection.ltr,
+                maxLines: 1,
+                textScaler: textRender.textScaler,
+              )..layout();
+
+              final textRect = tester.getRect(textFinder);
+              // ignore: avoid_print
+              print(
+                'LABEL_${tab == 1 ? "ROOT" : "LOGIN"}_${size.width.toInt()}x${size.height.toInt()}_'
+                '${label.split(" ").last}: font=${style.fontFamily} size=${style.fontSize} '
+                'btnW=${btnRect.width.toStringAsFixed(1)} '
+                'renderW=${textRender.size.width.toStringAsFixed(1)} neededW=${painter.width.toStringAsFixed(1)} '
+                'exceeded=${textRender.didExceedMaxLines}',
+              );
+              expect(
+                textRender.size.width,
+                greaterThanOrEqualTo(painter.width - 0.5),
+                reason: '"$label" clipped horizontally (${textRender.size.width} < ${painter.width}) at $size tab=$tab',
+              );
+              expect(textRect.left, greaterThanOrEqualTo(btnRect.left - 0.5));
+              expect(textRect.right, lessThanOrEqualTo(btnRect.right + 0.5));
+            }
+          }
+        }
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      },
+    );
   });
 }

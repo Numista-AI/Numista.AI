@@ -247,23 +247,23 @@ class _LoginScreenState extends State<LoginScreen>
             return Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Expanded(flex: 5, child: _buildBrandPanel()),
+                Expanded(flex: isDesktop1024 ? 1 : 5, child: _buildBrandPanel()),
                 Expanded(
-                  flex: 4,
+                  flex: isDesktop1024 ? 1 : 4,
                   child: Container(
                     color: _surface,
                     child: Align(
                       alignment: Alignment.topCenter,
                       child: SingleChildScrollView(
                         padding: EdgeInsets.symmetric(
-                          horizontal: 24,
+                          horizontal: isDesktop1024 ? 10 : 24,
                           vertical: isDesktop1024 ? 8 : 12,
                         ),
                         child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 440),
+                          constraints: BoxConstraints(maxWidth: isDesktop1024 ? 520 : 440),
                           child: Container(
                             padding: EdgeInsets.symmetric(
-                              horizontal: 20,
+                              horizontal: isDesktop1024 ? 12 : 20,
                               vertical: isDesktop1024 ? 10 : 16,
                             ),
                             decoration: BoxDecoration(
@@ -595,14 +595,16 @@ class _LoginScreenState extends State<LoginScreen>
     return LayoutBuilder(
       builder: (context, constraints) {
         final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+        // Side-by-side ONLY on desktop >= 1024px (wider card) at normal text scale;
+        // always stack on phones (e.g. 390x844) and at 200% zoom so full button labels show.
         final sideBySide =
-            (isDesktop1024 || constraints.maxWidth >= 340) && textScale <= 1.35;
+            isDesktop1024 && constraints.maxWidth >= 440 && textScale <= 1.35;
         if (sideBySide) {
           return Row(
             children: [
-              Expanded(child: _googleButton()),
-              const SizedBox(width: 10),
-              Expanded(child: _demoButton()),
+              Expanded(flex: 53, child: _googleButton()),
+              const SizedBox(width: 8),
+              Expanded(flex: 47, child: _demoButton()),
             ],
           );
         }
