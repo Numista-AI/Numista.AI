@@ -33,6 +33,7 @@ import 'add_world_item_screen.dart';
 import 'attorney_portal_screen.dart';
 import 'lateral_transfer_screen.dart';
 import '../services/claim_link_service.dart';
+import '../services/box_qr_scan_link_service.dart';
 import 'admin_feedback_screen.dart';
 import 'my_tickets_screen.dart';
 import 'support_portal_screen.dart';
@@ -97,6 +98,7 @@ class _BaseLayoutState extends State<BaseLayout> {
   String? _addCoinsInitialTabName;
   String? _programManagerInitialId;
   String? _pendingInventoryContainerId;
+  String? _pendingBoxQrScanCode;
   bool _isMorganPopoutOpen = false;
   bool _isMorganDocked = true;
   String? _popoutInitialQuery;
@@ -299,6 +301,22 @@ class _BaseLayoutState extends State<BaseLayout> {
       _routeHistory
         ..clear()
         ..addAll(AppHistoryHelper.buildInitialRouteHistory('Claim Transfer'));
+    }
+
+    // Box QR scan link (/scan?code=..., /scan?n=..., or ?route=Scan&...):
+    // strictly after sign-in, open Physical Inventory and trigger lookup once.
+    final pendingBoxScan = BoxQrScanLinkService.takePendingScanRaw() ??
+        BoxQrScanLinkService.extractScanTargetFromUri(Uri.base);
+    if (pendingBoxScan != null &&
+        pendingBoxScan.isNotEmpty &&
+        !widget.testSkipFirebase &&
+        !widget.isDemoMode &&
+        !GuestSeedService.isBrowseDemoMode) {
+      _activeRoute = 'Inventory';
+      _pendingBoxQrScanCode = pendingBoxScan;
+      _routeHistory
+        ..clear()
+        ..addAll(AppHistoryHelper.buildInitialRouteHistory('Inventory'));
     }
 
     AppHistoryHelper.syncWebRouteHistory(
@@ -704,6 +722,12 @@ class _BaseLayoutState extends State<BaseLayout> {
           onClearInitialContainer: () {
             if (_pendingInventoryContainerId != null && mounted) {
               setState(() => _pendingInventoryContainerId = null);
+            }
+          },
+          initialScanCode: _pendingBoxQrScanCode,
+          onClearInitialScanCode: () {
+            if (_pendingBoxQrScanCode != null && mounted) {
+              setState(() => _pendingBoxQrScanCode = null);
             }
           },
         );

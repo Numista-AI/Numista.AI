@@ -1,4 +1,5 @@
 import 'services/claim_link_service.dart';
+import 'services/box_qr_scan_link_service.dart';
 import 'dart:async';
 import 'dart:ui';
 import 'package:flutter/foundation.dart' show kIsWeb, kDebugMode, kReleaseMode, debugPrint;
@@ -84,6 +85,9 @@ Future<void> main() async {
   // Claim link (#/claim?t=TOKEN): remember the token in memory until the user is signed in.
   ClaimLinkService.captureFromUri(uri);
 
+  // Box QR /scan link (/scan?code=... or /scan?n=... or ?route=Scan&...): hold in memory across sign-in.
+  BoxQrScanLinkService.captureFromUri(uri);
+
   // ── Public Wishlist deep-link detection ──────────────────────────────────
   final isPublicWishlist = uri.path.contains('/wishlist/') ||
       (uri.pathSegments.isNotEmpty && uri.pathSegments.first == 'wishlist') ||
@@ -165,6 +169,8 @@ Future<void> main() async {
       normalizedPath == '/app' ||
       normalizedPath == '/blog' ||
       normalizedPath == '/catalog' ||
+      normalizedPath == '/scan' ||
+      path.startsWith('/scan/') ||
       path.startsWith('/catalog/') ||
       path.startsWith('/wishlist') ||
       path.startsWith('/attorney_portal') ||
@@ -226,6 +232,9 @@ Future<void> main() async {
   } else if (normalizedPath == '/reset-password') {
     initialAuthTab = 0;
     showResetForm = true;
+  } else if (BoxQrScanLinkService.hasPendingScan) {
+    initialAuthTab = 0;
+    WelcomeScreen.pendingRoute ??= 'Inventory';
   }
 
   // ── General Route deep-link detection (e.g., ?route=Review%20Hub or ?view=add_chooser) ──

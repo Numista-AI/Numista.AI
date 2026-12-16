@@ -1,0 +1,486 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:numista_ai/models/inventory_container_model.dart';
+import 'package:numista_ai/screens/login_screen.dart';
+import 'package:numista_ai/services/box_qr_label_pdf_service.dart';
+import 'package:numista_ai/services/box_qr_label_service.dart';
+import 'package:numista_ai/services/box_qr_scan_link_service.dart';
+import 'package:numista_ai/services/physical_inventory_service.dart';
+import 'package:numista_ai/utils/inventory_label_sanitizer.dart';
+import 'package:numista_ai/widgets/auth_gate.dart';
+import 'package:numista_ai/widgets/box_qr_label_print_dialog.dart';
+import 'package:numista_ai/widgets/box_qr_scan_bar.dart';
+
+class _InMemoryDocStore implements InventoryDocStore {
+  int _nextId = 1;
+  final Map<String, Map<String, Map<String, dynamic>>> docs = {};
+
+  @override
+  Object serverTimestampSentinel() => 'SERVER_TS';
+
+  @override
+  Future<String> addDoc(String collectionPath, Map<String, dynamic> data) async {
+    final id = 'doc_${_nextId++}';
+    docs.putIfAbsent(collectionPath, () => {})[id] = Map<String, dynamic>.from(data);
+    return id;
+  }
+
+  @override
+  Future<void> updateDoc(
+    String collectionPath,
+    String docId,
+    Map<String, dynamic> data,
+  ) async {
+    final col = docs.putIfAbsent(collectionPath, () => {});
+    final cur = Map<String, dynamic>.from(col[docId] ?? {});
+    cur.addAll(data);
+    col[docId] = cur;
+  }
+
+  @override
+  Future<void> commitUpdateBatches(
+    List<BatchUpdateOp> ops, {
+    int maxOpsPerBatch = 400,
+  }) async {
+    for (final op in ops) {
+      await updateDoc(op.collectionPath, op.docId, op.data);
+    }
+  }
+
+  @override
+  Future<SingleContainerLookupResult> fetchSingleContainerSnapshot({
+    required String userDocPath,
+    required String containerId,
+  }) async {
+    return const SingleContainerLookupResult.notFoundOrNotAllowed();
+  }
+}
+
+void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    BoxQrScanLinkService.clearForTest();
+  });
+
+  group('BoxQrLabelService & BoxQrCodeParser', () {
+    test('parses today Stage 1 B plain-text QR and resolves Label 1', () {
+      const qrText = 'Label 1 | Printed 2026-12-16 | by Eric Seaman';
+      final parsed = BoxQrCodeParser.parse(qrText);
+      expect(parsed.kind, BoxQrScanKind.plainTextLabel);
+      expect(parsed.boxNumber, 1);
+      expect(parsed.printedDate, '2026-12-16');
+      expect(parsed.printedBy, 'Eric Seaman');
+
+      final containers = [
+        const InventoryContainer(
+          id: 'c1',
+          code: 'BOX-001',
+          name: 'Label 1',
+          type: 'Box',
+          storageLocation: 'Library Vault',
+          status: 'open',
+          boxNumber: 1,
+          scanCode: 'K7M2QX9T4B2P',
+        ),
+        const InventoryContainer(
+          id: 'c2',
+          code: 'BOX-002',
+          name: 'Label 2',
+          type: 'Box',
+          storageLocation: 'Safe B',
+          status: 'open',
+          boxNumber: 2,
+          scanCode: 'R9N4PV8W3C5D',
+        ),
+      ];
+
+      final hit = BoxQrLabelService.resolveContainer(qrText, containers);
+      expect(hit?.id, 'c1');
+
+      final hit2 = BoxQrLabelService.resolveContainer(
+        'https://numista.ai/scan?code=R9N4PV8W3C5D',
+        containers,
+      );
+      expect(hit2?.id, 'c2');
+
+      final hitStage1A = BoxQrLabelService.resolveContainer(
+        'https://numista.ai/scan?n=2&date=2026-12-16&by=Eric%20Seaman',
+        containers,
+      );
+      expect(hitStage1A?.id, 'c2');
+
+      final miss = BoxQrLabelService.resolveContainer('9999', containers);
+      expect(miss, isNull);
+    });
+
+    test('Roman numerals convert 1..3999 and omit >= 4000', () {
+      expect(BoxQrLabelService.toRoman(1), 'I');
+      expect(BoxQrLabelService.toRoman(4), 'IV');
+      expect(BoxQrLabelService.toRoman(34), 'XXXIV');
+      expect(BoxQrLabelService.toRoman(35), 'XXXV');
+      expect(BoxQrLabelService.toRoman(60), 'LX');
+      expect(BoxQrLabelService.toRoman(75), 'LXXV');
+      expect(BoxQrLabelService.toRoman(3999), 'MMMCMXCIX');
+      expect(BoxQrLabelService.toRoman(0), '');
+      expect(BoxQrLabelService.toRoman(4000), '');
+    });
+
+    test('generateScanCode emits 12 look-alike-free unique uppercase chars', () {
+      final existing = <String>{};
+      final rng = Random(42);
+      for (var i = 0; i < 100; i++) {
+        final code = BoxQrLabelService.generateScanCode(
+          random: rng,
+          existing: existing,
+        );
+        expect(code.length, 12);
+        expect(RegExp(r'^[A-HJ-NP-Z2-9]{12}$').hasMatch(code), isTrue);
+        expect(existing.contains(code), isFalse);
+        existing.add(code);
+      }
+    });
+
+    test('BoxQrScanLinkService captures /scan?code= and /scan?n= once', () {
+      final ok = BoxQrScanLinkService.captureFromUri(
+        Uri.parse('https://numista.ai/scan?code=K7M2QX9T4B2P'),
+      );
+      expect(ok, isTrue);
+      expect(BoxQrScanLinkService.hasPendingScan, isTrue);
+      expect(BoxQrScanLinkService.takePendingScanRaw(), 'K7M2QX9T4B2P');
+      expect(BoxQrScanLinkService.hasPendingScan, isFalse);
+      expect(BoxQrScanLinkService.takePendingScanRaw(), isNull);
+
+      final okB = BoxQrScanLinkService.captureFromUri(
+        Uri.parse('https://numista.ai/scan?n=75&date=2026-12-16&by=Eric%20Seaman'),
+      );
+      expect(okB, isTrue);
+      expect(
+        BoxQrCodeParser.parse(BoxQrScanLinkService.takePendingScanRaw()!).boxNumber,
+        75,
+      );
+    });
+  });
+
+  group('BoxQrLabelPdfService & Persistence', () {
+    test('pairTwoUp places odd left & even right; 1-100 = 50 pages; 162x90 pt', () async {
+      final specs100 = [
+        for (var n = 1; n <= 100; n++)
+          BoxQrLabelSpec(number: n, scanCode: 'K7M2QX9T${n.toString().padLeft(4, '2')}'),
+      ];
+      final pairs = BoxQrLabelPdfService.pairTwoUp(specs100);
+      expect(pairs.length, 50);
+      expect(pairs.first.leftOdd?.number, 1);
+      expect(pairs.first.rightEven?.number, 2);
+      expect(pairs.last.leftOdd?.number, 99);
+      expect(pairs.last.rightEven?.number, 100);
+
+      // Single even label sits on the right half cleanly
+      final singleEven = BoxQrLabelPdfService.pairTwoUp(
+        const [BoxQrLabelSpec(number: 34, scanCode: 'K7M2QX9T4B2P')],
+      );
+      expect(singleEven.length, 1);
+      expect(singleEven.first.leftOdd, isNull);
+      expect(singleEven.first.rightEven?.number, 34);
+
+      final pdfDefault = await BoxQrLabelPdfService.buildTwoUpPdf(
+        const [
+          BoxQrLabelSpec(number: 1, scanCode: 'K7M2QX9T4B2P'),
+          BoxQrLabelSpec(number: 2, scanCode: 'R9N4PV8W3C5D'),
+          BoxQrLabelSpec(number: 34, scanCode: 'T8W3KM9P2Q4R'),
+        ],
+        showRoman: false,
+        compressPdf: false,
+        overrideBrowseDemoMode: false,
+      );
+      final rawOff = latin1.decode(pdfDefault);
+      final sampleOut = Platform.environment['BOX_QR_SAMPLE_PDF'] ?? '';
+      if (sampleOut.isNotEmpty) {
+        File(sampleOut).writeAsBytesSync(pdfDefault);
+      }
+      expect(rawOff, contains('/MediaBox[0 0 162 90]'));
+      expect(rawOff, isNot(contains('#1')));
+      expect(rawOff, isNot(contains('#34')));
+      expect(rawOff, isNot(contains('\u2014')));
+      expect(rawOff, isNot(contains('XXXIV')));
+      // Exact two pages: (1|2) and (blank|34)
+      expect('/MediaBox[0 0 162 90]'.allMatches(rawOff).length, 2);
+
+      final pdfRomanOn = await BoxQrLabelPdfService.buildTwoUpPdf(
+        const [
+          BoxQrLabelSpec(number: 34, scanCode: 'T8W3KM9P2Q4R'),
+          BoxQrLabelSpec(number: 4000, scanCode: 'V5X7YZ2A3B4C'),
+        ],
+        showRoman: true,
+        compressPdf: false,
+        overrideBrowseDemoMode: false,
+      );
+      final rawOn = latin1.decode(pdfRomanOn);
+      expect(rawOn, contains('XXXIV'));
+      expect(rawOn, isNot(contains('MMMM')));
+      expect(BoxQrLabelPdfService.minFontPt, 10.0);
+    });
+
+    test('createOrFetchNumberedLabels creates missing and reuses scan_code on reprint', () async {
+      final store = _InMemoryDocStore();
+      final service = PhysicalInventoryService(
+        store: store,
+        userDocPathProvider: () => 'users/grokbot@numista.ai',
+        displayNameProvider: () => 'Grokbot',
+      );
+
+      final first = await service.createOrFetchNumberedLabels(
+        startNumber: 34,
+        endNumber: 36,
+        existingContainers: const [],
+      );
+      expect(first.createdNumbers, [34, 35, 36]);
+      expect(first.reusedNumbers, isEmpty);
+      expect(first.containers.every((c) => c.scanCode.length == 12), isTrue);
+
+      final second = await service.createOrFetchNumberedLabels(
+        startNumber: 34,
+        endNumber: 37,
+        existingContainers: first.containers,
+      );
+      expect(second.reusedNumbers, [34, 35, 36]);
+      expect(second.createdNumbers, [37]);
+      expect(second.containers[0].scanCode, first.containers[0].scanCode);
+      expect(second.containers[1].scanCode, first.containers[1].scanCode);
+      expect(second.containers[2].scanCode, first.containers[2].scanCode);
+    });
+
+    test('sanitizePdfAscii replaces em/en dashes cleanly', () {
+      expect(sanitizePdfAscii('Box \u2014 34 \u2013 A'), 'Box - 34 - A');
+    });
+
+    test('firebase.json includes /scan and /scan/** rewrites to /index.html', () {
+      final raw = File('firebase.json').readAsStringSync();
+      final parsed = jsonDecode(raw) as Map<String, dynamic>;
+      final hosting = parsed['hosting'] as Map<String, dynamic>;
+      final rewrites = (hosting['rewrites'] as List).cast<Map<String, dynamic>>();
+      expect(
+        rewrites.any((r) => r['source'] == '/scan' && r['destination'] == '/index.html'),
+        isTrue,
+      );
+      expect(
+        rewrites.any((r) => r['source'] == '/scan/**' && r['destination'] == '/index.html'),
+        isTrue,
+      );
+    });
+  });
+
+  group('UI Widget & Responsive Checks (390x844 and 1280x800)', () {
+    testWidgets('Signed-out /scan link shows sign-in prompt ONLY (zero container PII)', (tester) async {
+      BoxQrScanLinkService.captureFromUri(
+        Uri.parse('https://numista.ai/scan?code=K7M2QX9T4B2P'),
+      );
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AuthGate(
+            initialAuthTab: 0,
+            authStream: Stream.value(null),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(LoginScreen), findsOneWidget);
+      expect(find.text('Sign in to see this container'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    for (final size in const [Size(390, 844), Size(1280, 800)]) {
+      testWidgets(
+        'BoxQrScanBar resolves Label 1 plain text, toggles Values OFF/ON, and shows Not Found at ${size.width.toInt()}x${size.height.toInt()}',
+        (tester) async {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(() {
+            tester.view.resetPhysicalSize();
+            tester.view.resetDevicePixelRatio();
+          });
+
+          const parentBox = InventoryContainer(
+            id: 'parent_1',
+            code: 'BOX-100',
+            name: 'Master Box A',
+            type: 'Box',
+            storageLocation: 'Library Vault',
+            status: 'open',
+            boxNumber: 4,
+            scanCode: 'PPPPPPPPPPPP',
+          );
+          const childLabel = InventoryContainer(
+            id: 'c1',
+            code: 'BOX-001',
+            name: 'Morgan Tray',
+            type: 'Box',
+            storageLocation: 'Library Vault',
+            status: 'open',
+            notes: 'Top shelf coins',
+            boxNumber: 1,
+            scanCode: 'K7M2QX9T4B2P',
+            parentContainerId: 'parent_1',
+          );
+          final items = <InventoryItemRecord>[
+            const InventoryItemRecord(
+              collection: 'coins',
+              id: 'coin_1',
+              data: {
+                'Year': 1885,
+                'Denomination': 'Morgan Dollar',
+                'Quantity': 2,
+                'container_id': 'c1',
+                'inventoried_qty': 2,
+                'Estimated Value': '150.00',
+              },
+              title: '1885 Morgan Dollar',
+              subtitle: 'Coins',
+              haystack: '1885 morgan dollar',
+              quantity: 2,
+              inventoried: true,
+              inventoriedQty: 2,
+              containerId: 'c1',
+              containerCode: 'BOX-001',
+              storageLocation: 'Library Vault',
+              isReadOnly: false,
+              isVoided: false,
+              needsValuation: false,
+              needsPhoto: false,
+              addedViaInventory: false,
+              allocations: [],
+            ),
+            const InventoryItemRecord(
+              collection: 'currency',
+              id: 'note_1',
+              data: {
+                'Year': 1935,
+                'Denomination': '\$1 Silver Certificate',
+                'Quantity': 1,
+                'container_id': 'c1',
+                'inventoried_qty': 1,
+                'Estimated Value': '25.00',
+              },
+              title: '1935 \$1 Silver Certificate',
+              subtitle: 'Currency',
+              haystack: '1935 silver certificate',
+              quantity: 1,
+              inventoried: true,
+              inventoriedQty: 1,
+              containerId: 'c1',
+              containerCode: 'BOX-001',
+              storageLocation: 'Library Vault',
+              isReadOnly: false,
+              isVoided: false,
+              needsValuation: false,
+              needsPhoto: false,
+              addedViaInventory: false,
+              allocations: [],
+            ),
+          ];
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: BoxQrScanBar(
+                    containers: const [parentBox, childLabel],
+                    allItems: items,
+                    showRomanNumerals: true,
+                    onEditContainer: (_) {},
+                    onLinkItemsToContainer: (_) {},
+                    onReprintLabel: (_) {},
+                    onCreateNumberedLabel: (_) async => null,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          // 1. Enter today's Stage 1 B plain text QR
+          await tester.enterText(
+            find.byKey(const Key('box_qr_scan_input')),
+            'Label 1 | Printed 2026-12-16 | by Eric Seaman',
+          );
+          await tester.tap(find.byKey(const Key('box_qr_scan_submit')));
+          await tester.pumpAndSettle();
+
+          expect(find.byKey(const Key('box_qr_match_c1')), findsOneWidget);
+          expect(find.textContaining('3 pieces (2 coins, 1 notes, 0 other)'), findsOneWidget);
+          expect(find.textContaining('Library Vault'), findsOneWidget);
+          expect(find.textContaining('Master Box A (MB-IV)'), findsOneWidget);
+          expect(find.textContaining('Notes: Top shelf coins'), findsOneWidget);
+          // Values OFF by default: owner value hidden
+          expect(find.textContaining('Owner Estimated Value'), findsNothing);
+
+          // Toggle Values ON
+          await tester.tap(find.byKey(const Key('box_qr_values_toggle')));
+          await tester.pumpAndSettle();
+          expect(find.textContaining('Owner Estimated Value: \$325.00'), findsOneWidget);
+
+          // 2. Unknown code -> "Not found in your collection" card
+          await tester.enterText(
+            find.byKey(const Key('box_qr_scan_input')),
+            'UNKNOWN999',
+          );
+          await tester.tap(find.byKey(const Key('box_qr_scan_submit')));
+          await tester.pumpAndSettle();
+          expect(find.byKey(const Key('box_qr_not_found')), findsOneWidget);
+          expect(find.text('Not found in your collection'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        },
+      );
+
+      testWidgets(
+        'BoxQrLabelPrintDialog renders cleanly with start default 1 and Roman OFF at ${size.width.toInt()}x${size.height.toInt()}',
+        (tester) async {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(() {
+            tester.view.resetPhysicalSize();
+            tester.view.resetDevicePixelRatio();
+          });
+
+          final service = PhysicalInventoryService(
+            store: _InMemoryDocStore(),
+            userDocPathProvider: () => 'users/grokbot@numista.ai',
+            displayNameProvider: () => 'Grokbot',
+          );
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: BoxQrLabelPrintDialog(
+                  service: service,
+                  existingContainers: const [],
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.text('1'), findsOneWidget);
+          final sw = tester.widget<SwitchListTile>(
+            find.byKey(const Key('qr_show_roman_switch')),
+          );
+          expect(sw.value, isFalse);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+  });
+}

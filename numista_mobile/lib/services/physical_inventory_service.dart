@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../models/inventory_container_model.dart';
 import '../utils/inventory_label_sanitizer.dart';
 import 'auth_service.dart';
+import 'box_qr_label_service.dart';
 
 class InventoryUndoSnapshot {
   final String collection;
@@ -55,6 +56,18 @@ class BulkAddToBoxResult {
     required this.skippedVoidedCount,
     required this.batchCount,
     required this.undoSnapshots,
+  });
+}
+
+class NumberedLabelBatchResult {
+  final List<InventoryContainer> containers;
+  final List<int> createdNumbers;
+  final List<int> reusedNumbers;
+
+  const NumberedLabelBatchResult({
+    required this.containers,
+    required this.createdNumbers,
+    required this.reusedNumbers,
   });
 }
 
@@ -274,11 +287,17 @@ class PhysicalInventoryService {
     required String type,
     required String storageLocation,
     String notes = '',
+    int? boxNumber,
+    String scanCode = '',
+    String parentContainerId = '',
   }) async {
-    final cleanCode = code.trim();
-    final cleanName = name.trim();
-    final cleanType = type.trim();
-    final cleanLoc = storageLocation.trim();
+    final cleanCode = sanitizePdfAscii(code.trim());
+    final cleanName = sanitizePdfAscii(name.trim());
+    final cleanType = sanitizePdfAscii(type.trim());
+    final cleanLoc = sanitizePdfAscii(storageLocation.trim());
+    final cleanScanCode = scanCode.trim().toUpperCase();
+    final cleanParentId = parentContainerId.trim();
+    final cleanNotes = sanitizePdfAscii(notes.trim());
     if (cleanCode.isEmpty || cleanName.isEmpty || cleanType.isEmpty) {
       throw ArgumentError('Container code, name, and type are required.');
     }
@@ -293,7 +312,10 @@ class PhysicalInventoryService {
       'sealed_at': null,
       'sealed_by': null,
       'seal_history': <Map<String, dynamic>>[],
-      'notes': notes.trim(),
+      'notes': cleanNotes,
+      if (boxNumber != null && boxNumber > 0) 'box_number': boxNumber,
+      if (cleanScanCode.isNotEmpty) 'scan_code': cleanScanCode,
+      if (cleanParentId.isNotEmpty) 'parent_container_id': cleanParentId,
       'created_at': ts,
       'updated_at': ts,
     };
@@ -306,7 +328,148 @@ class PhysicalInventoryService {
       storageLocation: cleanLoc,
       status: 'open',
       sealHistory: const [],
-      notes: notes.trim(),
+      notes: cleanNotes,
+      boxNumber: (boxNumber != null && boxNumber > 0) ? boxNumber : null,
+      scanCode: cleanScanCode,
+      parentContainerId: cleanParentId,
+    );
+  }
+
+  /// Creates missing numbered containers in [startNumber..endNumber] (defaulting
+  /// each to its own unique 12-char `scan_code`), and reuses existing records +
+  /// their existing `scan_code` so reprints always preserve QR links.
+  Future<NumberedLabelBatchResult> createOrFetchNumberedLabels({
+    required int startNumber,
+    required int endNumber,
+    required List<InventoryContainer> existingContainers,
+    String storageLocation = '',
+    String parentContainerId = '',
+  }) async {
+    if (startNumber < 1 || endNumber < startNumber || endNumber > 99999) {
+      throw ArgumentError('Label range must be between 1 and 99999.');
+    }
+    if ((endNumber - startNumber + 1) > 500) {
+      throw ArgumentError('Maximum 500 labels per batch.');
+    }
+
+    final usedScanCodes = existingContainers
+        .map((c) => c.scanCode.trim().toUpperCase())
+        .where((s) => s.isNotEmpty)
+        .toSet();
+
+    final resultContainers = <InventoryContainer>[];
+    final createdNumbers = <int>[];
+    final reusedNumbers = <int>[];
+
+    for (var n = startNumber; n <= endNumber; n++) {
+      InventoryContainer? match;
+      for (final c in existingContainers) {
+        if (c.boxNumber == n) {
+          match = c;
+          break;
+        }
+      }
+      if (match == null) {
+        final canonical = BoxQrLabelService.defaultCodeForNumber(n).toUpperCase();
+        final shortCode = 'BOX-$n';
+        for (final c in existingContainers) {
+          final u = c.code.trim().toUpperCase();
+          if (u == canonical || u == shortCode) {
+            match = c;
+            break;
+          }
+        }
+      }
+
+      if (match != null) {
+        reusedNumbers.add(n);
+        if (match.scanCode.trim().isEmpty || match.boxNumber == null) {
+          final assignedCode = match.scanCode.trim().isNotEmpty
+              ? match.scanCode.trim().toUpperCase()
+              : BoxQrLabelService.generateScanCode(existing: usedScanCodes);
+          usedScanCodes.add(assignedCode);
+          final ts = _store.serverTimestampSentinel();
+          await _store.updateDoc(
+            _collectionPath('inventory_containers'),
+            match.id,
+            {
+              'box_number': n,
+              'scan_code': assignedCode,
+              'updated_at': ts,
+            },
+          );
+          match = match.copyWith(boxNumber: n, scanCode: assignedCode);
+        }
+        resultContainers.add(match);
+        continue;
+      }
+
+      final newScanCode =
+          BoxQrLabelService.generateScanCode(existing: usedScanCodes);
+      usedScanCodes.add(newScanCode);
+      final created = await createContainer(
+        code: BoxQrLabelService.defaultCodeForNumber(n),
+        name: 'Label $n',
+        type: 'Box',
+        storageLocation: storageLocation,
+        boxNumber: n,
+        scanCode: newScanCode,
+        parentContainerId: parentContainerId,
+      );
+      createdNumbers.add(n);
+      resultContainers.add(created);
+    }
+
+    return NumberedLabelBatchResult(
+      containers: resultContainers,
+      createdNumbers: createdNumbers,
+      reusedNumbers: reusedNumbers,
+    );
+  }
+
+  /// Updates container metadata (label number, name, notes, location, parent).
+  /// Always preserves `scan_code` so printed physical stickers remain valid.
+  Future<InventoryContainer> updateContainerDetails(
+    InventoryContainer container, {
+    int? boxNumber,
+    String? name,
+    String? notes,
+    String? storageLocation,
+    String? parentContainerId,
+  }) async {
+    final cleanName = sanitizePdfAscii((name ?? container.name).trim());
+    final cleanNotes = sanitizePdfAscii((notes ?? container.notes).trim());
+    final cleanLoc =
+        sanitizePdfAscii((storageLocation ?? container.storageLocation).trim());
+    final cleanParent = (parentContainerId ?? container.parentContainerId).trim();
+    final effectiveNum =
+        (boxNumber != null && boxNumber > 0) ? boxNumber : container.boxNumber;
+    final effectiveScan = container.scanCode.trim().isNotEmpty
+        ? container.scanCode.trim().toUpperCase()
+        : BoxQrLabelService.generateScanCode();
+
+    final ts = _store.serverTimestampSentinel();
+    await _store.updateDoc(
+      _collectionPath('inventory_containers'),
+      container.id,
+      {
+        'name': cleanName.isEmpty ? container.code : cleanName,
+        'notes': cleanNotes,
+        'storage_location': cleanLoc,
+        'parent_container_id': cleanParent,
+        'scan_code': effectiveScan,
+        if (effectiveNum != null) 'box_number': effectiveNum,
+        'updated_at': ts,
+      },
+    );
+
+    return container.copyWith(
+      name: cleanName.isEmpty ? container.code : cleanName,
+      notes: cleanNotes,
+      storageLocation: cleanLoc,
+      parentContainerId: cleanParent,
+      scanCode: effectiveScan,
+      boxNumber: effectiveNum,
     );
   }
 
@@ -670,6 +833,9 @@ class PhysicalInventoryService {
       sealedBy: container.sealedBy,
       sealHistory: updatedHistory,
       notes: container.notes,
+      boxNumber: container.boxNumber,
+      scanCode: container.scanCode,
+      parentContainerId: container.parentContainerId,
       createdAt: container.createdAt,
       updatedAt: container.updatedAt,
     );

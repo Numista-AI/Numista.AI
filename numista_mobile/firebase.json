@@ -129,6 +129,14 @@
         "destination": "/index.html"
       },
       {
+        "source": "/scan",
+        "destination": "/index.html"
+      },
+      {
+        "source": "/scan/**",
+        "destination": "/index.html"
+      },
+      {
         "source": "/about",
         "destination": "/index.html"
       },

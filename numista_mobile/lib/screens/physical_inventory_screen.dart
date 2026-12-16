@@ -8,15 +8,20 @@ import '../services/auth_service.dart';
 import '../services/guest_seed_service.dart';
 import '../services/physical_inventory_service.dart';
 import '../services/inventory_label_pdf_service.dart';
+import '../services/box_qr_label_service.dart';
 import '../utils/inventory_search_parser.dart';
 import '../utils/sold_item.dart';
 import '../widgets/add_to_box_dialog.dart';
+import '../widgets/box_qr_label_print_dialog.dart';
+import '../widgets/box_qr_scan_bar.dart';
 import '../widgets/custom_print_inventory_sheet.dart';
 import 'supplies_screen.dart';
 
 class PhysicalInventoryScreen extends StatefulWidget {
   final String? initialContainerId;
   final VoidCallback? onClearInitialContainer;
+  final String? initialScanCode;
+  final VoidCallback? onClearInitialScanCode;
   final PhysicalInventoryService? service;
   final List<InventoryContainer>? initialContainersForTest;
   final List<InventoryItemRecord>? initialItemsForTest;
@@ -28,6 +33,8 @@ class PhysicalInventoryScreen extends StatefulWidget {
     super.key,
     this.initialContainerId,
     this.onClearInitialContainer,
+    this.initialScanCode,
+    this.onClearInitialScanCode,
     this.service,
     this.initialContainersForTest,
     this.initialItemsForTest,
@@ -113,6 +120,7 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
   List<InventoryItemRecord> _filteredItems = [];
   final Map<String, int> _partialQtyDrafts = {};
   final Set<String> _selectedItemIds = {};
+  bool _showRomanNumerals = false;
 
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _containersSub;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _coinsSub;
@@ -123,6 +131,11 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
   void initState() {
     super.initState();
     _service = widget.service ?? PhysicalInventoryService();
+    BoxQrLabelService.getShowRomanNumerals().then((val) {
+      if (mounted && val != _showRomanNumerals) {
+        setState(() => _showRomanNumerals = val);
+      }
+    });
     _lockedContainerId = widget.initialContainerId?.trim();
     if (_lockedContainerId != null && _lockedContainerId!.isEmpty) {
       _lockedContainerId = null;
@@ -793,6 +806,211 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
         _activeContainerId = created.id;
       });
       _refocusSearch();
+    }
+  }
+
+  Future<void> _openBoxQrPrintDialog({InventoryContainer? singleContainer}) async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => BoxQrLabelPrintDialog(
+        service: _service,
+        existingContainers: _containers,
+        initialSingleContainer: singleContainer,
+        onContainersUpdated: (updated) {
+          if (!mounted) return;
+          setState(() {
+            _containers = updated;
+          });
+        },
+      ),
+    );
+    final latestRoman = await BoxQrLabelService.getShowRomanNumerals();
+    if (mounted && latestRoman != _showRomanNumerals) {
+      setState(() => _showRomanNumerals = latestRoman);
+    }
+  }
+
+  Future<InventoryContainer?> _createSingleNumberedLabelFromScan(int n) async {
+    final res = await _service.createOrFetchNumberedLabels(
+      startNumber: n,
+      endNumber: n,
+      existingContainers: _containers,
+    );
+    if (res.containers.isEmpty) return null;
+    final created = res.containers.first;
+    if (mounted) {
+      setState(() {
+        final idx = _containers.indexWhere((c) => c.id == created.id);
+        if (idx >= 0) {
+          _containers = [
+            for (var i = 0; i < _containers.length; i++)
+              if (i == idx) created else _containers[i],
+          ];
+        } else {
+          _containers = [..._containers, created];
+        }
+        _activeContainerId = created.id;
+      });
+    }
+    return created;
+  }
+
+  Future<void> _openEditContainerDetailsDialog(InventoryContainer container) async {
+    final numCtrl = TextEditingController(
+      text: container.boxNumber != null ? '${container.boxNumber}' : '',
+    );
+    final nameCtrl = TextEditingController(text: container.name);
+    final locCtrl = TextEditingController(text: container.storageLocation);
+    final notesCtrl = TextEditingController(text: container.notes);
+    var selectedParentId = container.parentContainerId;
+
+    final parentChoices = _containers
+        .where((c) => c.id != container.id && !c.isArchived)
+        .toList();
+    if (selectedParentId.isNotEmpty &&
+        !parentChoices.any((c) => c.id == selectedParentId)) {
+      selectedParentId = '';
+    }
+
+    final saved = await showDialog<InventoryContainer>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final parsedNum = int.tryParse(numCtrl.text.trim());
+          final isRenumbered = container.boxNumber != null &&
+              parsedNum != null &&
+              parsedNum > 0 &&
+              parsedNum != container.boxNumber;
+          return AlertDialog(
+            title: Text(
+              'Edit ${container.boxNumber != null ? "Label ${container.boxNumber}" : container.code} Contents & Details',
+              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+            ),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      key: const Key('edit_container_box_number_field'),
+                      controller: numCtrl,
+                      keyboardType: TextInputType.number,
+                      style: const TextStyle(fontSize: 16),
+                      decoration: const InputDecoration(
+                        labelText: 'Label # (optional number)',
+                        border: OutlineInputBorder(),
+                      ),
+                      onChanged: (_) => setDlgState(() {}),
+                    ),
+                    if (isRenumbered)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 6),
+                        child: Text(
+                          'Warning: Printed sticker still shows the old number, but the QR code keeps working.',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: _amber,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      key: const Key('edit_container_name_field'),
+                      controller: nameCtrl,
+                      style: const TextStyle(fontSize: 16),
+                      decoration: const InputDecoration(
+                        labelText: 'Container Name',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      key: const Key('edit_container_location_field'),
+                      controller: locCtrl,
+                      style: const TextStyle(fontSize: 16),
+                      decoration: const InputDecoration(
+                        labelText: 'Storage Location',
+                        hintText: 'e.g. Library Vault',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String>(
+                      initialValue: selectedParentId,
+                      decoration: const InputDecoration(
+                        labelText: 'Parent Container (optional)',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: [
+                        const DropdownMenuItem<String>(
+                          value: '',
+                          child: Text('None (Top-Level Container)'),
+                        ),
+                        for (final p in parentChoices)
+                          DropdownMenuItem<String>(
+                            value: p.id,
+                            child: Text(
+                              '${p.boxNumber != null ? "#${p.boxNumber} " : ""}${p.name.isEmpty ? p.code : p.name}',
+                            ),
+                          ),
+                      ],
+                      onChanged: (v) =>
+                          setDlgState(() => selectedParentId = v ?? ''),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      key: const Key('edit_container_notes_field'),
+                      controller: notesCtrl,
+                      maxLines: 3,
+                      style: const TextStyle(fontSize: 16),
+                      decoration: const InputDecoration(
+                        labelText: 'Notes (your own words)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              OutlinedButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                key: const Key('save_container_details_btn'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _primary,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: () async {
+                  final updated = await _service.updateContainerDetails(
+                    container,
+                    boxNumber: parsedNum,
+                    name: nameCtrl.text.trim(),
+                    storageLocation: locCtrl.text.trim(),
+                    parentContainerId: selectedParentId,
+                    notes: notesCtrl.text.trim(),
+                  );
+                  if (ctx.mounted) Navigator.of(ctx).pop(updated);
+                },
+                child: const Text('Save Changes'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (saved != null && mounted) {
+      setState(() {
+        _containers = _containers
+            .map((c) => c.id == saved.id ? saved : c)
+            .toList();
+      });
     }
   }
 
@@ -1866,6 +2084,12 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                   onPressed: _openNewContainerDialog,
                   child: const Text('+ New Container'),
                 ),
+                OutlinedButton(
+                  key: const Key('open_box_qr_print_dialog_btn'),
+                  style: _outlineBtnStyle,
+                  onPressed: () => _openBoxQrPrintDialog(),
+                  child: const Text('Print 2.25x1.25 QR Labels'),
+                ),
                 if (archivedCnt > 0)
                   OutlinedButton(
                     style: _outlineBtnStyle,
@@ -1965,6 +2189,20 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                   style: _outlineBtnStyle,
                   onPressed: () => _openPrintLabelDialog(active),
                   child: const Text('Print Label'),
+                ),
+                OutlinedButton(
+                  key: const Key('active_edit_details_btn'),
+                  style: _outlineBtnStyle,
+                  onPressed: () => _openEditContainerDetailsDialog(active),
+                  child: const Text('Edit Details'),
+                ),
+                OutlinedButton(
+                  key: const Key('open_box_qr_print_dialog_btn'),
+                  style: _outlineBtnStyle,
+                  onPressed: () => _openBoxQrPrintDialog(
+                    singleContainer: active.boxNumber != null ? active : null,
+                  ),
+                  child: const Text('Print 2.25x1.25 QR Labels'),
                 ),
                 OutlinedButton(
                   style: _outlineBtnStyle,
@@ -2411,6 +2649,37 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                         child: FocusTraversalOrder(
                           order: const NumericFocusOrder(4),
                           child: _buildSearchAndFilters(),
+                        ),
+                      ),
+                      SliverToBoxAdapter(
+                        child: FocusTraversalOrder(
+                          order: const NumericFocusOrder(4.5),
+                          child: BoxQrScanBar(
+                            containers: _containers,
+                            allItems: _allActiveItems,
+                            initialScanCode: widget.initialScanCode,
+                            onClearInitialScanCode: widget.onClearInitialScanCode,
+                            showRomanNumerals: _showRomanNumerals,
+                            onEditContainer: _openEditContainerDetailsDialog,
+                            onLinkItemsToContainer: (c) {
+                              setState(() {
+                                _activeContainerId = c.id;
+                                _showContainersView = false;
+                                _recomputeFiltered();
+                              });
+                            },
+                            onReprintLabel: (c) => _openBoxQrPrintDialog(
+                              singleContainer: c,
+                            ),
+                            onOpenContainerFilter: (c) {
+                              setState(() {
+                                _activeContainerId = c.id;
+                                _showContainersView = false;
+                                _recomputeFiltered();
+                              });
+                            },
+                            onCreateNumberedLabel: _createSingleNumberedLabelFromScan,
+                          ),
                         ),
                       ),
                       if (_showContainersView)

@@ -9,6 +9,7 @@ import '../constants.dart';
 import '../services/auth_service.dart';
 import '../services/http_auth_client.dart';
 import '../services/guest_seed_service.dart';
+import '../services/box_qr_scan_link_service.dart';
 import 'privacy_screen.dart';
 import 'terms_screen.dart';
 import 'public_info_screens.dart';
@@ -549,6 +550,10 @@ class _LoginScreenState extends State<LoginScreen>
         const SizedBox(height: 20),
 
         // Error / success banners
+        if (BoxQrScanLinkService.hasPendingScan) ...[
+          _banner('Sign in to see this container', isError: false),
+          const SizedBox(height: 12),
+        ],
         if (_error != null) ...[ _banner(_error!, isError: true), const SizedBox(height: 12) ],
         if (_successMsg != null) ...[ _banner(_successMsg!, isError: false), const SizedBox(height: 12) ],
 

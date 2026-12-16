@@ -127,6 +127,9 @@ class InventoryContainer {
   final String? sealedBy;
   final List<SealHistoryEntry> sealHistory;
   final String notes;
+  final int? boxNumber;
+  final String scanCode;
+  final String parentContainerId;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -142,6 +145,9 @@ class InventoryContainer {
     this.sealedBy,
     this.sealHistory = const [],
     this.notes = '',
+    this.boxNumber,
+    this.scanCode = '',
+    this.parentContainerId = '',
     this.createdAt,
     this.updatedAt,
   });
@@ -180,6 +186,15 @@ class InventoryContainer {
         ? 'sealed'
         : (rawStatus == 'archived' ? 'archived' : 'open');
 
+    final rawBoxNum = data['box_number'];
+    int? parsedBoxNum;
+    if (rawBoxNum is num && rawBoxNum.toInt() > 0) {
+      parsedBoxNum = rawBoxNum.toInt();
+    } else if (rawBoxNum != null) {
+      final p = int.tryParse(rawBoxNum.toString().trim());
+      if (p != null && p > 0) parsedBoxNum = p;
+    }
+
     return InventoryContainer(
       id: id,
       code: (data['code'] ?? id).toString(),
@@ -192,6 +207,9 @@ class InventoryContainer {
       sealedBy: data['sealed_by']?.toString(),
       sealHistory: history,
       notes: (data['notes'] ?? '').toString(),
+      boxNumber: parsedBoxNum,
+      scanCode: (data['scan_code'] ?? '').toString().trim(),
+      parentContainerId: (data['parent_container_id'] ?? '').toString().trim(),
       createdAt: _parseDate(data['created_at']),
       updatedAt: _parseDate(data['updated_at']),
     );
@@ -208,6 +226,9 @@ class InventoryContainer {
         'sealed_by': sealedBy,
         'seal_history': sealHistory.map((e) => e.toMap()).toList(),
         'notes': notes,
+        if (boxNumber != null) 'box_number': boxNumber,
+        if (scanCode.isNotEmpty) 'scan_code': scanCode,
+        if (parentContainerId.isNotEmpty) 'parent_container_id': parentContainerId,
       };
 
   InventoryContainer copyWith({
@@ -222,6 +243,9 @@ class InventoryContainer {
     String? sealedBy,
     List<SealHistoryEntry>? sealHistory,
     String? notes,
+    int? boxNumber,
+    String? scanCode,
+    String? parentContainerId,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -237,6 +261,9 @@ class InventoryContainer {
       sealedBy: sealedBy ?? this.sealedBy,
       sealHistory: sealHistory ?? this.sealHistory,
       notes: notes ?? this.notes,
+      boxNumber: boxNumber ?? this.boxNumber,
+      scanCode: scanCode ?? this.scanCode,
+      parentContainerId: parentContainerId ?? this.parentContainerId,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
