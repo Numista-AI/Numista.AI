@@ -130,6 +130,7 @@ class InventoryContainer {
   final int? boxNumber;
   final String scanCode;
   final String parentContainerId;
+  final String labelPrintedAt;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -148,6 +149,7 @@ class InventoryContainer {
     this.boxNumber,
     this.scanCode = '',
     this.parentContainerId = '',
+    this.labelPrintedAt = '',
     this.createdAt,
     this.updatedAt,
   });
@@ -210,6 +212,7 @@ class InventoryContainer {
       boxNumber: parsedBoxNum,
       scanCode: (data['scan_code'] ?? '').toString().trim(),
       parentContainerId: (data['parent_container_id'] ?? '').toString().trim(),
+      labelPrintedAt: (data['label_printed_at'] ?? '').toString().trim(),
       createdAt: _parseDate(data['created_at']),
       updatedAt: _parseDate(data['updated_at']),
     );
@@ -229,6 +232,7 @@ class InventoryContainer {
         if (boxNumber != null) 'box_number': boxNumber,
         if (scanCode.isNotEmpty) 'scan_code': scanCode,
         if (parentContainerId.isNotEmpty) 'parent_container_id': parentContainerId,
+        if (labelPrintedAt.isNotEmpty) 'label_printed_at': labelPrintedAt,
       };
 
   InventoryContainer copyWith({
@@ -246,6 +250,7 @@ class InventoryContainer {
     int? boxNumber,
     String? scanCode,
     String? parentContainerId,
+    String? labelPrintedAt,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -264,6 +269,7 @@ class InventoryContainer {
       boxNumber: boxNumber ?? this.boxNumber,
       scanCode: scanCode ?? this.scanCode,
       parentContainerId: parentContainerId ?? this.parentContainerId,
+      labelPrintedAt: labelPrintedAt ?? this.labelPrintedAt,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -289,6 +295,9 @@ class InventoryItemRecord {
   final bool needsValuation;
   final bool needsPhoto;
   final bool addedViaInventory;
+  final String? labelId;
+  final int? boxNumber;
+  final String? labelPrintedAt;
   final List<ContainerAllocation> allocations;
 
   const InventoryItemRecord({
@@ -310,6 +319,9 @@ class InventoryItemRecord {
     required this.needsValuation,
     required this.needsPhoto,
     required this.addedViaInventory,
+    this.labelId,
+    this.boxNumber,
+    this.labelPrintedAt,
     required this.allocations,
   });
 
@@ -349,9 +361,43 @@ class InventoryItemRecord {
     return parsed > 0 ? parsed : 1;
   }
 
+  static String extractLabelId(Map<String, dynamic> d) {
+    for (final key in const ['label_id', 'Label ID', 'labelId']) {
+      final raw = d[key];
+      if (raw != null) {
+        final clean = raw.toString().trim();
+        if (clean.isNotEmpty) return clean.toUpperCase();
+      }
+    }
+    return '';
+  }
+
+  static int? extractBoxNumber(Map<String, dynamic> d) {
+    final raw = d['box_number'] ?? d['Box Number'] ?? d['boxNumber'];
+    if (raw is num && raw.toInt() > 0) return raw.toInt();
+    if (raw != null) {
+      final p = int.tryParse(raw.toString().trim());
+      if (p != null && p > 0) return p;
+    }
+    return null;
+  }
+
+  static String extractLabelPrintedAt(Map<String, dynamic> d) {
+    for (final key in const ['label_printed_at', 'Label Printed At', 'printed_at']) {
+      final raw = d[key];
+      if (raw != null) {
+        final clean = raw.toString().trim();
+        if (clean.isNotEmpty) return clean;
+      }
+    }
+    return '';
+  }
+
   static String buildHaystack(Map<String, dynamic> d) {
     final itemNo = extractRetailerItemNo(d);
     final normItemNo = normalizeSearchToken(itemNo);
+    final lblId = extractLabelId(d);
+    final boxNum = extractBoxNumber(d);
     final parts = [
       d['Year'],
       d['Mint Mark'],
@@ -365,6 +411,8 @@ class InventoryItemRecord {
       d['Personal Notes'],
       d['Storage Location'],
       d['container_code'],
+      if (lblId.isNotEmpty) lblId,
+      if (boxNum != null) 'box $boxNum',
       d['Country'],
       d['Title'],
       if (itemNo.isNotEmpty) itemNo,
@@ -441,10 +489,14 @@ class InventoryItemRecord {
     final itemNo = extractRetailerItemNo(data);
     final cert = (data['Cert #'] ?? data['Certification #'] ?? '').toString().trim();
     final loc = (data['Storage Location'] ?? '').toString().trim();
+    final lblId = extractLabelId(data);
+    final boxNum = extractBoxNumber(data);
+    final lblPrinted = extractLabelPrintedAt(data);
     final subParts = [
       collection == 'currency'
           ? 'Currency'
           : (collection == 'world_items' ? 'World' : 'Coin'),
+      if (lblId.isNotEmpty) 'Label $lblId',
       if (itemNo.isNotEmpty) 'Item #$itemNo',
       if (cond.isNotEmpty) cond,
       if (cert.isNotEmpty) 'Cert #$cert',
@@ -473,6 +525,9 @@ class InventoryItemRecord {
       needsValuation: data['needs_valuation'] == true,
       needsPhoto: data['needs_photo'] == true,
       addedViaInventory: data['added_via_inventory'] == true,
+      labelId: lblId.isEmpty ? null : lblId,
+      boxNumber: boxNum,
+      labelPrintedAt: lblPrinted.isEmpty ? null : lblPrinted,
       allocations: allocs,
     );
   }

@@ -2197,7 +2197,7 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                   child: const Text('Edit Details'),
                 ),
                 OutlinedButton(
-                  key: const Key('open_box_qr_print_dialog_btn'),
+                  key: const Key('active_box_qr_print_dialog_btn'),
                   style: _outlineBtnStyle,
                   onPressed: () => _openBoxQrPrintDialog(
                     singleContainer: active.boxNumber != null ? active : null,

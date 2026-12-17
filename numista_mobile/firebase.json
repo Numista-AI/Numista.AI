@@ -137,6 +137,22 @@
         "destination": "/index.html"
       },
       {
+        "source": "/i",
+        "destination": "/index.html"
+      },
+      {
+        "source": "/i/**",
+        "destination": "/index.html"
+      },
+      {
+        "source": "/box",
+        "destination": "/index.html"
+      },
+      {
+        "source": "/box/**",
+        "destination": "/index.html"
+      },
+      {
         "source": "/about",
         "destination": "/index.html"
       },

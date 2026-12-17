@@ -186,4 +186,46 @@ def test_checklist_add_coins_unauthenticated_returns_401(client_prod_mode):
     )
 
 
+# ── 6. Additive ajscollections.ai CORS allowlist (QR-LABEL-LINKS) ────────────
+@pytest.mark.parametrize("ajs_origin", [
+    "https://ajscollections.ai",
+    "https://www.ajscollections.ai",
+    "https://numista.ai",
+])
+def test_cors_ajscollections_allowed_on_main_and_scan_service(client_prod_mode, ajs_origin):
+    """Custom domain ajscollections.ai & numista.ai must both pass CORS."""
+    from main import _is_allowed_origin
+    assert _is_allowed_origin(ajs_origin), f"Expected allowed origin: {ajs_origin}"
+
+    resp = client_prod_mode.options(
+        "/api/collection_inventory",
+        headers={
+            "Origin": ajs_origin,
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "Authorization",
+        },
+    )
+    assert resp.status_code in (200, 204)
+    assert resp.headers.get("access-control-allow-origin") == ajs_origin
+
+    import importlib.util
+    scan_dir = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "scan_service")
+    )
+    scan_path = os.path.join(scan_dir, "main.py")
+    added_sys_path = False
+    if scan_dir not in sys.path:
+        sys.path.insert(0, scan_dir)
+        added_sys_path = True
+    try:
+        spec = importlib.util.spec_from_file_location("scan_service_main_cors_test", scan_path)
+        scan_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(scan_mod)
+    finally:
+        if added_sys_path and scan_dir in sys.path:
+            sys.path.remove(scan_dir)
+    assert scan_mod._is_allowed_origin(ajs_origin)
+    assert not scan_mod._is_allowed_origin("https://evil.example.com")
+
+
 

@@ -133,6 +133,8 @@ app = FastAPI(title="Numista.AI Backend API")
 ALLOWED_ORIGINS = [
     "https://numista.ai",
     "https://www.numista.ai",
+    "https://ajscollections.ai",
+    "https://www.ajscollections.ai",
     "https://numista-vault.web.app",      # Firebase Hosting (production)
     "https://numista-vault.firebaseapp.com",  # Firebase Hosting (alt URL)
     "https://numista-vault--p7-gate-8avtpz22.web.app",  # P7 test channel

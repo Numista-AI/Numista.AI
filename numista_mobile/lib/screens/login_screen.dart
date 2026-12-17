@@ -551,7 +551,7 @@ class _LoginScreenState extends State<LoginScreen>
 
         // Error / success banners
         if (BoxQrScanLinkService.hasPendingScan) ...[
-          _banner('Sign in to see this container', isError: false),
+          _banner('Sign in to see this item or container', isError: false),
           const SizedBox(height: 12),
         ],
         if (_error != null) ...[ _banner(_error!, isError: true), const SizedBox(height: 12) ],

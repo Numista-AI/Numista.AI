@@ -171,6 +171,10 @@ Future<void> main() async {
       normalizedPath == '/catalog' ||
       normalizedPath == '/scan' ||
       path.startsWith('/scan/') ||
+      normalizedPath == '/i' ||
+      path.startsWith('/i/') ||
+      normalizedPath == '/box' ||
+      path.startsWith('/box/') ||
       path.startsWith('/catalog/') ||
       path.startsWith('/wishlist') ||
       path.startsWith('/attorney_portal') ||

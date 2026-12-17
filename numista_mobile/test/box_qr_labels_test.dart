@@ -272,35 +272,188 @@ void main() {
         rewrites.any((r) => r['source'] == '/scan/**' && r['destination'] == '/index.html'),
         isTrue,
       );
+      expect(
+        rewrites.any((r) => r['source'] == '/i' && r['destination'] == '/index.html'),
+        isTrue,
+      );
+      expect(
+        rewrites.any((r) => r['source'] == '/i/**' && r['destination'] == '/index.html'),
+        isTrue,
+      );
+      expect(
+        rewrites.any((r) => r['source'] == '/box' && r['destination'] == '/index.html'),
+        isTrue,
+      );
+      expect(
+        rewrites.any((r) => r['source'] == '/box/**' && r['destination'] == '/index.html'),
+        isTrue,
+      );
+    });
+
+    test('parses all 6 QR-LABEL-LINKS tiers with strict Item-before-Box precedence', () {
+      // 1. New URL items (ajscollections.ai + numista.ai + relative + fragment)
+      for (final raw in const [
+        'https://ajscollections.ai/i/71-01',
+        'https://www.ajscollections.ai/i/71-01',
+        'https://numista.ai/i/71-01',
+        '/i/71-01',
+        '#/i/71-01',
+      ]) {
+        final p = BoxQrCodeParser.parse(raw);
+        expect(p.kind, BoxQrScanKind.itemUrl, reason: raw);
+        expect(p.isItemTarget, isTrue, reason: raw);
+        expect(p.labelId, '71-01', reason: raw);
+        expect(p.boxNumber, 71, reason: raw);
+        expect(p.itemNumber, 1, reason: raw);
+      }
+
+      // 2. New URL boxes
+      for (final raw in const [
+        'https://ajscollections.ai/box/71',
+        'https://www.ajscollections.ai/box/71',
+        'https://numista.ai/box/71',
+        '/box/71',
+        '#/box/71',
+      ]) {
+        final p = BoxQrCodeParser.parse(raw);
+        expect(p.kind, BoxQrScanKind.boxUrl, reason: raw);
+        expect(p.isItemTarget, isFalse, reason: raw);
+        expect(p.boxNumber, 71, reason: raw);
+      }
+
+      // 4. Legacy plain-text ITEM labels MUST NOT collapse to box-only
+      final p69 = BoxQrCodeParser.parse('Label 69-01 | Printed 2026-12-16 | by Eric Seaman');
+      expect(p69.kind, BoxQrScanKind.plainTextItemLabel);
+      expect(p69.isItemTarget, isTrue);
+      expect(p69.labelId, '69-01');
+      expect(p69.boxNumber, 69);
+      expect(p69.itemNumber, 1);
+      expect(p69.printedDate, '2026-12-16');
+      expect(p69.printedBy, 'Eric Seaman');
+
+      final p70Item = BoxQrCodeParser.parse('Label 70-11 | Printed 2026-12-17');
+      expect(p70Item.kind, BoxQrScanKind.plainTextItemLabel);
+      expect(p70Item.isItemTarget, isTrue);
+      expect(p70Item.labelId, '70-11');
+      expect(p70Item.boxNumber, 70);
+      expect(p70Item.itemNumber, 11);
+      expect(p70Item.printedDate, '2026-12-17');
+
+      // 5. Legacy plain-text BOX labels ("Box 70 | ..." AND "Label 80 | ...")
+      final pBox70 = BoxQrCodeParser.parse('Box 70 | Printed 2026-12-17 | by Eric Seaman');
+      expect(pBox70.kind, BoxQrScanKind.plainTextLabel);
+      expect(pBox70.isItemTarget, isFalse);
+      expect(pBox70.boxNumber, 70);
+      expect(pBox70.printedDate, '2026-12-17');
+      expect(pBox70.printedBy, 'Eric Seaman');
+
+      final pLabel80 = BoxQrCodeParser.parse('Label 80 | Printed 2026-12-17');
+      expect(pLabel80.kind, BoxQrScanKind.plainTextLabel);
+      expect(pLabel80.isItemTarget, isFalse);
+      expect(pLabel80.boxNumber, 80);
+
+      // 6. Malformed / path-traversal rejected safely
+      final bad = BoxQrCodeParser.parse('https://ajscollections.ai/i/bad..token');
+      expect(bad.kind, BoxQrScanKind.unknown);
+    });
+
+    test('BoxQrScanLinkService captures /i/<labelId> & /box/<boxNum> and resolveScan handles padding', () {
+      expect(
+        BoxQrScanLinkService.captureFromUri(
+          Uri.parse('https://ajscollections.ai/i/71-01'),
+        ),
+        isTrue,
+      );
+      expect(BoxQrScanLinkService.takePendingScanRaw(), '/i/71-01');
+
+      expect(
+        BoxQrScanLinkService.captureFromUri(
+          Uri.parse('https://ajscollections.ai/box/71'),
+        ),
+        isTrue,
+      );
+      expect(BoxQrScanLinkService.takePendingScanRaw(), '/box/71');
+
+      const box71 = InventoryContainer(
+        id: 'c71',
+        code: 'BOX-071',
+        name: 'Box 71',
+        type: 'Box',
+        storageLocation: 'Safe A',
+        status: 'open',
+        boxNumber: 71,
+        scanCode: 'BBBB7171BBBB',
+      );
+      final items = <InventoryItemRecord>[
+        InventoryItemRecord.fromMap(
+          collection: 'coins',
+          id: 'coin_71_1',
+          data: {
+            'Year': 1885,
+            'Denomination': 'Morgan Dollar',
+            'Quantity': 1,
+            'label_id': '71-1', // unpadded variant
+            'box_number': 71,
+            'container_id': 'c71',
+            'Storage Location': 'Safe A',
+            'label_printed_at': '2026-12-17',
+          },
+        ),
+      ];
+
+      final urlRes = BoxQrLabelService.resolveScan(
+        'https://ajscollections.ai/i/71-01',
+        containers: const [box71],
+        items: items,
+      );
+      expect(urlRes.item?.id, 'coin_71_1');
+      expect(urlRes.parentContainer?.id, 'c71');
+
+      final legacyRes = BoxQrLabelService.resolveScan(
+        'Label 71-01 | Printed 2026-12-17 | by Eric Seaman',
+        containers: const [box71],
+        items: items,
+      );
+      expect(legacyRes.item?.id, 'coin_71_1');
+      expect(legacyRes.parentContainer?.id, 'c71');
     });
   });
 
   group('UI Widget & Responsive Checks (390x844 and 1280x800)', () {
-    testWidgets('Signed-out /scan link shows sign-in prompt ONLY (zero container PII)', (tester) async {
-      BoxQrScanLinkService.captureFromUri(
-        Uri.parse('https://numista.ai/scan?code=K7M2QX9T4B2P'),
-      );
-      tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
-      });
+    for (final signedOutUri in const [
+      'https://numista.ai/scan?code=K7M2QX9T4B2P',
+      'https://ajscollections.ai/i/71-01',
+      'https://ajscollections.ai/box/71',
+    ]) {
+      testWidgets(
+        'Signed-out link ($signedOutUri) shows neutral sign-in prompt ONLY (zero PII)',
+        (tester) async {
+          BoxQrScanLinkService.captureFromUri(Uri.parse(signedOutUri));
+          tester.view.physicalSize = const Size(390, 844);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(() {
+            tester.view.resetPhysicalSize();
+            tester.view.resetDevicePixelRatio();
+          });
 
-      await tester.pumpWidget(
-        MaterialApp(
-          home: AuthGate(
-            initialAuthTab: 0,
-            authStream: Stream.value(null),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
+          await tester.pumpWidget(
+            MaterialApp(
+              home: AuthGate(
+                initialAuthTab: 0,
+                authStream: Stream.value(null),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
 
-      expect(find.byType(LoginScreen), findsOneWidget);
-      expect(find.text('Sign in to see this container'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
+          expect(find.byType(LoginScreen), findsOneWidget);
+          expect(find.text('Sign in to see this item or container'), findsOneWidget);
+          expect(find.textContaining('71-01'), findsNothing);
+          expect(find.textContaining('Morgan'), findsNothing);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
 
     for (final size in const [Size(390, 844), Size(1280, 800)]) {
       testWidgets(
@@ -478,6 +631,120 @@ void main() {
             find.byKey(const Key('qr_show_roman_switch')),
           );
           expect(sw.value, isFalse);
+          expect(tester.takeException(), isNull);
+        },
+      );
+
+      testWidgets(
+        'Scan Label view opens identical Item & Box cards for /i/, /box/, and legacy plain text at ${size.width.toInt()}x${size.height.toInt()}',
+        (tester) async {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(() {
+            tester.view.resetPhysicalSize();
+            tester.view.resetDevicePixelRatio();
+          });
+
+          const box71 = InventoryContainer(
+            id: 'c71',
+            code: 'BOX-071',
+            name: 'Box 71 Coins',
+            type: 'Box',
+            storageLocation: 'Safe A',
+            status: 'open',
+            boxNumber: 71,
+            scanCode: 'BOX71AAAAAAA',
+            labelPrintedAt: '2026-12-17',
+          );
+          final items = <InventoryItemRecord>[
+            InventoryItemRecord.fromMap(
+              collection: 'coins',
+              id: 'coin_71_1',
+              data: {
+                'Year': 1885,
+                'Denomination': 'Morgan Dollar',
+                'Quantity': 1,
+                'Condition': 'MS63',
+                'Cert #': '12345678',
+                'Personal Notes': 'Clean blast white',
+                'Estimated Value': '95.00',
+                'label_id': '71-01',
+                'box_number': 71,
+                'container_id': 'c71',
+                'Storage Location': 'Safe A',
+                'label_printed_at': '2026-12-17',
+              },
+            ),
+          ];
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: BoxQrScanBar(
+                    containers: const [box71],
+                    allItems: items,
+                    onOpenContainerFilter: (_) {},
+                    onCreateNumberedLabel: (_) async => null,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.text('Scan Label'), findsOneWidget);
+
+          // 1. New URL item (/i/71-01)
+          await tester.enterText(
+            find.byKey(const Key('box_qr_scan_input')),
+            'https://ajscollections.ai/i/71-01',
+          );
+          await tester.tap(find.byKey(const Key('box_qr_scan_submit')));
+          await tester.pumpAndSettle();
+
+          expect(find.byKey(const Key('box_qr_item_match_coin_71_1')), findsOneWidget);
+          expect(find.textContaining('NMM (P)'), findsOneWidget);
+          expect(find.textContaining('Location: Safe A | Box #71'), findsOneWidget);
+          expect(find.text('Open Box #71'), findsOneWidget);
+          expect(find.textContaining('Label Printed: 2026-12-17'), findsOneWidget);
+          expect(find.textContaining('Owner Estimated Value'), findsNothing);
+
+          // Toggle Values ON
+          await tester.tap(find.byKey(const Key('box_qr_values_toggle')));
+          await tester.pumpAndSettle();
+          expect(find.textContaining('Owner Estimated Value: \$95.00'), findsOneWidget);
+
+          // 2. Legacy plain-text item ("Label 71-01 | Printed 2026-12-17 | by Eric Seaman") -> identical card, Values reset OFF
+          await tester.enterText(
+            find.byKey(const Key('box_qr_scan_input')),
+            'Label 71-01 | Printed 2026-12-17 | by Eric Seaman',
+          );
+          await tester.tap(find.byKey(const Key('box_qr_scan_submit')));
+          await tester.pumpAndSettle();
+
+          expect(find.byKey(const Key('box_qr_item_match_coin_71_1')), findsOneWidget);
+          expect(find.textContaining('Owner Estimated Value'), findsNothing);
+
+          // 3. New URL box (/box/71) and legacy "Box 71 | Printed ..." both resolve Box 71
+          await tester.enterText(
+            find.byKey(const Key('box_qr_scan_input')),
+            'https://ajscollections.ai/box/71',
+          );
+          await tester.tap(find.byKey(const Key('box_qr_scan_submit')));
+          await tester.pumpAndSettle();
+          expect(find.byKey(const Key('box_qr_match_c71')), findsOneWidget);
+
+          // 4. Unknown item -> "Not found in your collection", zero create-label button for item misses
+          await tester.enterText(
+            find.byKey(const Key('box_qr_scan_input')),
+            'https://ajscollections.ai/i/99-99',
+          );
+          await tester.tap(find.byKey(const Key('box_qr_scan_submit')));
+          await tester.pumpAndSettle();
+          expect(find.byKey(const Key('box_qr_not_found')), findsOneWidget);
+          expect(find.text('Not found in your collection'), findsOneWidget);
+          expect(find.byKey(const Key('box_qr_create_label_99')), findsNothing);
           expect(tester.takeException(), isNull);
         },
       );

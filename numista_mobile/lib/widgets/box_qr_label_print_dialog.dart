@@ -41,12 +41,8 @@ class _BoxQrLabelPrintDialogState extends State<BoxQrLabelPrintDialog> {
     super.initState();
     final initNum = widget.initialSingleContainer?.boxNumber ?? widget.defaultStartNumber;
     _startCtrl = TextEditingController(text: '$initNum');
-    _endCtrl = TextEditingController(text: '${initNum + 24}');
-    _isRange = widget.initialSingleContainer == null;
-    if (widget.initialSingleContainer == null) {
-      _endCtrl.text = '$initNum';
-      _isRange = false;
-    }
+    _endCtrl = TextEditingController(text: '$initNum');
+    _isRange = false;
     _loadPrefs();
   }
 

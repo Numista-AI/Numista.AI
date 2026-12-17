@@ -458,7 +458,7 @@ class PhysicalInventoryService {
         'storage_location': cleanLoc,
         'parent_container_id': cleanParent,
         'scan_code': effectiveScan,
-        if (effectiveNum != null) 'box_number': effectiveNum,
+        'box_number': ?effectiveNum,
         'updated_at': ts,
       },
     );

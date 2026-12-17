@@ -66,6 +66,8 @@ app = Flask(__name__)
 ALLOWED_ORIGINS = [
     "https://numista.ai",
     "https://www.numista.ai",
+    "https://ajscollections.ai",
+    "https://www.ajscollections.ai",
     "https://numista-vault.web.app",
     "https://numista-vault.firebaseapp.com",
     "http://localhost:8080",
