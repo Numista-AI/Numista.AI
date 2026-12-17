@@ -539,6 +539,18 @@ class _BoxQrScanBarState extends State<BoxQrScanBar> {
                 : (_lookupResult?.parsed.printedDate ?? ''))
             .trim();
 
+    final trimmedName = c.name.trim();
+    final defaultLabelName = labelNum != null ? 'label $labelNum' : '';
+    final hasDistinctName = trimmedName.isNotEmpty &&
+        trimmedName.toLowerCase() != defaultLabelName &&
+        trimmedName.toLowerCase() != c.code.trim().toLowerCase();
+    final baseLabelTitle = labelNum != null
+        ? (roman.isNotEmpty ? 'Label $labelNum ($roman)' : 'Label $labelNum')
+        : c.code;
+    final cardTitle = hasDistinctName
+        ? '$baseLabelTitle - $trimmedName'
+        : baseLabelTitle;
+
     return Container(
       key: Key('box_qr_match_${c.id}'),
       width: double.infinity,
@@ -557,11 +569,7 @@ class _BoxQrScanBarState extends State<BoxQrScanBar> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(
-                labelNum != null
-                    ? (roman.isNotEmpty
-                        ? 'Label $labelNum ($roman) - ${c.name.isEmpty ? c.code : c.name}'
-                        : 'Label $labelNum - ${c.name.isEmpty ? c.code : c.name}')
-                    : '${c.code} - ${c.name}',
+                cardTitle,
                 style: const TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.w800,
@@ -734,7 +742,7 @@ class _BoxQrScanBarState extends State<BoxQrScanBar> {
             isItem && parsedLabelId.isNotEmpty
                 ? 'Item label $parsedLabelId is not in your collection yet.'
                 : (parsedNum != null
-                    ? 'Label #$parsedNum is not set up in your collection yet.'
+                    ? 'Label $parsedNum is not set up in your collection yet.'
                     : 'No item or box matched "${_lastQueriedRaw ?? ""}" in your collection.'),
             style: const TextStyle(fontSize: 15, color: _ink),
           ),

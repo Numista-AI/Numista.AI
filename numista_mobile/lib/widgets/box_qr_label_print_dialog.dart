@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import '../models/inventory_container_model.dart';
@@ -11,6 +13,7 @@ class BoxQrLabelPrintDialog extends StatefulWidget {
   final InventoryContainer? initialSingleContainer;
   final int defaultStartNumber;
   final ValueChanged<List<InventoryContainer>>? onContainersUpdated;
+  final Future<void> Function(Uint8List bytes, String filename)? onPrintPdfForTest;
 
   const BoxQrLabelPrintDialog({
     super.key,
@@ -19,6 +22,7 @@ class BoxQrLabelPrintDialog extends StatefulWidget {
     this.initialSingleContainer,
     this.defaultStartNumber = 1,
     this.onContainersUpdated,
+    this.onPrintPdfForTest,
   });
 
   @override
@@ -30,6 +34,7 @@ class _BoxQrLabelPrintDialogState extends State<BoxQrLabelPrintDialog> {
 
   late final TextEditingController _startCtrl;
   late final TextEditingController _endCtrl;
+  late List<InventoryContainer> _knownContainers;
   bool _isRange = false;
   bool _showRoman = false; // OFF by default per spec
   bool _busy = false;
@@ -42,8 +47,30 @@ class _BoxQrLabelPrintDialogState extends State<BoxQrLabelPrintDialog> {
     final initNum = widget.initialSingleContainer?.boxNumber ?? widget.defaultStartNumber;
     _startCtrl = TextEditingController(text: '$initNum');
     _endCtrl = TextEditingController(text: '$initNum');
+    _knownContainers = List<InventoryContainer>.from(widget.existingContainers);
     _isRange = false;
     _loadPrefs();
+  }
+
+  @override
+  void didUpdateWidget(covariant BoxQrLabelPrintDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.existingContainers, widget.existingContainers)) {
+      final merged = List<InventoryContainer>.from(_knownContainers);
+      for (final incoming in widget.existingContainers) {
+        final idx = merged.indexWhere(
+          (e) =>
+              e.id == incoming.id ||
+              (incoming.boxNumber != null && e.boxNumber == incoming.boxNumber),
+        );
+        if (idx >= 0) {
+          merged[idx] = incoming;
+        } else {
+          merged.add(incoming);
+        }
+      }
+      _knownContainers = merged;
+    }
   }
 
   Future<void> _loadPrefs() async {
@@ -83,18 +110,23 @@ class _BoxQrLabelPrintDialogState extends State<BoxQrLabelPrintDialog> {
       final batch = await widget.service.createOrFetchNumberedLabels(
         startNumber: start,
         endNumber: end,
-        existingContainers: widget.existingContainers,
+        existingContainers: _knownContainers,
       );
 
-      final updatedList = List<InventoryContainer>.from(widget.existingContainers);
+      final updatedList = List<InventoryContainer>.from(_knownContainers);
       for (final c in batch.containers) {
-        final idx = updatedList.indexWhere((e) => e.id == c.id);
+        final idx = updatedList.indexWhere(
+          (e) =>
+              e.id == c.id ||
+              (c.boxNumber != null && e.boxNumber == c.boxNumber),
+        );
         if (idx >= 0) {
           updatedList[idx] = c;
         } else {
           updatedList.add(c);
         }
       }
+      _knownContainers = updatedList;
       widget.onContainersUpdated?.call(updatedList);
 
       final pdfBytes = await BoxQrLabelPdfService.buildTwoUpPdfFromContainers(
@@ -105,10 +137,14 @@ class _BoxQrLabelPrintDialogState extends State<BoxQrLabelPrintDialog> {
       final filename = start == end
           ? 'box_qr_label_$start.pdf'
           : 'box_qr_labels_${start}_to_$end.pdf';
-      await BoxQrLabelPdfService.printPdf(
-        bytes: pdfBytes,
-        filename: filename,
-      );
+      if (widget.onPrintPdfForTest != null) {
+        await widget.onPrintPdfForTest!(pdfBytes, filename);
+      } else {
+        await BoxQrLabelPdfService.printPdf(
+          bytes: pdfBytes,
+          filename: filename,
+        );
+      }
 
       if (mounted) {
         setState(() {
@@ -234,7 +270,7 @@ class _BoxQrLabelPrintDialogState extends State<BoxQrLabelPrintDialog> {
                 ),
                 subtitle: Text(
                   romanPreview.isNotEmpty
-                      ? 'Preview: $start ($romanPreview) — outside QR'
+                      ? 'Preview: $start ($romanPreview) - outside QR'
                       : 'Off by default (supports 1 to 3999)',
                   style: const TextStyle(fontSize: 13),
                 ),

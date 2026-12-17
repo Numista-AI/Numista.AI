@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -8,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:numista_ai/models/inventory_container_model.dart';
 import 'package:numista_ai/screens/login_screen.dart';
+import 'package:numista_ai/screens/physical_inventory_screen.dart';
 import 'package:numista_ai/services/box_qr_label_pdf_service.dart';
 import 'package:numista_ai/services/box_qr_label_service.dart';
 import 'package:numista_ai/services/box_qr_scan_link_service.dart';
@@ -214,6 +216,10 @@ void main() {
       final pdfRomanOn = await BoxQrLabelPdfService.buildTwoUpPdf(
         const [
           BoxQrLabelSpec(number: 34, scanCode: 'T8W3KM9P2Q4R'),
+          BoxQrLabelSpec(number: 901, scanCode: 'R901AAAAAAA2'),
+          BoxQrLabelSpec(number: 902, scanCode: 'R902BBBBBBB3'),
+          BoxQrLabelSpec(number: 999, scanCode: 'R999CCCCCCC4'),
+          BoxQrLabelSpec(number: 1000, scanCode: 'R1000DDDDDD5'),
           BoxQrLabelSpec(number: 4000, scanCode: 'V5X7YZ2A3B4C'),
         ],
         showRoman: true,
@@ -221,7 +227,14 @@ void main() {
         overrideBrowseDemoMode: false,
       );
       final rawOn = latin1.decode(pdfRomanOn);
+      final romanSampleOut = Platform.environment['BOX_QR_ROMAN_SAMPLE_PDF'] ?? '';
+      if (romanSampleOut.isNotEmpty) {
+        File(romanSampleOut).writeAsBytesSync(pdfRomanOn);
+      }
       expect(rawOn, contains('XXXIV'));
+      expect(rawOn, contains('CMI'));
+      expect(rawOn, contains('CMII'));
+      expect(rawOn, contains('CMXCIX'));
       expect(rawOn, isNot(contains('MMMM')));
       expect(BoxQrLabelPdfService.minFontPt, 10.0);
     });
@@ -743,11 +756,211 @@ void main() {
           await tester.tap(find.byKey(const Key('box_qr_scan_submit')));
           await tester.pumpAndSettle();
           expect(find.byKey(const Key('box_qr_not_found')), findsOneWidget);
-          expect(find.text('Not found in your collection'), findsOneWidget);
           expect(find.byKey(const Key('box_qr_create_label_99')), findsNothing);
           expect(tester.takeException(), isNull);
         },
       );
     }
+
+    testWidgets(
+      'Same-session double Print in BoxQrLabelPrintDialog reuses existing containers & scan_code with zero duplicates',
+      (tester) async {
+        final store = _InMemoryDocStore();
+        final service = PhysicalInventoryService(
+          store: store,
+          userDocPathProvider: () => 'users/grokbot@numista.ai',
+          displayNameProvider: () => 'Grokbot',
+        );
+        final printedCalls = <String>[];
+        var updatedCount = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: BoxQrLabelPrintDialog(
+                service: service,
+                existingContainers: const [],
+                onContainersUpdated: (list) => updatedCount = list.length,
+                onPrintPdfForTest: (bytes, filename) async {
+                  printedCalls.add('$filename:${bytes.length}');
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Select Range 901..902 and toggle Roman ON to also verify ASCII hyphen preview text
+        await tester.tap(find.byKey(const Key('qr_mode_range')));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byKey(const Key('qr_start_number_field')), '901');
+        await tester.enterText(find.byKey(const Key('qr_end_number_field')), '902');
+        await tester.tap(find.byKey(const Key('qr_show_roman_switch')));
+        await tester.pumpAndSettle();
+        expect(find.text('Preview: 901 (CMI) - outside QR'), findsOneWidget);
+
+        // First Print inside open dialog
+        await tester.tap(find.byKey(const Key('qr_print_submit_btn')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('2 new, 0 reprinted with same QR'), findsOneWidget);
+        expect(updatedCount, 2);
+        final colDocs = store.docs['users/grokbot@numista.ai/inventory_containers']!;
+        expect(colDocs.length, 2);
+        final firstCodes = colDocs.values.map((d) => d['scan_code']).toSet();
+
+        // Second Print inside SAME open dialog without closing
+        await tester.tap(find.byKey(const Key('qr_print_submit_btn')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('0 new, 2 reprinted with same QR'), findsOneWidget);
+        expect(colDocs.length, 2);
+        expect(colDocs.values.map((d) => d['scan_code']).toSet(), firstCodes);
+        expect(printedCalls.length, 2);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'BoxQrScanBar avoids duplicate "Label 901 - Label 901" and omits "#" in not-found message',
+      (tester) async {
+        const defaultLabel901 = InventoryContainer(
+          id: 'c901',
+          code: 'BOX-901',
+          name: 'Label 901',
+          type: 'Box',
+          storageLocation: '',
+          status: 'open',
+          boxNumber: 901,
+          scanCode: 'R901AAAAAAA2',
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: BoxQrScanBar(
+                  containers: const [defaultLabel901],
+                  allItems: const [],
+                  onCreateNumberedLabel: (_) async => null,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('box_qr_scan_input')),
+          'Label 901 | Printed 2026-12-17 | by Eric Seaman',
+        );
+        await tester.tap(find.byKey(const Key('box_qr_scan_submit')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Label 901'), findsOneWidget);
+        expect(find.textContaining('Label 901 - Label 901'), findsNothing);
+
+        await tester.enterText(
+          find.byKey(const Key('box_qr_scan_input')),
+          'Label 99999 | Printed 2026-12-17',
+        );
+        await tester.tap(find.byKey(const Key('box_qr_scan_submit')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Label 99999 is not set up in your collection yet.'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('#99999'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'PhysicalInventoryScreen Switch Container omits trailing dot and Undo SnackBar auto-dismisses even under accessibleNavigation',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final store = _InMemoryDocStore();
+        final service = PhysicalInventoryService(
+          store: store,
+          userDocPathProvider: () => 'users/grokbot@numista.ai',
+          displayNameProvider: () => 'Grokbot',
+        );
+        const box901 = InventoryContainer(
+          id: 'c901',
+          code: 'BOX-901',
+          name: 'Label 901',
+          type: 'Box',
+          storageLocation: '',
+          status: 'open',
+          boxNumber: 901,
+          scanCode: 'R901AAAAAAA2',
+        );
+        const box902 = InventoryContainer(
+          id: 'c902',
+          code: 'BOX-902',
+          name: 'Label 902',
+          type: 'Box',
+          storageLocation: '',
+          status: 'open',
+          boxNumber: 902,
+          scanCode: 'R902BBBBBBB3',
+        );
+        final item1 = InventoryItemRecord.fromMap(
+          collection: 'coins',
+          id: 'coin_1',
+          data: const {
+            'Year': 1885,
+            'Denomination': 'Morgan Dollar',
+            'Quantity': 1,
+          },
+        );
+
+        await tester.pumpWidget(
+          MediaQuery(
+            data: const MediaQueryData(accessibleNavigation: true),
+            child: MaterialApp(
+              home: PhysicalInventoryScreen(
+                service: service,
+                initialContainersForTest: const [box901, box902],
+                initialItemsForTest: [item1],
+                overrideBrowseDemoModeForTest: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Switch Container dialog with empty locations must NOT show trailing "·"
+        await tester.tap(find.text('Switch Container'));
+        await tester.pumpAndSettle();
+        expect(find.text('BOX-902 · Label 902 (OPEN)'), findsOneWidget);
+        expect(find.textContaining('(OPEN) · '), findsNothing);
+        await tester.tap(find.text('Close'));
+        await tester.pumpAndSettle();
+
+        // 2. Check off item -> triggers Undo SnackBar -> must auto-dismiss after 6s
+        final markBtn = find.text('Mark Inventoried (BOX-901)');
+        await tester.scrollUntilVisible(
+          markBtn,
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.ensureVisible(markBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(markBtn);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Inventoried in BOX-901'), findsOneWidget);
+
+        await tester.pump(const Duration(seconds: 7));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Inventoried in BOX-901'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

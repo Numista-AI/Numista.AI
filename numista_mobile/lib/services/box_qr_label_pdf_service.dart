@@ -74,8 +74,9 @@ class BoxQrLabelPdfService {
   static double _numberFontSize(int number, {required bool showRoman}) {
     final len = number.toString().length;
     if (showRoman) {
-      if (len <= 3) return 18.0;
-      return 16.0;
+      if (len <= 3) return 15.0;
+      if (len == 4) return 13.5;
+      return 12.0;
     }
     if (len <= 3) return 22.0;
     if (len == 4) return 18.0;
@@ -188,10 +189,10 @@ class BoxQrLabelPdfService {
         showRoman ? sanitizePdfAscii(BoxQrLabelService.toRoman(spec.number)) : '';
     final hasRoman = roman.isNotEmpty;
     final numPt = _numberFontSize(spec.number, showRoman: hasRoman);
-    final qrSize = hasRoman ? 48.0 : 54.0;
+    final qrSize = hasRoman ? 44.0 : 54.0;
 
     return pw.Padding(
-      padding: const pw.EdgeInsets.fromLTRB(4, 3, 4, 3),
+      padding: const pw.EdgeInsets.fromLTRB(4, 2, 4, 2),
       child: pw.Column(
         mainAxisAlignment: pw.MainAxisAlignment.center,
         crossAxisAlignment: pw.CrossAxisAlignment.center,
@@ -208,7 +209,7 @@ class BoxQrLabelPdfService {
           ),
           if (hasRoman)
             pw.Padding(
-              padding: const pw.EdgeInsets.only(top: 1, bottom: 2),
+              padding: const pw.EdgeInsets.only(top: 0.5, bottom: 1.5),
               child: pw.Text(
                 roman,
                 maxLines: 1,

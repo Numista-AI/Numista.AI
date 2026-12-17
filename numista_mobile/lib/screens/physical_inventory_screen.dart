@@ -126,6 +126,7 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _coinsSub;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _currencySub;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _worldSub;
+  Timer? _snackDismissTimer;
 
   @override
   void initState() {
@@ -198,10 +199,40 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
 
   @override
   void dispose() {
+    _snackDismissTimer?.cancel();
     _cancelSubscriptions();
     _searchCtrl.dispose();
     _searchFocusNode.dispose();
     super.dispose();
+  }
+
+  /// Shows an Undo SnackBar that always auto-dismisses after [duration] even
+  /// when Flutter semantics/accessibleNavigation is active (which otherwise
+  /// pins action SnackBars open indefinitely).
+  void _showAutoDismissUndoSnackBar({
+    required String message,
+    required String actionLabel,
+    required VoidCallback onUndo,
+    Duration duration = const Duration(seconds: 6),
+  }) {
+    _snackDismissTimer?.cancel();
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    final controller = messenger.showSnackBar(
+      SnackBar(
+        duration: duration,
+        persist: false,
+        showCloseIcon: true,
+        content: Text(message, style: const TextStyle(fontSize: 18)),
+        action: SnackBarAction(label: actionLabel, onPressed: onUndo),
+      ),
+    );
+    _snackDismissTimer = Timer(duration, () {
+      if (mounted) {
+        controller.close();
+      }
+    });
+    controller.closed.whenComplete(() => _snackDismissTimer?.cancel());
   }
 
   void _cancelSubscriptions() {
@@ -450,36 +481,31 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
       _refocusSearch();
 
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(
-              'Inventoried in ${container.code} (${container.storageLocation})',
-              style: const TextStyle(fontSize: 18),
+      final locSuffix = container.storageLocation.trim().isNotEmpty
+          ? ' (${container.storageLocation.trim()})'
+          : '';
+      _showAutoDismissUndoSnackBar(
+        message: 'Inventoried in ${container.code}$locSuffix',
+        actionLabel: 'UNDO',
+        onUndo: () async {
+          await _service.undoItemCheckOff(snap);
+          final reverted = Map<String, dynamic>.from(nextData)
+            ..['Storage Location'] = snap.priorStorageLocation
+            ..['prior_storage_location'] = snap.priorSavedStorageLocation
+            ..['inventoried'] = snap.priorInventoried
+            ..['inventoried_qty'] = snap.priorInventoriedQty
+            ..['container_id'] = snap.priorContainerId
+            ..['container_code'] = snap.priorContainerCode;
+          _updateLocalItem(
+            InventoryItemRecord.fromMap(
+              collection: item.collection,
+              id: item.id,
+              data: reverted,
             ),
-            action: SnackBarAction(
-              label: 'UNDO',
-              onPressed: () async {
-                await _service.undoItemCheckOff(snap);
-                final reverted = Map<String, dynamic>.from(nextData)
-                  ..['Storage Location'] = snap.priorStorageLocation
-                  ..['prior_storage_location'] = snap.priorSavedStorageLocation
-                  ..['inventoried'] = snap.priorInventoried
-                  ..['inventoried_qty'] = snap.priorInventoriedQty
-                  ..['container_id'] = snap.priorContainerId
-                  ..['container_code'] = snap.priorContainerCode;
-                _updateLocalItem(
-                  InventoryItemRecord.fromMap(
-                    collection: item.collection,
-                    id: item.id,
-                    data: reverted,
-                  ),
-                );
-              },
-            ),
-          ),
-        );
+          );
+          if (mounted) setState(_recomputeFiltered);
+        },
+      );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -610,49 +636,39 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
         _selectedItemIds.clear();
         _recomputeFiltered();
       });
-      ScaffoldMessenger.of(context)
-        ..clearSnackBars()
-        ..showSnackBar(
-          SnackBar(
-            duration: const Duration(seconds: 10),
-            content: Text(
-              'Added ${res.updatedCount} items to ${boxTarget.code} (${boxTarget.name}).',
-              style: const TextStyle(fontSize: 18),
-            ),
-            action: SnackBarAction(
-              label: 'Undo',
-              onPressed: () async {
-                await _service.undoBulkAddToContainer(res.undoSnapshots);
-                if (!mounted) return;
-                setState(() {
-                  for (final snap in res.undoSnapshots) {
-                    final existing = _allActiveItems.firstWhere(
-                      (i) =>
-                          i.collection == snap.collection &&
-                          i.id == snap.docId,
-                      orElse: () => selected.first,
-                    );
-                    final reverted = Map<String, dynamic>.from(existing.data)
-                      ..['Storage Location'] = snap.priorStorageLocation
-                      ..['prior_storage_location'] = snap.priorSavedStorageLocation
-                      ..['inventoried'] = snap.priorInventoried
-                      ..['inventoried_qty'] = snap.priorInventoriedQty
-                      ..['container_id'] = snap.priorContainerId
-                      ..['container_code'] = snap.priorContainerCode;
-                    _updateLocalItem(
-                      InventoryItemRecord.fromMap(
-                        collection: existing.collection,
-                        id: existing.id,
-                        data: reverted,
-                      ),
-                    );
-                  }
-                  _recomputeFiltered();
-                });
-              },
-            ),
-          ),
-        );
+      _showAutoDismissUndoSnackBar(
+        message:
+            'Added ${res.updatedCount} items to ${boxTarget.code} (${boxTarget.name}).',
+        actionLabel: 'Undo',
+        onUndo: () async {
+          await _service.undoBulkAddToContainer(res.undoSnapshots);
+          if (!mounted) return;
+          setState(() {
+            for (final snap in res.undoSnapshots) {
+              final existing = _allActiveItems.firstWhere(
+                (i) =>
+                    i.collection == snap.collection && i.id == snap.docId,
+                orElse: () => selected.first,
+              );
+              final reverted = Map<String, dynamic>.from(existing.data)
+                ..['Storage Location'] = snap.priorStorageLocation
+                ..['prior_storage_location'] = snap.priorSavedStorageLocation
+                ..['inventoried'] = snap.priorInventoried
+                ..['inventoried_qty'] = snap.priorInventoriedQty
+                ..['container_id'] = snap.priorContainerId
+                ..['container_code'] = snap.priorContainerCode;
+              _updateLocalItem(
+                InventoryItemRecord.fromMap(
+                  collection: existing.collection,
+                  id: existing.id,
+                  data: reverted,
+                ),
+              );
+            }
+            _recomputeFiltered();
+          });
+        },
+      );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1086,7 +1102,12 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                                       : _primaryBtnStyle,
                                   onPressed: () => Navigator.of(ctx).pop(c),
                                   child: Text(
-                                    '${c.code} · ${c.name} ($statusLbl) · ${c.storageLocation}',
+                                    [
+                                      c.code,
+                                      '${c.name} ($statusLbl)',
+                                      if (c.storageLocation.trim().isNotEmpty)
+                                        c.storageLocation.trim(),
+                                    ].join(' · '),
                                   ),
                                 ),
                               ),
@@ -1344,25 +1365,16 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
 
     if (added != null && mounted) {
       _refocusSearch();
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(
-              'Quick-Added "${added.label}" to ${activeContainer.code}',
-              style: const TextStyle(fontSize: 18),
-            ),
-            action: SnackBarAction(
-              label: 'UNDO',
-              onPressed: () async {
-                await _service.voidQuickAddedItem(
-                  collection: added.collection,
-                  docId: added.docId,
-                );
-              },
-            ),
-          ),
-        );
+      _showAutoDismissUndoSnackBar(
+        message: 'Quick-Added "${added.label}" to ${activeContainer.code}',
+        actionLabel: 'UNDO',
+        onUndo: () async {
+          await _service.voidQuickAddedItem(
+            collection: added.collection,
+            docId: added.docId,
+          );
+        },
+      );
     }
   }
 
@@ -2713,7 +2725,14 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
                                         ),
                                       ),
                                       Text(
-                                        '${c.type} · ${c.storageLocation} · ${c.isSealed ? "SEALED (${c.sealSerial ?? ""})" : "OPEN"}',
+                                        [
+                                          c.type,
+                                          if (c.storageLocation.trim().isNotEmpty)
+                                            c.storageLocation.trim(),
+                                          c.isSealed
+                                              ? 'SEALED (${c.sealSerial ?? ""})'
+                                              : 'OPEN',
+                                        ].join(' · '),
                                         style: const TextStyle(
                                           fontSize: 18,
                                           color: _mutedInk,
