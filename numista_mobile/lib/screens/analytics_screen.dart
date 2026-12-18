@@ -42,14 +42,14 @@ class AnalyticsScreen extends StatefulWidget {
 
     for (var i = 0; i < coinsDocs.length; i++) {
       final data = coinsDocs[i];
-      if (isInactiveCollectionItem(data)) continue;
+      if (isExcludedFromActiveCollection(data)) continue;
       final id = (data['id'] ?? 'coin_$i').toString();
       result.add(CoinModel.fromMap(data, id));
     }
 
     for (var i = 0; i < currencyDocs.length; i++) {
       final data = currencyDocs[i];
-      if (isInactiveCollectionItem(data)) continue;
+      if (isExcludedFromActiveCollection(data)) continue;
       final id = (data['id'] ?? 'currency_$i').toString();
       final normalized = <String, dynamic>{
         ...data,
@@ -65,7 +65,7 @@ class AnalyticsScreen extends StatefulWidget {
 
     for (var i = 0; i < worldDocs.length; i++) {
       final data = worldDocs[i];
-      if (isInactiveCollectionItem(data)) continue;
+      if (isExcludedFromActiveCollection(data)) continue;
       final id = (data['id'] ?? 'world_$i').toString();
       final normalized = <String, dynamic>{
         ...data,

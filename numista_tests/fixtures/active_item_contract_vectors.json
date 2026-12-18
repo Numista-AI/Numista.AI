@@ -1,0 +1,135 @@
+{
+  "schema_version": "1.0",
+  "contract": "KMA3-CANONICAL-ACTIVE-ITEM-FILTER",
+  "note": "100% synthetic test vectors (zero PII, zero real customer IDs) shared identically by Flutter and pytest.",
+  "expected_active_coins": 4,
+  "expected_active_total": 6,
+  "vectors": [
+    {
+      "name": "standard_active_coin",
+      "collection": "coins",
+      "doc": {"id": "syn_coin_01", "Year": "1921", "Denomination": "Dollar", "status": "active", "item_type": "coin"},
+      "expected_inactive": false,
+      "expected_excluded": false
+    },
+    {
+      "name": "active_proof_set",
+      "collection": "coins",
+      "doc": {"id": "syn_set_01", "Year": "2026", "Denomination": "Set", "is_set": true, "item_type": "set"},
+      "expected_inactive": false,
+      "expected_excluded": false
+    },
+    {
+      "name": "child_coin_with_parent_set_id",
+      "collection": "coins",
+      "doc": {"id": "syn_child_01", "Year": "2026", "Denomination": "Dime", "parent_set_id": "syn_set_01"},
+      "expected_inactive": false,
+      "expected_excluded": false
+    },
+    {
+      "name": "transfer_pending_stays_active_per_r3",
+      "collection": "coins",
+      "doc": {"id": "syn_pending_01", "Year": "1881", "Denomination": "Dollar", "transferStatus": "pending"},
+      "expected_inactive": false,
+      "expected_excluded": false
+    },
+    {
+      "name": "active_currency_doc",
+      "collection": "currency",
+      "doc": {"id": "syn_curr_01", "Year": "1935", "Denomination": "$1 Silver Certificate"},
+      "expected_inactive": false,
+      "expected_excluded": false
+    },
+    {
+      "name": "active_world_item_doc",
+      "collection": "world_items",
+      "doc": {"id": "syn_world_01", "Country": "World", "Title": "Silver Medal", "item_type": "medal"},
+      "expected_inactive": false,
+      "expected_excluded": false
+    },
+    {
+      "name": "status_sold",
+      "collection": "coins",
+      "doc": {"id": "syn_sold_01", "Year": "1922", "status": "sold"},
+      "expected_inactive": true,
+      "expected_excluded": true
+    },
+    {
+      "name": "status_sold_padded_mixed_case",
+      "collection": "coins",
+      "doc": {"id": "syn_sold_02", "Year": "1923", "status": " SOLD "},
+      "expected_inactive": true,
+      "expected_excluded": true
+    },
+    {
+      "name": "status_voided",
+      "collection": "coins",
+      "doc": {"id": "syn_void_01", "Year": "1899", "status": "voided"},
+      "expected_inactive": true,
+      "expected_excluded": true
+    },
+    {
+      "name": "status_undone",
+      "collection": "coins",
+      "doc": {"id": "syn_undone_01", "Year": "1899", "status": "undone"},
+      "expected_inactive": true,
+      "expected_excluded": true
+    },
+    {
+      "name": "flag_voided_true",
+      "collection": "coins",
+      "doc": {"id": "syn_void_02", "Year": "1898", "voided": true},
+      "expected_inactive": true,
+      "expected_excluded": true
+    },
+    {
+      "name": "flag_is_voided_true",
+      "collection": "coins",
+      "doc": {"id": "syn_void_03", "Year": "1897", "is_voided": true},
+      "expected_inactive": true,
+      "expected_excluded": true
+    },
+    {
+      "name": "flag_undone_true",
+      "collection": "coins",
+      "doc": {"id": "syn_undone_02", "Year": "1896", "undone": true},
+      "expected_inactive": true,
+      "expected_excluded": true
+    },
+    {
+      "name": "transfer_transferred",
+      "collection": "coins",
+      "doc": {"id": "syn_tr_01", "Year": "1904", "transferStatus": "transferred"},
+      "expected_inactive": true,
+      "expected_excluded": true
+    },
+    {
+      "name": "transfer_transferred_padded_mixed",
+      "collection": "coins",
+      "doc": {"id": "syn_tr_02", "Year": "1905", "transferStatus": " Transferred "},
+      "expected_inactive": true,
+      "expected_excluded": true
+    },
+    {
+      "name": "flag_is_supply_true",
+      "collection": "coins",
+      "doc": {"id": "syn_sup_01", "Denomination": "Tube", "is_supply": true},
+      "expected_inactive": false,
+      "expected_excluded": true
+    },
+    {
+      "name": "item_type_supply",
+      "collection": "coins",
+      "doc": {"id": "syn_sup_02", "Denomination": "Coin Album", "item_type": "supply", "transferStatus": "none"},
+      "expected_inactive": false,
+      "expected_excluded": true
+    },
+    {
+      "name": "legacy_Item_Type_Supply",
+      "collection": "world_items",
+      "doc": {"id": "syn_sup_03", "Title": "2x2 Flips Box", "Item Type": "Supply"},
+      "expected_inactive": false,
+      "expected_excluded": true
+    }
+  ]
+}

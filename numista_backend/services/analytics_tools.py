@@ -10,6 +10,7 @@ in-request `vault_snapshot`.
 import math
 import re
 from typing import Any, Dict, List, Optional, Tuple
+from services.item_state import is_excluded_from_active_collection
 
 
 DEFAULT_LIQUIDATION_FEE_PCT = 0.13
@@ -165,8 +166,7 @@ def build_vault_snapshot(
 
     snapshot: List[Dict[str, Any]] = []
     for doc_id, d in raw_docs:
-        item_type = str(d.get("item_type") or "").strip().lower()
-        if d.get("is_supply") is True or item_type == "supply":
+        if is_excluded_from_active_collection(d):
             continue
 
         is_set = bool(d.get("isSet") is True or d.get("is_set") is True)

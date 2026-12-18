@@ -1978,7 +1978,7 @@ class _MyCollectionScreenState extends State<MyCollectionScreen> {
                         final coinsDocs = _cachedCoinsDocs.isNotEmpty ? _cachedCoinsDocs : (coinsSnap.data?.docs ?? []);
                         final currencyDocs = currencySnap.data?.docs ?? [];
                         final worldDocs = (worldSnap.data ?? [])
-                            .where((item) => !isInactiveCollectionItem(item.toFirestore()))
+                            .where((item) => !isExcludedFromActiveCollection(item.toFirestore()))
                             .toList();
                         final countsReady = collectionCountsReady(
                           authResolved: usingTestDocs ||

@@ -296,10 +296,7 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
       final parsed = <InventoryItemRecord>[];
       for (final d in snap.docs) {
         final data = d.data();
-        if (isVoidedItem(data)) continue;
-        final itemType =
-            (data['item_type'] ?? data['Item Type'] ?? '').toString().toLowerCase().trim();
-        if (data['is_supply'] == true || itemType == 'supply') continue;
+        if (isVoidedItem(data) || isTransferredItem(data) || isSupplyItem(data)) continue;
         parsed.add(
           InventoryItemRecord.fromMap(collection: 'coins', id: d.id, data: data),
         );
@@ -315,6 +312,12 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
     _currencySub =
         db.collection(AuthService.currencyPath).snapshots().listen((snap) {
       final parsed = snap.docs
+          .where((d) {
+            final data = d.data();
+            return !isVoidedItem(data) &&
+                !isTransferredItem(data) &&
+                !isSupplyItem(data);
+          })
           .map((d) => InventoryItemRecord.fromMap(
                 collection: 'currency',
                 id: d.id,
@@ -332,6 +335,12 @@ class _PhysicalInventoryScreenState extends State<PhysicalInventoryScreen> {
     _worldSub =
         db.collection(AuthService.worldItemsPath).snapshots().listen((snap) {
       final parsed = snap.docs
+          .where((d) {
+            final data = d.data();
+            return !isVoidedItem(data) &&
+                !isTransferredItem(data) &&
+                !isSupplyItem(data);
+          })
           .map((d) => InventoryItemRecord.fromMap(
                 collection: 'world_items',
                 id: d.id,

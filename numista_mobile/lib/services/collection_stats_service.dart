@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'auth_service.dart';
 import 'guest_seed_service.dart';
 import 'set_expansion_helper.dart';
+import '../utils/sold_item.dart' as item_filter;
 import '../utils/sold_item.dart';
 
 class OwnedItemPrice {
@@ -82,16 +83,15 @@ class CollectionStatsService {
   /// Non-destructive read fallback: classifies whether a doc in users/{uid}/coins
   /// belongs to coin counts/melt math vs legacy misfiled currency/world_items (AI-3 / AI-4).
   static bool isOwnedCoinOrSetDoc(Map<String, dynamic> d) {
-    if (isInactiveCollectionItem(d)) return false;
+    if (isExcludedFromActiveCollection(d)) return false;
     final itemType = (d['item_type'] ?? d['Item Type'] ?? '').toString().toLowerCase().trim();
-    if (d['is_supply'] == true || itemType == 'supply') return false;
     if (nonCoinItemTypes.contains(itemType)) return false;
     return true;
   }
 
   /// Single deterministic counting contract shared by CollectionStatsService,
-  /// MyCollectionScreen, and HomeDashboard (AI-3 / AI-4).
-  /// - Includes Pending-valuation items and unexpanded sets as 1 lot in [ownedCoinLots].
+  /// MyCollectionScreen, HomeDashboard, EstatePlanningScreen, Analytics, and Settings (KMA3).
+  /// - Excludes sold, voided, undone, transferred, and supplies from [totalOwnedItems].
   /// - Excludes currency & world_items (and legacy fallback docs) from coin counts.
   static ({
     int ownedCoinLots,
@@ -115,11 +115,11 @@ class CollectionStatsService {
     for (int i = 0; i < coinsDocs.length; i++) {
       final d = coinsDocs[i];
       if (isInactiveCollectionItem(d)) continue;
-      final itemType = (d['item_type'] ?? d['Item Type'] ?? '').toString().toLowerCase().trim();
-      if (d['is_supply'] == true || itemType == 'supply') {
+      if (isSupplyItem(d)) {
         supplyCount++;
         continue;
       }
+      final itemType = (d['item_type'] ?? d['Item Type'] ?? '').toString().toLowerCase().trim();
       if (itemType == 'paper_currency') {
         fallbackCurrency++;
         continue;
@@ -135,9 +135,9 @@ class CollectionStatsService {
 
     final expansion = expandCollection(coinOnlyDocs, coinOnlyIds);
     final activeCurrencyCount =
-        currencyDocs.where((d) => !isInactiveCollectionItem(d)).length;
+        currencyDocs.where((d) => !isExcludedFromActiveCollection(d)).length;
     final currencyCount = activeCurrencyCount + fallbackCurrency;
-    final otherItemsCount = worldDocsCount + fallbackWorld + supplyCount;
+    final otherItemsCount = worldDocsCount + fallbackWorld;
     final totalOwnedItems = ownedCoinLots + currencyCount + otherItemsCount;
 
     return (
@@ -151,14 +151,14 @@ class CollectionStatsService {
   }
 
   /// Canonical active item count across coins, currency, and world_items.
-  /// Excludes sold, voided, and undone items via [isInactiveCollectionItem].
+  /// Excludes sold, voided, undone, transferred, and supplies via [isExcludedFromActiveCollection].
   static int countActiveCollectionItems({
     required List<Map<String, dynamic>> coinsDocs,
     List<Map<String, dynamic>> currencyDocs = const [],
     List<Map<String, dynamic>> worldDocs = const [],
   }) {
     final activeWorldCount =
-        worldDocs.where((d) => !isInactiveCollectionItem(d)).length;
+        worldDocs.where((d) => !isExcludedFromActiveCollection(d)).length;
     return computeUnifiedCounts(
       coinsDocs: coinsDocs,
       currencyDocs: currencyDocs,
@@ -275,16 +275,11 @@ class CollectionStatsService {
       (data['item_type'] ?? data['Item Type'] ?? '').toString().toLowerCase().trim();
 
   static bool isTransferredItem(Map<String, dynamic> data) =>
-      (data['transferStatus'] ?? '').toString() == 'transferred';
+      item_filter.isTransferredItem(data);
 
   /// Sold, voided/undone, supply, and transferred items are left out of owned counts and value.
-  static bool isExcludedFromOwnedTotals(Map<String, dynamic> data) {
-    if (isInactiveCollectionItem(data)) return true;
-    if (isTransferredItem(data)) return true;
-    final itemType = itemTypeOf(data);
-    if (data['is_supply'] == true || itemType == 'supply') return true;
-    return false;
-  }
+  static bool isExcludedFromOwnedTotals(Map<String, dynamic> data) =>
+      isExcludedFromActiveCollection(data);
 
   /// Portfolio value of one item. CPG retail if it is above zero, otherwise the
   /// AI estimate, otherwise zero. Face value, cost, melt, and greysheet fields

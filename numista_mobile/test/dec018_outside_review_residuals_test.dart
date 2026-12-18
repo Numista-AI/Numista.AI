@@ -25,11 +25,11 @@ class _FakeDocSnapshot implements QueryDocumentSnapshot<Map<String, dynamic>> {
 
 void main() {
   group('DEC-018 v1.1 Outside-Review Residuals', () {
-    test('R8: MorganChatContextService matches MyCollection 333 total (329 coins, 0 notes, 4 other) on grokbot shape', () async {
+    test('R8/KMA3: MorganChatContextService matches MyCollection 331 total (329 coins, 0 notes, 2 other; supplies excluded) on grokbot shape', () async {
       // Seed exact grokbot@numista.ai shape:
       // 326 regular coins (including Quantity=25 and three Quantity=2 -> +27 units)
       // + 3 set parents with List<String> set_contents
-      // + 2 supplies + 0 currency + 2 world_items = 333 total items (never 353)
+      // + 2 supplies (excluded by KMA3) + 0 currency + 2 world_items = 331 active items
       final coins = <Map<String, dynamic>>[];
       for (int i = 0; i < 322; i++) {
         coins.add({'id': 'c_$i', 'Year': '2024', 'Denomination': 'Quarter', 'Quantity': 1, 'AI Estimated Value': '\$10.00'});
@@ -62,8 +62,9 @@ void main() {
         worldDocsCount: world.length,
       );
       expect(unified.ownedCoinLots, 329);
-      expect(unified.otherItemsCount, 4);
-      expect(unified.totalOwnedItems, 333);
+      expect(unified.supplyCount, 2);
+      expect(unified.otherItemsCount, 2);
+      expect(unified.totalOwnedItems, 331);
 
       MorganChatContextService.invalidate();
       final ctx = await MorganChatContextService.load(
@@ -76,13 +77,14 @@ void main() {
         },
       );
 
-      expect(ctx.totalOwnedItems, 333);
+      expect(ctx.totalOwnedItems, 331);
       expect(ctx.ownedCoinLots, 329);
       expect(ctx.currencyCount, 0);
-      expect(ctx.otherItemsCount, 4);
-      expect(ctx.openingMessage, contains('333 items (329 coins, 0 notes, 4 other)'));
+      expect(ctx.otherItemsCount, 2);
+      expect(ctx.openingMessage, contains('331 items (329 coins, 0 notes, 2 other)'));
+      expect(ctx.openingMessage, isNot(contains('333')));
       expect(ctx.openingMessage, isNot(contains('353')));
-      expect(ctx.systemPrompt, contains('333'));
+      expect(ctx.systemPrompt, contains('331'));
     });
 
     testWidgets('R2/R3: Root defaults to Create Account, /login override stays Sign In, Forgot label toggles Password vs PIN', (tester) async {

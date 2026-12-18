@@ -1074,7 +1074,7 @@ class _CollectionTabState extends State<_CollectionTab> {
           .orderBy('timestamp', descending: true)
           .get();
       final coins = snap.docs
-          .where((d) => !isInactiveCollectionItem(d.data()))
+          .where((d) => !isExcludedFromActiveCollection(d.data()))
           .map((d) => CoinModel.fromFirestore(d))
           .toList();
       if (mounted) setState(() { _coins = coins; _loading = false; });
@@ -1302,7 +1302,7 @@ class _DivisionTabState extends State<_DivisionTab> {
           .orderBy('timestamp', descending: true)
           .get();
       final coins = snap.docs
-          .where((d) => !isInactiveCollectionItem(d.data()))
+          .where((d) => !isExcludedFromActiveCollection(d.data()))
           .map((d) => CoinModel.fromFirestore(d))
           .toList();
       if (mounted) {

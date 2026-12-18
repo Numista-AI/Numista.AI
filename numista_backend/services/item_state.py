@@ -11,7 +11,7 @@ from typing import Any, Dict, Iterable, Iterator
 
 
 def is_sold_item(data: Dict[str, Any]) -> bool:
-    return (data or {}).get("status") == "sold"
+    return str((data or {}).get("status") or "").strip().lower() == "sold"
 
 
 def is_voided_item(data: Dict[str, Any]) -> bool:
@@ -27,13 +27,39 @@ def is_voided_item(data: Dict[str, Any]) -> bool:
     )
 
 
+def is_transferred_item(data: Dict[str, Any]) -> bool:
+    """True only after a transfer completes ('transferred'). 'pending' stays active per R3."""
+    return str((data or {}).get("transferStatus") or "").strip().lower() == "transferred"
+
+
+def is_supply_item(data: Dict[str, Any]) -> bool:
+    """True when a document is collector supplies rather than an owned collectible."""
+    d = data or {}
+    if d.get("is_supply") is True:
+        return True
+    item_type = str(d.get("item_type") or d.get("Item Type") or "").strip().lower()
+    return item_type == "supply"
+
+
 def is_inactive_item(data: Dict[str, Any]) -> bool:
-    """True for Sold, voided, or undone items that are not active owned inventory."""
-    return is_sold_item(data) or is_voided_item(data)
+    """True for Sold, voided, undone, or transferred items that are not active inventory."""
+    return is_sold_item(data) or is_voided_item(data) or is_transferred_item(data)
+
+
+def is_excluded_from_active_collection(data: Dict[str, Any]) -> bool:
+    """Canonical KMA3 exclusion predicate matching Dart isExcludedFromActiveCollection."""
+    return is_inactive_item(data) or is_supply_item(data)
 
 
 def unsold_docs(docs: Iterable[Any]) -> Iterator[Any]:
-    """Filter Firestore snapshots, dropping Sold and voided/undone items."""
+    """Filter Firestore snapshots, dropping Sold, voided, undone, and transferred items."""
     for doc in docs:
         if not is_inactive_item(doc.to_dict() or {}):
+            yield doc
+
+
+def active_collection_docs(docs: Iterable[Any]) -> Iterator[Any]:
+    """Filter Firestore snapshots using the full canonical KMA3 active-collection contract."""
+    for doc in docs:
+        if not is_excluded_from_active_collection(doc.to_dict() or {}):
             yield doc

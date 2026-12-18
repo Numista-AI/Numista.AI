@@ -209,7 +209,13 @@ from routes.morgan_routes import (
     execute_morgan_web_lookup,
 )
 from routes.analytics_routes import analytics_router
-from services.item_state import is_inactive_item, is_sold_item, unsold_docs
+from services.item_state import (
+    active_collection_docs,
+    is_inactive_item,
+    is_sold_item,
+    is_supply_item,
+    unsold_docs,
+)
 from routes.catalog_routes import public_router as catalog_public_router, write_router as catalog_write_router
 from routes.deps import (
     get_current_user,
@@ -10237,9 +10243,15 @@ def collection_count(
         coins_ref = user_doc.collection('coins')
         currency_ref = user_doc.collection('currency')
         world_ref = user_doc.collection('world_items')
-        docs = unsold_docs(coins_ref.stream())   # R3: Sold & voided/undone items are excluded
-        currency_active = list(unsold_docs(currency_ref.stream()))
-        world_active = list(unsold_docs(world_ref.stream()))
+        coins_raw = list(coins_ref.stream())
+        docs = list(active_collection_docs(coins_raw))   # KMA3: Sold, voided, undone, transferred, and supplies excluded
+        excluded_supplies = sum(
+            1
+            for d in coins_raw
+            if not is_inactive_item(d.to_dict() or {}) and is_supply_item(d.to_dict() or {})
+        )
+        currency_active = list(active_collection_docs(currency_ref.stream()))
+        world_active = list(active_collection_docs(world_ref.stream()))
         inventory, stats = expand_collection_inventory(docs)
         counts = count_coins_and_lots(inventory)
         active_items = counts["total_lots"] + len(currency_active) + len(world_active)
@@ -10253,6 +10265,7 @@ def collection_count(
             "currency": len(currency_active),
             "world_items": len(world_active),
             "active_items": active_items,
+            "excluded_supplies": excluded_supplies,
         }
     except HTTPException:
         raise
