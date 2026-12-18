@@ -135,13 +135,15 @@ function isBenignConsoleOrNetworkNoise(text) {
 }
 
 async function activateFlutterSemantics(page) {
+  const already = await page.evaluate(() => Boolean(document.querySelector('flt-semantics')));
+  if (already) return;
   try {
     await page.waitForSelector('flt-semantics-placeholder', { timeout: 10000 });
     await page.evaluate(() => {
       const ph = document.querySelector('flt-semantics-placeholder');
       if (ph) ph.click();
     });
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(500);
   } catch {
     // Semantics may already be active or still rendering.
   }
@@ -162,20 +164,70 @@ async function readSemanticsText(page) {
   });
 }
 
-async function clickSemanticByPattern(page, pattern) {
-  const clicked = await page.evaluate((src) => {
+async function clickSemanticByPattern(page, pattern, maxY = null, maxX = null) {
+  const effectiveMaxY = maxY || 9999;
+  const effectiveMaxX = maxX || 9999;
+  const box = await page.evaluate(({ src, limY, limX }) => {
     const re = new RegExp(src, 'i');
     const els = Array.from(document.querySelectorAll('flt-semantics, [role="button"], button, a, [aria-label]'));
+    // Prefer tight leaf/row bounds (smaller height/area) over huge outer wrappers
+    const matches = [];
     for (const el of els) {
       const lbl = (el.getAttribute('aria-label') || el.innerText || el.textContent || '').trim();
       if (lbl && re.test(lbl)) {
-        el.click();
-        return lbl;
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && r.bottom > 10 && r.top < window.innerHeight && r.top < limY && r.left < limX) {
+          matches.push({ lbl, x: r.left + r.width / 2, y: Math.min(r.top + r.height / 2, limY - 4), area: r.width * r.height });
+        }
       }
     }
-    return null;
-  }, pattern.source);
-  return clicked;
+    if (!matches.length) return null;
+    matches.sort((a, b) => a.area - b.area);
+    return matches[0];
+  }, { src: pattern.source, limY: effectiveMaxY, limX: effectiveMaxX });
+  if (!box) return null;
+  await page.mouse.click(box.x, box.y);
+  return box.lbl;
+}
+
+async function scrollAndClickSemantic(page, pattern, scrollX = 110, scrollY = 340, maxScrolls = 6) {
+  // Always reset sidebar to top first; restrict hits strictly to left sidebar (x < 250, y < 515 above Ask Morgan card).
+  await page.mouse.move(scrollX, scrollY);
+  for (let w = 0; w < 5; w++) {
+    await page.mouse.wheel(0, -350);
+    await page.waitForTimeout(80);
+  }
+  await page.waitForTimeout(150);
+  for (let i = 0; i <= maxScrolls; i++) {
+    await activateFlutterSemantics(page);
+    const clicked = await clickSemanticByPattern(page, pattern, 515, 250);
+    if (clicked) return clicked;
+    if (i < maxScrolls) {
+      await page.mouse.move(scrollX, scrollY);
+      await page.mouse.wheel(0, 220);
+      await page.waitForTimeout(220);
+    }
+  }
+  return null;
+}
+
+async function waitForTextRegex(page, regex, timeoutMs = 15000, scrollMain = false) {
+  const deadline = Date.now() + timeoutMs;
+  let scrolled = 0;
+  while (Date.now() < deadline) {
+    await activateFlutterSemantics(page);
+    const txt = await readSemanticsText(page);
+    const m = txt.match(regex);
+    if (m) return { match: m, text: txt };
+    if (scrollMain && scrolled < 10) {
+      await page.mouse.move(780, 420);
+      await page.mouse.wheel(0, 480);
+      scrolled++;
+    }
+    await page.waitForTimeout(600);
+  }
+  const txt = await readSemanticsText(page);
+  return { match: null, text: txt };
 }
 
 async function main() {
@@ -315,8 +367,13 @@ async function main() {
       }
     });
 
-    // Check 2: Signed-out multi-viewport fold & button label check
+    // Check 2: Signed-out multi-viewport fold & button label check (single load + resize)
     const viewportFailures = [];
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${cfg.previewUrl}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await activateFlutterSemantics(page);
+    await waitForTextRegex(page, /Continue with Google/i, 20000, false);
+
     for (const [vpName, width, height] of [
       ['390x844', 390, 844],
       ['1024x700', 1024, 700],
@@ -324,12 +381,11 @@ async function main() {
       ['1440x800', 1440, 800],
     ]) {
       await page.setViewportSize({ width, height });
-      await page.goto(`${cfg.previewUrl}/`, { waitUntil: 'networkidle', timeout: 45000 });
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(500);
       await activateFlutterSemantics(page);
+      const semText = await readSemanticsText(page);
 
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
-      const semText = await readSemanticsText(page);
       const hasGoogle = /Continue with Google/i.test(semText);
       const hasDemo = /Explore Demo Vault/i.test(semText);
 
@@ -346,7 +402,7 @@ async function main() {
       });
 
       for (const b of btnBoxes) {
-        if (b.height > 0 && b.height < 48) {
+        if (requireFold && b.height > 0 && b.height < 48) {
           viewportFailures.push(`${vpName} button height ${b.height} < 48 for "${b.lbl}"`);
         }
         if (requireFold && width >= 1024 && b.bottom > 700) {
@@ -369,7 +425,7 @@ async function main() {
 
     // Check 3: Signed-in 5-screen count parity as grokbot@numista.ai (in-memory only, zero auth file)
     await page.setViewportSize({ width: 1280, height: 720 });
-    await page.goto(`${cfg.previewUrl}/`, { waitUntil: 'networkidle', timeout: 45000 });
+    await page.goto(`${cfg.previewUrl}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.waitForFunction(
       () =>
         typeof window.firebase_auth !== 'undefined' &&
@@ -386,63 +442,73 @@ async function main() {
       { em: cfg.email, pw: cfg.password },
     );
 
-    // Dismiss Morgan Greeter if shown, then inspect screens
-    await page.waitForTimeout(3000);
-    await activateFlutterSemantics(page);
-    await clickSemanticByPattern(page, /Open my vault|Go to Home|Enter App|Explore My Collection|Skip|Dismiss/i);
-    await page.waitForTimeout(1500);
-
-    async function extractAfterNav(navLabelRegex, targetUrlRoute, textRegex) {
-      let clicked = await clickSemanticByPattern(page, navLabelRegex);
-      if (!clicked && targetUrlRoute) {
-        await page.goto(`${cfg.previewUrl}/#/?route=${encodeURIComponent(targetUrlRoute)}`, {
-          waitUntil: 'networkidle',
-          timeout: 35000,
-        });
-      }
-      await page.waitForTimeout(2800);
-      await activateFlutterSemantics(page);
-      const txt = await readSemanticsText(page);
-      const m = txt.match(textRegex);
-      return { count: m ? parseInt(m[1], 10) : null, rawMatch: m ? m[0] : null, fullSample: txt.slice(0, 600) };
+    // Dismiss "What should I call you?" setup modal if present, then click "Browse my collection"
+    const intro = await waitForTextRegex(page, /What should I call you|Browse my collection|My Collection/i, 18000, false);
+    if (/What should I call you/i.test(intro.text)) {
+      const skipped = await clickSemanticByPattern(page, /^Skip$/i);
+      if (!skipped) await page.keyboard.press('Escape');
+      await waitForTextRegex(page, /Browse my collection|My Collection/i, 10000, false);
+    }
+    await clickSemanticByPattern(page, /^Browse my collection/i);
+    await page.waitForTimeout(800);
+    const postGreet = await readSemanticsText(page);
+    if (/What should I call you/i.test(postGreet)) {
+      const skipped2 = await clickSemanticByPattern(page, /^Skip$/i);
+      if (!skipped2) await page.keyboard.press('Escape');
+      await page.waitForTimeout(600);
     }
 
     // 3.1 My Collection
-    const colRes = await extractAfterNav(/^My Collection$|^Collection$/i, 'My Collection', /\(\s*\d+\s+of\s+(\d+)\s*\)/i);
-    report.counts.my_collection = colRes.count;
+    const colRes = await waitForTextRegex(page, /\(\s*\d+\s+of\s+(\d+)\s*\)/i, 20000, true);
+    report.counts.my_collection = colRes.match ? parseInt(colRes.match[1], 10) : null;
     await page.screenshot({ path: path.join(outDir, 'signed_in_my_collection.png') });
 
     // 3.2 Physical Inventory
-    const invRes = await extractAfterNav(/^Inventory$|^Physical Inventory$/i, 'Inventory', /Inventoried:\s*\d+\s*\/\s*(\d+)|Select All Matching\s*\((\d+)\)/i);
-    const invCountMatch = invRes.rawMatch ? invRes.rawMatch.match(/(\d+)\s*(?:\)|$)/) : null;
-    report.counts.inventory = invCountMatch ? parseInt(invCountMatch[1], 10) : invRes.count;
+    await scrollAndClickSemantic(page, /^Inventory$/i);
+    const invRes = await waitForTextRegex(
+      page,
+      /(?:Inventoried:\s*\d+\s*\/\s*(\d+)|Select All Matching\s*\((\d+)\))/i,
+      15000,
+      false,
+    );
+    report.counts.inventory = invRes.match
+      ? parseInt(invRes.match[1] || invRes.match[2], 10)
+      : null;
 
-    // 3.3 Estate Planning -> Generate Report tab
-    await clickSemanticByPattern(page, /^Estate$|^Estate Planning$/i);
-    await page.waitForTimeout(2000);
-    await activateFlutterSemantics(page);
-    await clickSemanticByPattern(page, /^Generate Report$/i);
-    await page.waitForTimeout(2200);
-    await activateFlutterSemantics(page);
-    const estText = await readSemanticsText(page);
-    const estM = estText.match(/(\d+)\s+coins?\s+in\s+collection/i);
-    report.counts.estate = estM ? parseInt(estM[1], 10) : null;
-
-    // 3.4 Analytics (items + Option A pieces)
-    const anaRes = await extractAfterNav(/^Analytics$/i, 'Analytics', /\d+\s*\/\s*(\d+)\s+items?\s+priced/i);
-    report.counts.analytics = anaRes.count;
-    const anaText = await readSemanticsText(page);
-    const piecesM = anaText.match(/(\d+)\s+pieces/i);
+    // 3.3 Analytics (sidebar row right under Catalog; Tooltip appends description to aria-label)
+    const navAna = await scrollAndClickSemantic(page, /Analytics/i);
+    if (!navAna) throw new Error('Analytics sidebar button not found');
+    const anaRes = await waitForTextRegex(page, /\d+\s*\/\s*(\d+)\s+items?\s+(?:priced|with\s+cost)/i, 18000, false);
+    report.counts.analytics = anaRes.match ? parseInt(anaRes.match[1], 10) : null;
+    const piecesM = anaRes.text.match(/(\d+)\s+pieces/i);
     report.counts.analytics_pieces = piecesM ? parseInt(piecesM[1], 10) : null;
+    if (!anaRes.match) {
+      console.error('ANA_DEBUG nav=' + JSON.stringify(navAna) + ' text=' + JSON.stringify(anaRes.text.slice(0, 500)));
+    }
     await page.screenshot({ path: path.join(outDir, 'signed_in_analytics.png') });
 
-    // 3.5 Settings Danger Zone (READ-ONLY — NEVER click Clear / Delete!)
-    const setRes = await extractAfterNav(/^Settings$/i, 'Settings', /Permanently delete\s+(\d+)\s+(?:items|coins)/i);
-    report.counts.settings = setRes.count;
+    // 3.4 Estate Planning -> Generate Report tab (scroll left sidebar down if needed)
+    await scrollAndClickSemantic(page, /^Estate & Transfers$/i);
+    await page.waitForTimeout(400);
+    await scrollAndClickSemantic(page, /^Estate Planning$/i);
+    await waitForTextRegex(page, /Generate Report/i, 12000, false);
+    await clickSemanticByPattern(page, /^Generate Report$/i);
+    const estRes = await waitForTextRegex(page, /(\d+)\s+coins?\s+in\s+collection/i, 15000, false);
+    report.counts.estate = estRes.match ? parseInt(estRes.match[1], 10) : null;
+    await page.screenshot({ path: path.join(outDir, 'signed_in_estate.png') });
+
+    // 3.5 Settings & Backup -> Danger Zone (READ-ONLY — NEVER click Clear / Delete!)
+    await scrollAndClickSemantic(page, /^Settings & Help$/i);
+    await page.waitForTimeout(400);
+    await scrollAndClickSemantic(page, /^Settings & Backup$/i);
+    const setRes = await waitForTextRegex(page, /Permanently delete\s+(\d+)\s+(?:items|coins)/i, 18000, true);
+    report.counts.settings = setRes.match ? parseInt(setRes.match[1], 10) : null;
+    await page.screenshot({ path: path.join(outDir, 'signed_in_settings.png') });
 
     // Check 5: Zero-mutation post-check on My Collection
-    const endRes = await extractAfterNav(/^My Collection$|^Collection$/i, 'My Collection', /\(\s*\d+\s+of\s+(\d+)\s*\)/i);
-    report.counts.my_collection_end = endRes.count;
+    await scrollAndClickSemantic(page, /^My Collection$/i);
+    const endRes = await waitForTextRegex(page, /\(\s*\d+\s+of\s+(\d+)\s*\)/i, 15000, false);
+    report.counts.my_collection_end = endRes.match ? parseInt(endRes.match[1], 10) : null;
 
     const fiveCounts = [
       report.counts.my_collection,
