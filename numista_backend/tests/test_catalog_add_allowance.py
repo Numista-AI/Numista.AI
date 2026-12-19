@@ -21,6 +21,12 @@ def _isolate():
     app.dependency_overrides.clear()
 
 
+@pytest.fixture(autouse=True)
+def _catalog_source_firestore(monkeypatch):
+    """FakeDb seeds us_numismatics_catalog; collection-add must stay on the Firestore path."""
+    monkeypatch.setenv("CATALOG_SOURCE", "firestore")
+
+
 def _rec(created_ms, providers=1):
     rec = MagicMock(name="UserRecord")
     rec.user_metadata.creation_timestamp = created_ms

@@ -22,6 +22,12 @@ FIXTURE = os.path.join(os.path.dirname(__file__), "..", "data", "catalog_dev_fix
 with open(FIXTURE, encoding="utf-8") as _f:
     ITEMS = {i["nac_code"]: i for i in json.load(_f)}
 
+
+@pytest.fixture(autouse=True)
+def _catalog_source_firestore(monkeypatch):
+    """This suite seeds FakeDb and must keep the pre-bundled Firestore read path."""
+    monkeypatch.setenv("CATALOG_SOURCE", "firestore")
+
 MORGAN = "NAC1.CN.US.1D.MORGAN.1881.S.BASE.E"
 NOTE = "NAC1.BN.US.SC5.SILV.1899.BEP.BASE.A"
 MEDAL = "NAC1.MD.US.PRES.PRES.1923.P.COOL.W"
