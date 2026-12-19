@@ -109,6 +109,10 @@ class BatchValuationPreview {
   final bool isUnlimited;
   final String? resetsAtUtc;
   final String tier;
+  final double? usdLow;
+  final double? usdHigh;
+  final bool spendBlocked;
+  final String? spendBlockMessage;
 
   const BatchValuationPreview({
     required this.totalEligible,
@@ -121,6 +125,10 @@ class BatchValuationPreview {
     required this.isUnlimited,
     this.resetsAtUtc,
     this.tier = 'free',
+    this.usdLow,
+    this.usdHigh,
+    this.spendBlocked = false,
+    this.spendBlockMessage,
   });
 
   factory BatchValuationPreview.compute({
@@ -732,13 +740,69 @@ class BatchValuationService {
 
   /// DEC-013 Item 3: Read-only pre-start check fetching eligible unvalued items
   /// and the user's current daily allowance via GET /api/valuation/allowance.
+  Future<Map<String, dynamic>> Function(int count)? testSpendPreviewFetcher;
+
   Future<BatchValuationPreview> previewBatch() async {
     final loaded = await _loadPendingTasks();
     final allowance = await fetchAllowance();
-    return BatchValuationPreview.compute(
+    final base = BatchValuationPreview.compute(
       totalEligible: loaded.tasks.length,
       allowance: allowance,
     );
+    final runCount = base.fitsToday > 0 ? base.fitsToday : base.totalEligible;
+    try {
+      final spend = await _fetchSpendPreview(runCount);
+      final allowed = spend['allowed'] == true;
+      final low = (spend['usd_low'] as num?)?.toDouble();
+      final high = (spend['usd_high'] as num?)?.toDouble();
+      return BatchValuationPreview(
+        totalEligible: base.totalEligible,
+        fitsToday: base.fitsToday,
+        remainingForLater: base.remainingForLater,
+        estimatedMinutesToday: base.estimatedMinutesToday,
+        dailyLimit: base.dailyLimit,
+        usedToday: base.usedToday,
+        remainingToday: base.remainingToday,
+        isUnlimited: base.isUnlimited,
+        resetsAtUtc: base.resetsAtUtc,
+        tier: base.tier,
+        usdLow: low,
+        usdHigh: high,
+        spendBlocked: !allowed,
+        spendBlockMessage: spend['message']?.toString(),
+      );
+    } catch (_) {
+      return BatchValuationPreview(
+        totalEligible: base.totalEligible,
+        fitsToday: base.fitsToday,
+        remainingForLater: base.remainingForLater,
+        estimatedMinutesToday: base.estimatedMinutesToday,
+        dailyLimit: base.dailyLimit,
+        usedToday: base.usedToday,
+        remainingToday: base.remainingToday,
+        isUnlimited: base.isUnlimited,
+        resetsAtUtc: base.resetsAtUtc,
+        tier: base.tier,
+        spendBlocked: true,
+        spendBlockMessage:
+            'This estimate would pass the daily AI spend cap. A founder override is required before this run can start.',
+      );
+    }
+  }
+
+  Future<Map<String, dynamic>> _fetchSpendPreview(int count) async {
+    if (testSpendPreviewFetcher != null) {
+      return testSpendPreviewFetcher!(count);
+    }
+    final response = await HttpAuthClient.get(
+      Uri.parse('$kApiBaseUrl/api/valuation/spend_preview?count=$count'),
+    ).timeout(const Duration(seconds: 15));
+    if (response.statusCode != 200) {
+      throw Exception('Spend preview failed');
+    }
+    final decoded = jsonDecode(response.body);
+    if (decoded is Map<String, dynamic>) return decoded;
+    throw Exception('Spend preview failed');
   }
 
   /// Fetches read-only daily valuation allowance from GET /api/valuation/allowance.

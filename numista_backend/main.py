@@ -32,7 +32,19 @@ from pathlib import Path
 import time
 from logging_config import get_logger, request_id_var, generate_request_id, rate_tracker
 from numista_scraper.config import DB_PATH
-from config import GEMINI_FLASH_MODEL, GEMINI_PRO_MODEL, GEMINI_LITE_MODEL, GEMINI_IMAGE_MODEL, gemini4_thinking_config
+from config import (
+    GEMINI_ACCURACY_MODEL,
+    GEMINI_FLASH_MODEL,
+    GEMINI_IMAGE_MODEL,
+    GEMINI_LITE_MODEL,
+    GEMINI_PRO_MODEL,
+    DEFAULT_CHAT_MODEL,
+    DEFAULT_VISION_MODEL,
+    VALUATION_MODEL,
+    gemini4_thinking_config,
+    generate_with_fallback,
+)
+from services.gemini_spend_guard import GeminiSpendCapExceeded, valuation_spend_preview
 from services.checklist_parser import parse_checklist_notes, slugify_theme, extract_checklist_document
 from services.mint_helpers import (
     apply_imported_mint_fields,
@@ -130,6 +142,12 @@ except ImportError:
 
 app = FastAPI(title="Numista.AI Backend API")
 
+
+@app.exception_handler(GeminiSpendCapExceeded)
+async def _gemini_spend_cap_handler(_request: Request, exc: GeminiSpendCapExceeded):
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=429, content={"detail": exc.detail})
+
 ALLOWED_ORIGINS = [
     "https://numista.ai",
     "https://www.numista.ai",
@@ -167,6 +185,12 @@ def _cors_headers(request: Request) -> dict:
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
+    if isinstance(exc, GeminiSpendCapExceeded):
+        return JSONResponse(
+            status_code=429,
+            content={"detail": exc.detail},
+            headers=_cors_headers(request),
+        )
     logger.error(f"Unhandled exception on {request.method} {request.url.path}: {exc}", exc_info=True)
     # Do NOT return str(exc) — friendly message only
     return JSONResponse(
@@ -537,23 +561,42 @@ async def get_ui_variant(
 
 
 # --- GEMINI MODEL CONFIGURATION ----------------------------------------------
-# Per official deprecation schedule as of November 13, 2026:
+# Per official schedule as of December 3, 2026:
 #
-#   gemini-4-hydrogen      Released November 12, 2026. NO shutdown announced. -> PRIMARY WORKHORSE
-#   gemini-4-argon         Released October 13, 2026. NO shutdown announced.  -> PRO
-#   gemini-3.5-flash-lite  Released July 21, 2026. NO shutdown announced.     -> LITE TASKS
-#   gemini-3.1-flash-image Released May 28, 2026. NO shutdown announced.      -> IMAGE EDITING (Overflow)
-#   gemini-3-pro-image     Nano Banana Pro (first 100/mo via image_model_router) -> IMAGE GEN (Primary)
+#   gemini-4-neon          GA November 18, 2026. No shutdown announced. -> PRO and accuracy primary
+#   gemini-4-hydrogen      Released November 12, 2026. No shutdown announced. -> MID FALLBACK
+#   Retired Pro id         Earliest shutdown December 15, 2026. Removed from bindings.
+#                          On or after that date, Pro rollback is gemini-4-carbon.
+#   gemini-3.5-flash-lite  Released July 21, 2026. No shutdown announced. -> LAST-RESORT FALLBACK
+#   gemini-3.1-flash-image Released May 28, 2026. No shutdown announced. -> IMAGE EDITING (unchanged)
+#   gemini-3-pro-image     Nano Banana Pro (first 100/mo via image_model_router) -> IMAGE GEN (unchanged)
 #
-# Model bindings are centralized in config/__init__.py
+# Model bindings are centralized in config/__init__.py.
+# Neon is served on Vertex location global, never us-central1.
 PRIMARY_MODEL = GEMINI_FLASH_MODEL
 PRO_MODEL     = GEMINI_PRO_MODEL
 IMAGE_MODEL   = GEMINI_IMAGE_MODEL
+ACCURACY_MODEL = GEMINI_ACCURACY_MODEL
 
 # Initialize google-genai client (Vertex AI backend)
 # Override via GEMINI_LOCATION env var if needed, default to 'global'
 GEMINI_LOCATION = os.environ.get("GEMINI_LOCATION", LOCATION)
+if str(GEMINI_LOCATION).strip().lower() == "us-central1":
+    raise RuntimeError("GEMINI_LOCATION=us-central1 is not valid for Gemini 4 Neon")
 genai_client = genai.Client(vertexai=True, project=PROJECT_ID, location=GEMINI_LOCATION)
+
+
+def _gen(model, contents, config=None, feature="other", thinking_level="low"):
+    """Production generateContent: Neon/Hydrogen/Lite chain plus the daily USD meter."""
+    return generate_with_fallback(
+        genai_client,
+        [model],
+        contents=contents,
+        config=config,
+        feature=feature,
+        thinking_level=thinking_level,
+        db_client=db,
+    )
 
 
 # --- NUMISMATIC CONSTANTS ---
@@ -916,8 +959,9 @@ Golden Schema keys: ["Country", "Year", "Mint Mark", "Denomination", "Quantity",
 Headers to map: {unmapped}
 Output ONLY raw JSON object: {{"user_header": "schema_key"}}"""
 
-        resp = genai_client.models.generate_content(
-            model=PRIMARY_MODEL,
+        resp = _gen(
+            model=ACCURACY_MODEL,
+            feature="catalog",
             contents=[genai_types.Part.from_text(text=mapping_prompt)],
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
@@ -929,6 +973,8 @@ Output ONLY raw JSON object: {{"user_header": "schema_key"}}"""
             for k, v in ai_mapping.items():
                 if k in headers and v:
                     mapping[k] = v
+    except GeminiSpendCapExceeded:
+        raise
     except Exception as e:
         logger.warning(f"AI header mapping skipped or timed out for unmapped headers {unmapped}: {e}")
 
@@ -1586,8 +1632,9 @@ async def identify_world_item(
             else:
                 mime = "image/jpeg"
 
-            response = genai_client.models.generate_content(
-                model=PRIMARY_MODEL,
+            response = _gen(
+                model=DEFAULT_VISION_MODEL,
+                feature="vision",
                 contents=[
                     genai_types.Part.from_bytes(data=img_bytes, mime_type=mime),
                     genai_types.Part.from_text(_WORLD_ITEM_PROMPT),
@@ -1605,8 +1652,9 @@ async def identify_world_item(
                 item_type=item_type_hint or "unknown",
                 notes=notes_hint       or "None provided",
             )
-            response = genai_client.models.generate_content(
-                model=PRIMARY_MODEL,
+            response = _gen(
+                model=DEFAULT_VISION_MODEL,
+                feature="vision",
                 contents=[genai_types.Part.from_text(filled_prompt)],
                 config=genai_types.GenerateContentConfig(
                     max_output_tokens=600,
@@ -2362,29 +2410,17 @@ async def process_invoice(
         DICTIONARY FOR MAPPING: """ + json.dumps(COIN_DICTIONARY) + """
         """
         
-        # Try PRO model first; fall back to PRIMARY if it fails (e.g. model
-        # deprecated, quota exhausted, or API error).
-        try:
-            response = genai_client.models.generate_content(
-                model=PRO_MODEL,
-                contents=[pdf_part, genai_types.Part.from_text(text=extraction_prompt)],
-                config=genai_types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    thinking_config=gemini4_thinking_config(PRO_MODEL, "medium"),
-                ),
-            )
-            logger.info(f"Invoice PRO model OK: {file.filename!r}")
-        except Exception as pro_err:
-            logger.warning(f"Invoice PRO model failed ({pro_err!r}); retrying with PRIMARY")
-            response = genai_client.models.generate_content(
-                model=PRIMARY_MODEL,
-                contents=[pdf_part, genai_types.Part.from_text(text=extraction_prompt)],
-                config=genai_types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    thinking_config=gemini4_thinking_config(PRIMARY_MODEL, "low"),
-                ),
-            )
-            logger.info(f"Invoice PRIMARY model OK: {file.filename!r}")
+        # Neon (Pro), then Hydrogen, then Lite. Thinking stays medium on Gemini 4.
+        response = _gen(
+            model=PRO_MODEL,
+            contents=[pdf_part, genai_types.Part.from_text(text=extraction_prompt)],
+            feature="pro",
+            config=genai_types.GenerateContentConfig(
+                response_mime_type="application/json",
+                thinking_config=gemini4_thinking_config(PRO_MODEL, "medium"),
+            ),
+        )
+        logger.info(f"Invoice model OK: {file.filename!r}")
 
         raw_text = response.text or ""
         logger.debug(f"Invoice raw_snippet={raw_text[:400]!r}")
@@ -2475,12 +2511,13 @@ async def process_invoice(
             Even a single item is a valid result. Do NOT return [].
             """
             try:
-                retry_response = genai_client.models.generate_content(
-                    model=PRIMARY_MODEL,
+                retry_response = _gen(
+                    model=PRO_MODEL,
+                    feature="pro",
                     contents=[pdf_part, genai_types.Part.from_text(text=retry_prompt)],
                     config=genai_types.GenerateContentConfig(
                         response_mime_type="application/json",
-                        thinking_config=gemini4_thinking_config(PRIMARY_MODEL, "low"),
+                        thinking_config=gemini4_thinking_config(PRO_MODEL, "medium"),
                     ),
                 )
                 retry_text = retry_response.text or ""
@@ -2499,6 +2536,8 @@ async def process_invoice(
                     logger.info(f"Invoice retry succeeded: {len(items)} item(s) recovered")
                 else:
                     logger.warning("Invoice retry also returned empty -- genuinely nothing found")
+            except GeminiSpendCapExceeded:
+                raise
             except Exception as retry_err:
                 logger.error(f"Invoice retry failed: {retry_err!r}")
 
@@ -3588,8 +3627,9 @@ CRITICAL INSTRUCTIONS FOR ADDING & MANAGING COINS:
             role="user",
             parts=[genai_types.Part.from_text(text=prompt)],
         )
-        response = genai_client.models.generate_content(
-            model=PRIMARY_MODEL,
+        response = _gen(
+            model=DEFAULT_CHAT_MODEL,
+            feature="chat",
             contents=[user_turn],
             config=config,
         )
@@ -3693,8 +3733,9 @@ CRITICAL INSTRUCTIONS FOR ADDING & MANAGING COINS:
             else:
                 second_prompt = f"{prompt}\n\n[SYSTEM TOOL EXECUTED]\nTool Execution Result: {json.dumps(action_payload, default=str)}\nNow output Morgan's final response to the user. If an add_coin proposal was returned, inform the user about the proposal and ask them to confirm before it is saved to their binder. Ask if they want to add more details NOW (cost, condition, storage) or LATER."
                 turn2_contents = [genai_types.Part.from_text(text=second_prompt)]
-            response2 = genai_client.models.generate_content(
-                model=PRIMARY_MODEL,
+            response2 = _gen(
+                model=DEFAULT_CHAT_MODEL,
+                feature="chat",
                 contents=turn2_contents,
                 config=genai_types.GenerateContentConfig(
                     thinking_config=gemini4_thinking_config(PRIMARY_MODEL, "low"),
@@ -3716,6 +3757,8 @@ CRITICAL INSTRUCTIONS FOR ADDING & MANAGING COINS:
         }
 
     except HTTPException:
+        raise
+    except GeminiSpendCapExceeded:
         raise
     except Exception:
         logger.exception("Deep dive error")
@@ -5015,8 +5058,9 @@ async def analyze_binder_scan(
     try:
         prompt_parts = image_parts + [genai_types.Part.from_text(text=BINDER_SCAN_SYSTEM_PROMPT)]
 
-        response = genai_client.models.generate_content(
-            model=PRIMARY_MODEL,
+        response = _gen(
+            model=DEFAULT_VISION_MODEL,
+            feature="vision",
             contents=prompt_parts,
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
@@ -5035,6 +5079,8 @@ async def analyze_binder_scan(
                 detail=f"AI response was truncated or malformed: {je.msg} at position {je.pos}"
             )
     except HTTPException:
+        raise
+    except GeminiSpendCapExceeded:
         raise
     except Exception as e:
         logger.exception("Binder scan Gemini error")
@@ -5598,13 +5644,14 @@ IMPORTANT:
 """
 
         try:
-            response = genai_client.models.generate_content(
-                model=PRIMARY_MODEL,
+            response = _gen(
+                model=PRO_MODEL,
+                feature="pro",
                 contents=file_parts + [genai_types.Part.from_text(text=checklist_prompt)],
                 config=genai_types.GenerateContentConfig(
                     response_mime_type="application/json",
                     max_output_tokens=65536,
-                    thinking_config=gemini4_thinking_config(PRIMARY_MODEL, "low"),
+                    thinking_config=gemini4_thinking_config(PRO_MODEL, "medium"),
                 ),
             )
             try:
@@ -5617,6 +5664,8 @@ IMPORTANT:
                     detail=f"AI response was truncated or malformed: {je.msg} at position {je.pos}"
                 )
         except HTTPException:
+            raise
+        except GeminiSpendCapExceeded:
             raise
         except Exception as e:
             logger.exception("Checklist Gemini error")
@@ -6250,8 +6299,9 @@ Return ONLY valid JSON — no markdown fences, no commentary:
         image_part = genai_types.Part.from_bytes(data=raw_bytes, mime_type=content_type)
         text_part = genai_types.Part.from_text(text=GROUP_PHOTO_PROMPT)
 
-        response = genai_client.models.generate_content(
-            model=PRIMARY_MODEL,
+        response = _gen(
+            model=DEFAULT_VISION_MODEL,
+            feature="vision",
             contents=[image_part, text_part],
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
@@ -6674,16 +6724,18 @@ GEMINI_IDENTIFY_PASS1_TIMEOUT = float(os.environ.get("GEMINI_IDENTIFY_PASS1_TIME
 GEMINI_IDENTIFY_BUDGET = float(os.environ.get("GEMINI_IDENTIFY_BUDGET", "28.0"))
 
 
-async def call_gemini_identify(contents, model=PRIMARY_MODEL):
+async def call_gemini_identify(contents, model=DEFAULT_VISION_MODEL):
     """
     Executes Gemini generate_content call in a worker thread to keep the asyncio event loop unblocked.
+    Primary is Neon (vision); Hydrogen then Lite are the fallback rungs.
     """
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
         None,
-        lambda: genai_client.models.generate_content(
+        lambda: _gen(
             model=model,
             contents=contents,
+            feature="vision",
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
                 thinking_config=gemini4_thinking_config(model, "low"),
@@ -6808,7 +6860,7 @@ async def identify_coin_photo(
                 label_b, part_b_img,
                 genai_types.Part.from_text(text=PHOTO_ID_PASS1_PROMPT),
             ]
-        call_res = call_gemini_identify(pass1_contents, PRIMARY_MODEL)
+        call_res = call_gemini_identify(pass1_contents, DEFAULT_VISION_MODEL)
         if asyncio.iscoroutine(call_res) or isinstance(call_res, asyncio.Future):
             resp1 = await asyncio.wait_for(call_res, timeout=GEMINI_IDENTIFY_PASS1_TIMEOUT)
         else:
@@ -6826,6 +6878,10 @@ async def identify_coin_photo(
             cert_task.cancel()
         raise HTTPException(status_code=408, detail="Image identification timed out. Please try again.")
     except HTTPException:
+        if cert_task and not cert_task.done():
+            cert_task.cancel()
+        raise
+    except GeminiSpendCapExceeded:
         if cert_task and not cert_task.done():
             cert_task.cancel()
         raise
@@ -6865,7 +6921,7 @@ async def identify_coin_photo(
                     label_b, part_b_img,
                     genai_types.Part.from_text(text=pass2_prompt),
                 ]
-            call_res2 = call_gemini_identify(pass2_contents, PRIMARY_MODEL)
+            call_res2 = call_gemini_identify(pass2_contents, DEFAULT_VISION_MODEL)
             if asyncio.iscoroutine(call_res2) or isinstance(call_res2, asyncio.Future):
                 resp2 = await asyncio.wait_for(call_res2, timeout=min(_pass2_budget, 10.0))
             else:
@@ -6880,6 +6936,8 @@ async def identify_coin_photo(
             logger.info(f"Coin ID pass 2: grade={pass2.get('refined_grade')} val={pass2.get('estimated_value_usd')}")
         except asyncio.TimeoutError:
             logger.warning("Coin ID pass 2 timed out (non-fatal)")
+        except GeminiSpendCapExceeded:
+            raise
         except Exception as e:
             # Non-fatal -- continue with Pass 1 results only
             logger.warning(f"Coin ID pass 2 error (non-fatal): {e}")
@@ -7310,6 +7368,8 @@ async def analyze_grade_coin(
             "grading_report": result.dict()
         }
         
+    except GeminiSpendCapExceeded:
+        raise
     except Exception as e:
         logger.exception("Grade API: unexpected error")
         raise HTTPException(
@@ -7479,6 +7539,18 @@ async def get_valuation_allowance(_user: dict = Depends(get_current_user)):
     }
 
 
+@app.get("/api/valuation/spend_preview")
+async def valuation_spend_preview_route(
+    count: int = Query(0, ge=0),
+    _user: dict = Depends(get_current_user),
+):
+    """Neon-rate USD band for a valuation batch. Server decides whether a founder override is required."""
+    try:
+        return valuation_spend_preview(count, db_client=db)
+    except GeminiSpendCapExceeded as exc:
+        raise HTTPException(status_code=429, detail=exc.detail) from exc
+
+
 @app.post("/api/estimate_value_text")
 async def estimate_value_text(request: TextValuationRequest, _user: dict = Depends(get_current_user)):
     """
@@ -7538,8 +7610,9 @@ async def estimate_value_text(request: TextValuationRequest, _user: dict = Depen
         country        = request.country        or "USA",
     )
     try:
-        resp = genai_client.models.generate_content(
-            model=PRIMARY_MODEL,
+        resp = _gen(
+            model=VALUATION_MODEL,
+            feature="valuation",
             contents=[genai_types.Part.from_text(text=prompt)],
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
@@ -7566,6 +7639,8 @@ async def estimate_value_text(request: TextValuationRequest, _user: dict = Depen
             "source":          "text_estimator",
             "ai_value_status": "valued",
         }
+    except GeminiSpendCapExceeded:
+        raise
     except Exception as e:
         logger.exception("Estimate value text error")
         raise HTTPException(status_code=500, detail=f"Valuation failed: {e}")
@@ -7625,8 +7700,9 @@ async def estimate_value_general(request: GeneralValuationRequest, _user: dict =
         details      = request.details or "None",
     )
     try:
-        resp = genai_client.models.generate_content(
-            model=PRIMARY_MODEL,
+        resp = _gen(
+            model=VALUATION_MODEL,
+            feature="valuation",
             contents=[genai_types.Part.from_text(text=prompt)],
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
@@ -7651,6 +7727,8 @@ async def estimate_value_general(request: GeneralValuationRequest, _user: dict =
             "needs_photo":     True,
             "source":          "text_estimator",
         }
+    except GeminiSpendCapExceeded:
+        raise
     except Exception as e:
         logger.exception("Estimate value general error")
         raise HTTPException(status_code=500, detail=f"Valuation failed: {e}")
@@ -9286,12 +9364,13 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                         last_gen_err = None
                         for attempt in range(3):
                             try:
-                                resp = genai_client.models.generate_content(
-                                    model=PRIMARY_MODEL,
+                                resp = _gen(
+                                    model=PRO_MODEL,
+                                    feature="pro",
                                     contents=[page_part, genai_types.Part.from_text(text=invoice_prompt)],
                                     config=genai_types.GenerateContentConfig(
                                         response_mime_type="application/json",
-                                        thinking_config=gemini4_thinking_config(PRIMARY_MODEL, "low"),
+                                        thinking_config=gemini4_thinking_config(PRO_MODEL, "medium"),
                                     ),
                                 )
                                 raw_text = resp.text.strip()
@@ -9299,6 +9378,8 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                                     raw_text = raw_text.split("\n", 1)[1].rsplit("```", 1)[0].strip()
                                 page_data = json.loads(raw_text)
                                 break
+                            except GeminiSpendCapExceeded:
+                                raise
                             except Exception as g_err:
                                 last_gen_err = g_err
                                 time.sleep(1.0 * (2 ** attempt))
@@ -9515,8 +9596,9 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                     part_a = genai_types.Part.from_bytes(data=bytes_a,   mime_type=mime_a)
                     part_b = genai_types.Part.from_bytes(data=partner_bytes, mime_type=partner_mime)
 
-                    resp1 = genai_client.models.generate_content(
-                        model=PRIMARY_MODEL,
+                    resp1 = _gen(
+                        model=DEFAULT_VISION_MODEL,
+                        feature="vision",
                         contents=[
                             genai_types.Part.from_text(text="[Image A]"), part_a,
                             genai_types.Part.from_text(text="[Image B]"), part_b,
@@ -9544,8 +9626,9 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                             grade         = pass1.get("grade", ""),
                             metal_content = pass1.get("metal_content", ""),
                         )
-                        resp2 = genai_client.models.generate_content(
-                            model=PRIMARY_MODEL,
+                        resp2 = _gen(
+                            model=DEFAULT_VISION_MODEL,
+                            feature="vision",
                             contents=[
                                 genai_types.Part.from_text(text="[Image A]"), part_a,
                                 genai_types.Part.from_text(text="[Image B]"), part_b,
@@ -9560,6 +9643,8 @@ def _execute_import_process_worker(user_email: str, session_id: str, mask_pii: b
                         if raw2.startswith("```"):
                             raw2 = raw2.split("\n", 1)[1].rsplit("```", 1)[0].strip()
                         pass2 = json.loads(raw2)
+                    except GeminiSpendCapExceeded:
+                        raise
                     except Exception as p2e:
                         logger.warning(f"Bulk import: image pass 2 non-fatal: {p2e}")
 
@@ -11365,8 +11450,9 @@ def search_reference(request: ReferenceSearchRequest):
         
         prompt = f"User search query: '{query}'"
         
-        response = genai_client.models.generate_content(
-            model=PRIMARY_MODEL,
+        response = _gen(
+            model=DEFAULT_CHAT_MODEL,
+            feature="chat",
             contents=[genai_types.Part.from_text(text=prompt)],
             config=genai_types.GenerateContentConfig(
                 system_instruction=system_instruction,
@@ -11397,6 +11483,8 @@ def search_reference(request: ReferenceSearchRequest):
                     
         return {"matched": False, "source": "none"}
         
+    except GeminiSpendCapExceeded:
+        raise
     except Exception as e:
         logger.exception("Search reference error")
         raise HTTPException(status_code=500, detail=str(e))
@@ -11557,7 +11645,7 @@ async def littleton_sync(request: Request, payload: LittletonSyncRequest, curren
                 conn         = conn,          # may be None if DB unavailable
                 db           = db,
                 genai_client = genai_client,
-                model        = PRIMARY_MODEL,
+                model        = ACCURACY_MODEL,
             )
 
             # Tally source metric
@@ -12117,7 +12205,7 @@ No markdown, no explanation -- raw JSON only."""
 
     try:
         from google.genai import types as genai_types
-        response = genai_client.models.generate_content(
+        response = _gen(
             model=PRIMARY_MODEL,
             contents=[prompt],
             config=genai_types.GenerateContentConfig(
@@ -12126,6 +12214,8 @@ No markdown, no explanation -- raw JSON only."""
             )
         )
         scored_items = json.loads(response.text)
+    except GeminiSpendCapExceeded:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Gemini scoring failed: {e}")
 
@@ -12254,7 +12344,7 @@ async def resolve_greysheet_coin(
         result = service.resolve_gsid_hybrid(
             coin_data=coin_data,
             genai_client=genai_client,
-            primary_model=PRIMARY_MODEL
+            primary_model=PRO_MODEL
         )
 
         if not result:
@@ -12416,7 +12506,7 @@ async def refresh_greysheet_coin_price(
             result = service.resolve_gsid_hybrid(
                 coin_data=coin_data,
                 genai_client=genai_client,
-                primary_model=PRIMARY_MODEL
+                primary_model=PRO_MODEL
             )
             if not result:
                 raise HTTPException(status_code=400, detail="Coin is not mapped to a validated Greysheet series and resolution failed.")
@@ -13145,7 +13235,7 @@ async def batch_resolve_greysheet_coins(req: BatchActionRequest, _admin: dict = 
             gsid = service.resolve_gsid_hybrid(
                 coin_data=coin_data,
                 genai_client=None,  # Bypass Gemini AI during batch runs to prevent rate limits/timeouts
-                primary_model=PRIMARY_MODEL
+                primary_model=PRO_MODEL
             )
             if gsid:
                 doc_ref = db.collection("users").document(req.user_id).collection("coins").document(doc.id)
@@ -14272,7 +14362,7 @@ async def api_normalize_epn_search(req: EpnNormalizeRequest):
             f"Convert this coin search query into a concise, official US Mint denomination "
             f"and series search term suitable for eBay: '{raw_query}'. Output ONLY the normalized search string."
         )
-        response = genai_client.models.generate_content(
+        response = _gen(
             model=GEMINI_FLASH_MODEL,
             contents=prompt,
             config=genai_types.GenerateContentConfig(
@@ -14282,6 +14372,8 @@ async def api_normalize_epn_search(req: EpnNormalizeRequest):
         normalized = response.text.strip().replace("\n", " ") if response and response.text else raw_query
         logger.info(f"[EPN Normalize] Gemini match: '{raw_query}' -> '{normalized}'")
         return {"normalized_query": normalized, "source": "ai"}
+    except GeminiSpendCapExceeded:
+        raise
     except Exception as e:
         logger.warning(f"[EPN Normalize] Fallback to raw query due to error: {e}")
         return {"normalized_query": raw_query, "source": "raw_fallback"}

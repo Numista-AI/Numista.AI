@@ -6,7 +6,7 @@ from google.genai import types
 
 PROJECT_ID = os.getenv("GCP_PROJECT", "studio-9101802118-8c9a8")
 LOCATION = os.getenv("GCP_LOCATION", "global")
-GEMINI_MODEL = os.getenv("GEMINI_FLASH_MODEL", "gemini-4-hydrogen")
+GEMINI_MODEL = os.getenv("GEMINI_ACCURACY_MODEL", "gemini-4-neon")
 EMBEDDING_MODEL = "gemini-embedding-2"
 
 _client = None
@@ -19,7 +19,7 @@ def get_client() -> genai.Client:
 
 def query_rag_info_bot(query: str, collection_context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """
-    RAG info bot query engine using gemini-embedding-2 and gemini-4-hydrogen.
+    RAG info bot query engine using gemini-embedding-2 and the Neon accuracy primary.
     Grounds response using embedded reference data and user's collection context.
     """
     client = get_client()
@@ -55,9 +55,17 @@ USER QUERY: {query}
 """
 
     try:
-        response = client.models.generate_content(
-            model=GEMINI_MODEL,
+        import sys
+        from pathlib import Path
+        backend_root = Path(__file__).resolve().parents[1] / "numista_backend"
+        if str(backend_root) not in sys.path:
+            sys.path.insert(0, str(backend_root))
+        from config import generate_with_fallback
+        response = generate_with_fallback(
+            client,
+            [GEMINI_MODEL],
             contents=prompt,
+            feature="chat",
             config=types.GenerateContentConfig(
                 max_output_tokens=800,
                 thinking_config=(
@@ -65,7 +73,7 @@ USER QUERY: {query}
                     if str(GEMINI_MODEL).strip().lower().startswith("gemini-4-")
                     else None
                 ),
-            )
+            ),
         )
 
         return {

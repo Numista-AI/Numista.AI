@@ -25,6 +25,17 @@ google.cloud.storage.Client = MagicMock()
 import pytest
 from fastapi.testclient import TestClient
 
+
+@pytest.fixture(autouse=True)
+def _gemini_spend_memory_backend():
+    """Keep the spend guard on, with an in-memory meter, so route tests do not need Firestore."""
+    from services.gemini_spend_guard import MemorySpendBackend, reset_backend, use_backend
+
+    backend = MemorySpendBackend()
+    previous = use_backend(backend)
+    yield backend
+    reset_backend(previous)
+
 @pytest.fixture
 def client_prod_mode():
     old_k = os.environ.get("K_SERVICE")

@@ -142,7 +142,7 @@ try {
 
 # ---- PRE-FLIGHT CHECK 6: Deprecated Gemini model IDs (WARNING - non-blocking) ---
 Write-Log "Scanning for deprecated Gemini model IDs (non-blocking)..."
-$deprecatedPattern = 'gemini-(?:1\.5|2\.0|2\.5|3\.0|3\.1-pro|3\.6|3\.7|3\.8)[\w-]*|gemini-3\.5-flash(?!-lite)'
+$deprecatedPattern = 'gemini-(?:1\.5|2\.0|2\.5|3\.0|3\.1-pro|3\.6|3\.7|3\.8)[\w-]*|gemini-3\.5-flash(?!-lite)|gemini-4-argon'
 $searchPaths = @(
     (Join-Path $PROJECT_ROOT "numista_backend"),
     (Join-Path $PROJECT_ROOT "numista_mobile\lib")

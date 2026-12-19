@@ -21,8 +21,10 @@ const COIN_DICTIONARY = [
     { "val": 1.00, "formal": "Morgan Silver Dollar", "slang": ["morgan", "silver dollar", "cartwheel", "peace dollar"] }
 ];
 
-// Using process.env.GEMINI_FLASH_MODEL (defaults to gemini-4-hydrogen)
-const modelId = process.env.GEMINI_FLASH_MODEL || 'gemini-4-hydrogen';
+// Accuracy primary is Neon. Hydrogen then Lite are the fallback rungs.
+const ACCURACY_MODEL = process.env.GEMINI_ACCURACY_MODEL || process.env.GEMINI_PRO_MODEL || 'gemini-4-neon';
+const MID_FALLBACK_MODEL = process.env.MID_FALLBACK_MODEL || process.env.GEMINI_FLASH_MODEL || 'gemini-4-hydrogen';
+const LITE_MODEL = process.env.GEMINI_LITE_MODEL || 'gemini-3.5-flash-lite';
 
 async function mapToSchema(entities) {
     // Lazy Initialization
@@ -37,7 +39,12 @@ async function mapToSchema(entities) {
     Use this dictionary to map slang to formal coin names: ${JSON.stringify(COIN_DICTIONARY)}
     Entities: ${JSON.stringify(entities)}`;
 
-    try {
+    const chain = [ACCURACY_MODEL, MID_FALLBACK_MODEL, LITE_MODEL].filter(
+        (name, index, all) => name && all.indexOf(name) === index
+    );
+    let lastError = null;
+    for (const modelId of chain) {
+        try {
         const config = {
             responseMimeType: 'application/json',
             responseSchema: rawSchema
@@ -63,10 +70,12 @@ async function mapToSchema(entities) {
         }
         return JSON.parse(responseText);
 
-    } catch (error) {
-        console.error("❌ Gemini Mapping Error:", error);
-        throw error;
+        } catch (error) {
+            lastError = error;
+            console.error("❌ Gemini Mapping Error:", modelId, error);
+        }
     }
+    throw lastError;
 }
 
 module.exports = { mapToSchema };

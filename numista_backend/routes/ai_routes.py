@@ -11,7 +11,8 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Depends, Request
 from pydantic import BaseModel, Field
 
-from config import DEFAULT_CHAT_MODEL, FALLBACK_CHAT_MODEL, gemini4_thinking_config
+from config import DEFAULT_CHAT_MODEL, gemini4_thinking_config, generate_with_fallback
+from services.gemini_spend_guard import GeminiSpendCapExceeded
 from routes.deps import genai_client, genai_types, db, get_current_user
 from services.collector_profile_service import collector_profile_service
 
@@ -44,31 +45,29 @@ class CollectorProfileUpdateRequest(BaseModel):
 # ── Helper for Vision/Text Model Invocation with Resilient Fallback ───────────
 
 def call_chat_model_with_fallback(system_prompt: str, user_query: str) -> str:
-    """Invokes DEFAULT_CHAT_MODEL (gemini-4-hydrogen) with automatic fallback to FALLBACK_CHAT_MODEL."""
+    """Invokes DEFAULT_CHAT_MODEL (Neon) then Hydrogen then Lite."""
     if not genai_client:
         return "I am currently unable to connect to Vertex AI services. Please try again shortly."
 
-    models_to_try = [DEFAULT_CHAT_MODEL, FALLBACK_CHAT_MODEL]
-    last_err = None
-
-    for model_id in models_to_try:
-        try:
-            logger.info(f"Invoking chat model: {model_id}")
-            resp = genai_client.models.generate_content(
-                model=model_id,
-                contents=[
-                    genai_types.Part.from_text(text=f"{system_prompt}\n\nUser Question: {user_query}")
-                ],
-                config=genai_types.GenerateContentConfig(
-                    thinking_config=gemini4_thinking_config(model_id, "low"),
-                ),
-            )
-            return resp.text.strip()
-        except Exception as e:
-            logger.warning(f"Chat model {model_id} failed: {e}")
-            last_err = e
-
-    raise HTTPException(status_code=500, detail=f"Morgan AI completion failed: {last_err}")
+    try:
+        logger.info(f"Invoking chat model chain from {DEFAULT_CHAT_MODEL}")
+        resp = generate_with_fallback(
+            genai_client,
+            [DEFAULT_CHAT_MODEL],
+            contents=[
+                genai_types.Part.from_text(text=f"{system_prompt}\n\nUser Question: {user_query}")
+            ],
+            config=genai_types.GenerateContentConfig(
+                thinking_config=gemini4_thinking_config(DEFAULT_CHAT_MODEL, "low"),
+            ),
+            feature="chat",
+        )
+        return resp.text.strip()
+    except GeminiSpendCapExceeded as exc:
+        raise HTTPException(status_code=429, detail=exc.detail) from exc
+    except Exception as e:
+        logger.warning(f"Chat model chain failed: {e}")
+        raise HTTPException(status_code=500, detail=f"Morgan AI completion failed: {e}")
 
 
 def _get_user_email(user: Dict[str, Any]) -> str:
